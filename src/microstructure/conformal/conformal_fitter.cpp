@@ -95,9 +95,10 @@ void GatherPositions(const mfem::GridFunction& nodes,
                      int nv,
                      std::vector<double>& out) {
     out.resize(3 * static_cast<std::size_t>(nv));
+    const double* x = nodes.HostRead();
     for (int v = 0; v < nv; ++v) {
         for (int d = 0; d < 3; ++d) {
-            out[3 * static_cast<std::size_t>(v) + d] = nodes(fes.DofToVDof(v, d));
+            out[3 * static_cast<std::size_t>(v) + d] = x[fes.DofToVDof(v, d)];
         }
     }
 }
@@ -244,6 +245,10 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
     const double floor = (pmesh.GetTypicalElementGeometry() == mfem::Geometry::CUBE)
                              ? MESH_QUALITY_FLOOR_HEX
                              : -1.0;
+    // The input Nodes. The fit runs on the host, but the MFEM operations it calls (assignments,
+    // assembly, Mult) may run on the device, and MFEM keeps separate host and device copies that
+    // operator() does not synchronize. So every host loop below takes raw pointers from
+    // HostRead / HostReadWrite / HostWrite right before it.
     const mfem::ParGridFunction x0(*nodes);
 
     // Step 2: marker[v] = node v is pulled toward a target
@@ -374,6 +379,8 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
     // same position, planes and patches, so every copy lands on the same point; fixed coordinates
     // (box faces) are restored from the input exactly.
     const auto project_to_surfaces = [&]() {
+        double* xn = nodes->HostReadWrite();
+        const double* xi = x0.HostRead();
         for (int v = 0; v < nv; ++v) {
             const Slide kind = slide[static_cast<std::size_t>(v)];
             if (kind != Slide::PLANES && kind != Slide::CURVED) {
@@ -381,7 +388,7 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
             }
             double y[3];
             for (int d = 0; d < 3; ++d) {
-                y[d] = (*nodes)(fes.DofToVDof(v, d));
+                y[d] = xn[fes.DofToVDof(v, d)];
             }
             if (kind == Slide::PLANES) {
                 const auto& pl = planes[static_cast<std::size_t>(v)];
@@ -399,7 +406,7 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
             }
             for (int d = 0; d < 3; ++d) {
                 const int vd = fes.DofToVDof(v, d);
-                (*nodes)(vd) = fixed[3 * static_cast<std::size_t>(v) + d] ? x0(vd) : y[d];
+                xn[vd] = fixed[3 * static_cast<std::size_t>(v) + d] ? xi[vd] : y[d];
             }
         }
     };
@@ -533,15 +540,17 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
         // `stiffness_smoothing` times (each node takes the largest factor of its elements over
         // all copies, then each element the mean of its nodes when that is larger)
         const auto update_stiffness = [&]() {
+            double* stiff = stiffness.HostReadWrite();
+            const double* factor = quality_factor.HostRead();
             for (int e = 0; e < ne; ++e) {
-                stiffness(e) = quality_factor(e);
+                stiff[e] = factor[e];
             }
             for (int pass = 0; pass < options.stiffness_smoothing; ++pass) {
                 mfem::Vector nodal(nv);
                 nodal = 0.0;
                 for (int e = 0; e < ne; ++e) {
                     for (int k = en_off[e]; k < en_off[e + 1]; ++k) {
-                        nodal(en[k]) = std::max(nodal(en[k]), stiffness(e));
+                        nodal(en[k]) = std::max(nodal(en[k]), stiff[e]);
                     }
                 }
                 nodal.Neg(); // maximum over the copies as the minimum of the negatives
@@ -552,7 +561,7 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
                     for (int k = en_off[e]; k < en_off[e + 1]; ++k) {
                         sum += nodal(en[k]);
                     }
-                    stiffness(e) = std::max(stiffness(e), sum / (en_off[e + 1] - en_off[e]));
+                    stiff[e] = std::max(stiff[e], sum / (en_off[e + 1] - en_off[e]));
                 }
             }
         };
@@ -588,6 +597,9 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
             mfem::ParGridFunction load_local(&sfes);
             k_local = 0.0;
             load_local = 0.0;
+            double* k_loc = k_local.HostReadWrite();
+            double* load_loc = load_local.HostReadWrite();
+            const double* xi = x0.HostRead();
             for (int v = 0; v < sn; ++v) {
                 if (!marker[v]) {
                     continue;
@@ -595,9 +607,9 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
                 const double k = c * multiplier(v) * targets.MeshSize(v);
                 for (int d = 0; d < 3; ++d) {
                     const int vd = sfes.DofToVDof(v, d);
-                    k_local(vd) = k;
-                    load_local(vd) = k * (pull[3 * static_cast<std::size_t>(v) + d] -
-                                          x0(fes.DofToVDof(v, d)));
+                    k_loc[vd] = k;
+                    load_loc[vd] = k * (pull[3 * static_cast<std::size_t>(v) + d] -
+                                        xi[fes.DofToVDof(v, d)]);
                 }
             }
             u = 0.0;
@@ -611,13 +623,16 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
             mfem::Vector load_true(sfes.GetTrueVSize());
             sfes.GetRestrictionMatrix()->Mult(k_local, k_true);
             sfes.GetRestrictionMatrix()->Mult(load_local, load_true);
-            for (const int i : ess_tdof) {
-                k_true(i) = 0.0;
-                load_true(i) = 0.0;
+            double* k_tru = k_true.HostReadWrite();
+            double* load_tru = load_true.HostReadWrite();
+            const int* ess = ess_tdof.HostRead(); // FormLinearSystem read it on the device
+            for (int j = 0; j < ess_tdof.Size(); ++j) {
+                k_tru[ess[j]] = 0.0;
+                load_tru[ess[j]] = 0.0;
             }
             mfem::SparseMatrix diag(sfes.GetTrueVSize());
             for (int i = 0; i < sfes.GetTrueVSize(); ++i) {
-                diag.Add(i, i, k_true(i));
+                diag.Add(i, i, k_tru[i]);
             }
             // Normal penalty k n n^T of the sliding nodes, on the owner's true dofs (not on fixed
             // components, whose rows are already eliminated)
@@ -667,8 +682,11 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
             } else {
                 u_nodes = u;
             }
+            const double* du = u_nodes.HostRead();
+            const double* xi_new = x0.HostRead();
+            double* xn = nodes->HostWrite();
             for (int i = 0; i < nodes->Size(); ++i) {
-                (*nodes)(i) = x0(i) + u_nodes(i);
+                xn[i] = xi_new[i] + du[i];
             }
             project_to_surfaces();
             ++report.solves;
@@ -748,6 +766,7 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
                 hit = 0.0;
                 mfem::Vector spread(nv); // -1: a node of a near element without fitted nodes
                 spread = 0.0;
+                double* factor = quality_factor.HostReadWrite();
                 for (int e = 0; e < ne; ++e) {
                     const double q = sj[static_cast<std::size_t>(e)];
                     const double a = ar_e[static_cast<std::size_t>(e)];
@@ -755,14 +774,14 @@ ConformalFitReport FitPass(mfem::ParMesh& pmesh,
                         const double ratio = STIFFEN_BELOW / std::max(q, 0.01);
                         const double f = std::min(MAX_STIFFNESS,
                                                   std::pow(ratio, options.stiffening_exponent));
-                        quality_factor(e) = std::max(quality_factor(e), f);
+                        factor[e] = std::max(factor[e], f);
                     }
                     // A poor input element (its limit relaxed to its input value) that broke its
                     // limit resists more in the next attempt: thin elements, e.g. a pillow layer,
                     // otherwise keep shearing past their limit as their neighbors move
                     if (!ok && fails[static_cast<std::size_t>(e)] != 0 &&
                         poor[static_cast<std::size_t>(e)] != 0) {
-                        quality_factor(e) = std::min(MAX_STIFFNESS, 2.0 * quality_factor(e));
+                        factor[e] = std::min(MAX_STIFFNESS, 2.0 * factor[e]);
                     }
                     const auto es = static_cast<std::size_t>(e);
                     const bool near = tets ? eta_e[es] < eta_limit[es] + BACKOFF_MARGIN

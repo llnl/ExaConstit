@@ -11,6 +11,7 @@
  */
 #include "microstructure/seeding/boundary_clearance.hpp"
 
+#include "microstructure/geometry/host_bvh.hpp"
 #include "microstructure/mesh/straight_sided.hpp"
 #include "microstructure/mesh/vertex_coordinates.hpp"
 
@@ -220,7 +221,7 @@ BoundaryClearance::BoundaryClearance(const mfem::Mesh& mesh,
         m_bounds.addBox(box);
     }
     if (!m_triangles.empty()) {
-        m_bvh.initialize(m_boxes.data(), static_cast<axom::IndexType>(m_boxes.size()));
+        HostBvhInitialize(m_bvh, m_boxes.data(), static_cast<axom::IndexType>(m_boxes.size()));
     }
 }
 
@@ -270,7 +271,8 @@ void BoundaryClearance::MarkNear(std::int64_t n,
     axom::Array<axom::IndexType> offsets(num_queries, num_queries);
     axom::Array<axom::IndexType> counts(num_queries, num_queries);
     axom::Array<axom::IndexType> candidates;
-    m_bvh.findBoundingBoxes(offsets.view(), counts.view(), candidates, num_queries, queries.data());
+    HostBvhFindBoundingBoxes(
+        m_bvh, offsets.view(), counts.view(), candidates, num_queries, queries.data());
 
     // Step 3: exact squared distance to each candidate triangle
     const double clearance_sq = m_clearance * m_clearance;

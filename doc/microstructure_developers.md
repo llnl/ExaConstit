@@ -21,7 +21,8 @@ generator does for users, with pictures and the options behind each feature, is 
 - **Knowledge**: MFEM's parallel meshes (`ParMesh`, element attributes, `Nodes` for curved
   meshes), MPI collectives, and the basics of Voronoi-type tessellations; the user guide explains
   the latter.
-- **Libraries**: MFEM, MPI and Axom (spin BVHs, primal geometry). Reading and writing the HDF5
+- **Libraries**: MFEM 4.10 (the `exaconstit-latest` branch of the ExaConstit MFEM fork), MPI and
+  Axom (spin BVHs, primal geometry). Reading and writing the HDF5
   microstructure file needs Axom built with Conduit and HDF5; without them every HDF5 reader
   throws a clear error on every rank and the rest of the generator works.
 - **Python** (converters and their tests): numpy, and h5py for the microstructure file.
@@ -113,6 +114,8 @@ its numbered steps.
 ### `geometry/`
 - **`metric_functors.hpp`**: the four metrics as plain-data functors usable in GPU kernels
 - **`seed_index`**: the exact nearest-seed search (Axom BVH with metric lower bounds)
+- **`host_bvh`**: the only place that builds and queries a host (`axom::SEQ_EXEC`) BVH; see
+  "CUDA and HIP compilers" below
 - **`anisotropy_tensors.hpp`**: columnar and lamellar tensors
 - **`periodic_images`**: seed copies for periodic boxes
 
@@ -216,8 +219,25 @@ comment. A check that can fail on some ranks only must fail on all of them:
 rank is left waiting in a later collective.
 
 **Host and device.** The labeling kernels run through `mfem::forall` and Axom execution spaces
-selected by `exec_dispatch.hpp`; the metric functors are plain data and `MFEM_HOST_DEVICE`. Code
-marked host only reads data with `HostRead()`.
+selected by `exec_dispatch.hpp`; the metric functors are plain data and `MFEM_HOST_DEVICE`. MFEM
+keeps separate host and device copies of every `Vector` and `Array`, and `operator()` /
+`operator[]` use the host copy without synchronizing it. Host code therefore takes raw pointers
+from `HostRead()`, `HostReadWrite()` or `HostWrite()` right before each host loop, including after
+an MFEM call that may run on the device (assigning a value or a vector, assembly, `Mult`,
+`ProjectGridFunction`). On a discrete GPU a missed call reads stale data (the conformal fit once
+produced NaNs this way); GPUs whose memory is shared with the host hide the mistake.
+
+**CUDA and HIP compilers.** In a GPU build every generator source is compiled as device code,
+which adds two rules:
+- a function that contains a device lambda must not be a private or protected class member: put
+  such members under `EXACONSTIT_CUDA_PRIVATE:` (`utilities/cuda_access.hpp`, public in CUDA
+  builds only), and in tests move kernels out of `TEST` bodies into free functions;
+- host BVH work (building, point and box queries on `axom::SEQ_EXEC`) goes through
+  `geometry/host_bvh.hpp`, never through `BVH::initialize`, `findPoints` or `findBoundingBoxes`
+  directly. nvcc calls a host-device lambda through a wrapper whose function pointers live in
+  per-file variables; when two files instantiate the same Axom template and inline it
+  differently, the linker can combine copies whose pointers were never set, and the program
+  crashes on the host, even with `exec = "cpu"`.
 
 **Options stay in sync.** A new or changed option touches, in the same commit:
 `microstructure_options.hpp` (field, default, documentation), `microstructure_options.cpp`
@@ -253,9 +273,14 @@ simulation keeps after start-up must therefore live in the checkpointed state; s
 State Restartable" in the developer's guide.
 
 **GPUs.** The labeling kernels follow `exec` ("gpu" needs a CUDA or HIP build; inside a simulation
-they follow `[Solvers] rtmodel`). Labels on a GPU can differ from a CPU run where an element's
-grain is decided by round-off; `MICROSTRUCTURE_STRICT_FP` removes the compiler's fused
-multiply-adds as one source of such differences. The test suite runs on the host.
+they follow `[Solvers] rtmodel`). Where exact arithmetic gives a tie, the code compares within a
+small window instead of trusting round-off: a symmetric split of the quadrature vote (1e-10 of
+the element volume) and a point on a voxel face (1e-9 of a voxel). Element labels then agree
+between a CPU and a GPU run; what remains is round-off in grain-table volumes and centroids and in
+conformal node positions. `MICROSTRUCTURE_STRICT_FP` removes the compiler's fused multiply-adds as
+one source of those. New code that decides a label by comparing computed numbers needs the same
+care. The test suite runs on the host; to check a GPU build, run decks with `exec = "cpu"` and
+`exec = "gpu"` and compare the outputs.
 
 **Documentation and formatting.** Every class, function, member and test carries a Doxygen
 comment stating units, whether it is collective, where it runs (host, device) and what it

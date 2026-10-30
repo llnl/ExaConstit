@@ -3,6 +3,7 @@
 #include "microstructure/mesh/element_mask.hpp"
 #include "microstructure/microstructure_types.hpp"
 #include "microstructure/seeding/material_point_locator.hpp"
+#include "utilities/cuda_access.hpp"
 
 #include "mfem.hpp"
 
@@ -1010,6 +1011,9 @@ private:
                     const mfem::Vector& y,
                     const mfem::Vector& z,
                     mfem::Array<int>& cells) const;
+
+    EXACONSTIT_CUDA_PRIVATE:
+    // Public in CUDA builds only, as it holds an mfem::forall device lambda (cuda_access.hpp)
     /**
      * @brief LabelPoints with given sub-cells: `cells` holds point i's cell at index i, or at
      * i % points_per_element when `cells_repeat` (one rule for all elements); null = cell 0 (the
@@ -1025,6 +1029,8 @@ private:
                          bool cells_repeat,
                          mfem::Array<int>& label,
                          mfem::Vector* distance) const;
+
+private:
     /** @brief Shared implementation of the three ReduceShared variants. */
     bool ReduceSharedImpl(bool reduce_T, bool reduce_labels, mfem::Array<int>* changed);
 

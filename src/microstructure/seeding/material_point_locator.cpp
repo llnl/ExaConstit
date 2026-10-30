@@ -12,6 +12,7 @@
  */
 #include "microstructure/seeding/material_point_locator.hpp"
 
+#include "microstructure/geometry/host_bvh.hpp"
 #include "microstructure/mesh/straight_sided.hpp"
 
 #include <algorithm>
@@ -236,7 +237,7 @@ MaterialPointLocator::MaterialPointLocator(const mfem::Mesh& mesh,
         bvh_boxes = m_active_boxes.data();
     }
     if (!m_active_elements.empty()) {
-        m_bvh.initialize(bvh_boxes, static_cast<axom::IndexType>(m_active_elements.size()));
+        HostBvhInitialize(m_bvh, bvh_boxes, static_cast<axom::IndexType>(m_active_elements.size()));
     }
 }
 
@@ -462,7 +463,7 @@ void MaterialPointLocator::MarkInside(std::int64_t n,
     axom::Array<axom::IndexType> offsets(num_points, num_points);
     axom::Array<axom::IndexType> counts(num_points, num_points);
     axom::Array<axom::IndexType> candidates;
-    m_bvh.findPoints(offsets.view(), counts.view(), candidates, num_points, points.data());
+    HostBvhFindPoints(m_bvh, offsets.view(), counts.view(), candidates, num_points, points.data());
 
     // Step 3: exact point-in-element test, first hit wins
     for (axom::IndexType j = 0; j < num_points; j++) {

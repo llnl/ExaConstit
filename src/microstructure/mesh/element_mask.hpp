@@ -49,9 +49,12 @@ struct ElementMask {
     /** @brief Per local element: 1 = active, 0 = inactive. Empty = every element active. */
     mfem::Array<int> active;
 
-    /** @brief True when local element `e` is active (host only). */
+    /**
+     * @brief True when local element `e` is active (host only). Reads through HostRead(): after a
+     * kernel took the flags with Read(), MFEM requires a HostRead() before host access again.
+     */
     bool IsActive(int e) const {
-        return active.Size() == 0 || active[e] != 0;
+        return active.Size() == 0 || active.HostRead()[e] != 0;
     }
 };
 

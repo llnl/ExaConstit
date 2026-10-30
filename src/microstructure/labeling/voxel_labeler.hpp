@@ -34,11 +34,13 @@
  * 3. *Lookup and vote.* A second pass over the same sample points (recomputed, so memory stays
  *    bounded by one chunk) looks up each point's voxel in two steps, tile then voxel within the
  *    tile, in an mfem::forall kernel. The voxel of a point x is floor((x - origin) / spacing)
- *    per axis (mesh units). A point outside the grid, or on a voxel with id <= 0, does not vote.
- *    Each element goes to the feature id with the largest total weight w*detJ of its points
- *    (ties: lowest id). Centroid sampling uses the element volume centroid (one point decides);
- *    vote sampling uses the subcell-center voting points of labeling/quadrature_vote.hpp
- *    (8^vote_levels points per element).
+ *    per axis (mesh units); a point within 10^-9 voxel of a voxel face counts as on the face and
+ *    takes the voxel above it, so the choice does not depend on round-off (CPU or GPU). A point
+ *    outside the grid, or on a voxel with id <= 0, does not vote. Each element goes to the
+ *    feature id with the largest total weight w*detJ of its points (ties: lowest id). Centroid
+ *    sampling uses the element volume centroid (one point decides); vote sampling uses the
+ *    subcell-center voting points of labeling/quadrature_vote.hpp (8^vote_levels points per
+ *    element).
  * 4. *Fill.* Elements with no vote (outside the grid, or entirely over unassigned voxels) are
  *    filled in synchronous rounds: in each round, every still-unassigned element takes the
  *    feature id that the largest number of its face neighbors carried at the end of the previous

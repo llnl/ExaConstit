@@ -44,10 +44,11 @@
  * assigns volumes *worse* than the centroid on a coarse tet mesh; the 64-point subcell rule, with
  * equal weights, does better (test_sampling_modes, VolumesCloserToAnalyticThanCentroid).
  *
- * **Ties.** The label with the larger total weight wins; when two totals are exactly equal (a
- * symmetric cut), the lowest seed index wins. The totals are summed in increasing point order
- * inside each element, which depends only on the element, so the result is identical for every
- * partition and rank count.
+ * **Ties.** The label with the larger total weight wins; when two totals are equal (a symmetric
+ * cut) to within 1e-10 of the element's weight, the lowest seed index wins. The window makes the
+ * tie independent of the round-off in w_q detJ_q, which differs between the CPU and a GPU. The
+ * totals are summed in increasing point order inside each element, which depends only on the
+ * element, so the result is identical for every partition and rank count.
  *
  * **Memory.** Points are evaluated and searched in chunks of whole elements
  * (QuadratureVoteParameters::max_points_per_chunk), so the per-point data - coordinates and

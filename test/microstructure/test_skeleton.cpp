@@ -14,13 +14,15 @@ namespace ms = exaconstit::microstructure;
 
 namespace {
 
+/** @brief The process's mfem::Device, owned by main() (see there). */
+mfem::Device* g_test_device = nullptr;
+
 /**
  * @brief The process's mfem::Device. MFEM allows one Device object to be configured, once, so
- * all tests share this one (it lives until exit).
+ * all tests share this one.
  */
 mfem::Device& TestDevice() {
-    static mfem::Device device;
-    return device;
+    return *g_test_device;
 }
 
 } // namespace
@@ -134,6 +136,12 @@ TEST(MicrostructureSkeleton, AutoMesh) {
 // exit.
 int main(int argc, char* argv[]) {
     mfem::Mpi::Init(argc, argv);
+    // The device is a local of main(), as in the generator and mechanics drivers, so it releases
+    // MFEM's memory pools before main() returns. Destroyed at exit instead (a static), it would
+    // release them after Umpire's own objects are gone in a build where MFEM uses Umpire, and the
+    // program would crash after every test passed.
+    mfem::Device device;
+    g_test_device = &device;
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }

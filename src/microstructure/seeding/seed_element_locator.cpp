@@ -13,6 +13,7 @@
  */
 #include "microstructure/seeding/seed_element_locator.hpp"
 
+#include "microstructure/geometry/host_bvh.hpp"
 #include "microstructure/mesh/element_key.hpp"
 #include "microstructure/mesh/straight_sided.hpp"
 #include "microstructure/seeding/material_point_locator.hpp"
@@ -41,7 +42,7 @@ using Point = MaterialPointLocator::PointType;
 /** An axis-aligned 3D box of the searches. */
 using Box = MaterialPointLocator::BoxType;
 /** The host (sequential) BVH of the nearest-centroid and nearest-point searches. */
-using HostBVH = axom::spin::BVH<3, axom::SEQ_EXEC, double>;
+using HostBVH = HostBvh;
 
 /** @brief The splitmix64 mixing step (same constants as element_key.cpp). */
 std::uint64_t Mix64(std::uint64_t z) {
@@ -102,7 +103,7 @@ void LocalNearest(const std::vector<double>& px,
         boxes[i] = Box(Point{px[i], py[i], pz[i]});
     }
     HostBVH bvh;
-    bvh.initialize(boxes.data(), static_cast<axom::IndexType>(np));
+    HostBvhInitialize(bvh, boxes.data(), static_cast<axom::IndexType>(np));
     const auto traverser = bvh.getTraverser();
 
     for (std::size_t q = 0; q < nq; ++q) {
@@ -230,7 +231,7 @@ std::vector<std::uint64_t> ContainingElementKeys(mfem::ParMesh& pmesh,
             }
         }
         HostBVH bvh;
-        bvh.initialize(boxes.data(), static_cast<axom::IndexType>(boxes.size()));
+        HostBvhInitialize(bvh, boxes.data(), static_cast<axom::IndexType>(boxes.size()));
         std::vector<Point> points(static_cast<std::size_t>(n));
         for (int s = 0; s < n; ++s) {
             const auto us = static_cast<std::size_t>(s);
@@ -239,7 +240,7 @@ std::vector<std::uint64_t> ContainingElementKeys(mfem::ParMesh& pmesh,
         axom::Array<axom::IndexType> offsets(n, n);
         axom::Array<axom::IndexType> counts(n, n);
         axom::Array<axom::IndexType> candidates;
-        bvh.findPoints(offsets.view(), counts.view(), candidates, n, points.data());
+        HostBvhFindPoints(bvh, offsets.view(), counts.view(), candidates, n, points.data());
 
         // Exact test, smallest key of all containing elements
         for (int s = 0; s < n; ++s) {

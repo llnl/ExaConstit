@@ -39,6 +39,16 @@ namespace exaconstit::microstructure {
 
 namespace {
 
+/**
+ * @brief Width of the tie window of the vote, relative to the element's total weight (volume).
+ * Two label totals closer than this are a tie, which the lower label wins. A real difference in
+ * share is at least one point's weight (1/8^levels of the element), so the window only catches
+ * totals that are equal in exact arithmetic (a symmetric cut, e.g. 32 against 32 of 64 points)
+ * and differ in the last bits because w_q detJ_q is evaluated per point. Without it the round-off
+ * of detJ picks the winner, differently on the CPU and on a GPU (fused multiply-add).
+ */
+constexpr double VOTE_TIE_TOLERANCE = 1e-10;
+
 /** @brief A point of the reference element (x, y, z). */
 using RefPoint = std::array<double, 3>;
 
@@ -159,11 +169,12 @@ void RequireValidLevels(int levels) {
  *
  * The vote needs no scratch memory, so it works the same on a GPU: for each point q whose label
  * has not appeared at an earlier point of the element, the total weight of that label is summed
- * over the points q..nq-1 (in increasing order, so the sum is the same on every rank and device),
- * and compared with the best total so far. Larger total wins; an exactly equal total goes to the
- * lower label. The cost per element is about nq x (number of different labels among its points):
- * the "seen before" scan stops at the first earlier point with the same label, which for an
- * element inside one grain is point 0. Cheap for the default 64 points.
+ * over the points q..nq-1 (in increasing order, so the sum is the same on every rank), and
+ * compared with the best total so far. Larger total wins; a total within VOTE_TIE_TOLERANCE times
+ * the element's weight of the best one is a tie and goes to the lower label. The cost per element
+ * is about nq x (number of different labels among its points): the "seen before" scan stops at
+ * the first earlier point with the same label, which for an element inside one grain is point 0.
+ * Cheap for the default 64 points.
  *
  * It is a named function, not a lambda inside the dispatch lambdas of
  * LabelElementsByQuadratureVote: CUDA does not allow a device lambda to be defined inside a
@@ -203,6 +214,15 @@ void VoteChunk(int chunk_begin,
         int first_label = -1; // label of the first voting point, to detect a split
         int split = 0;
 
+        // Tie window: VOTE_TIE_TOLERANCE times the element's total weight (its volume)
+        double element_weight = 0.0;
+        for (int q = 0; q < nq; ++q) {
+            if (point_best[base + q].id1 >= 0) {
+                element_weight += point_weight[base + q];
+            }
+        }
+        const double tie_window = VOTE_TIE_TOLERANCE * element_weight;
+
         for (int q = 0; q < nq; ++q) {
             // Label of point q (skip points without a seed: non-finite position)
             const int id_q = point_best[base + q].id1;
@@ -238,8 +258,10 @@ void VoteChunk(int chunk_begin,
                 }
             }
 
-            // Larger total wins; exact tie -> lower label
-            if (winner < 0 || total > winner_weight || (total == winner_weight && label < winner)) {
+            // Larger total wins; a tie (within the window) -> lower label
+            const bool larger = total > winner_weight + tie_window;
+            const bool tie = !larger && total >= winner_weight - tie_window;
+            if (winner < 0 || larger || (tie && label < winner)) {
                 winner = label;
                 winner_weight = total;
             }

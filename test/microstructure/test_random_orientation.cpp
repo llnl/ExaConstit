@@ -45,6 +45,18 @@ TEST(RandomOrientation, QuaternionsAreUnitCanonicalAndUniform) {
     }
 }
 
+// Kernel: one random orientation per grain id, out[4*i + k] with k -> w x y z. A free function
+// because nvcc rejects a device lambda inside a gtest TEST body (a private member function).
+namespace {
+void OrientationKernel(int n, std::uint64_t seed, mfem::Vector& out) {
+    double* d_out = out.Write();
+    mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
+        const ms::CounterRng rng(seed, ms::RngPurpose::ORIENTATION, static_cast<std::uint64_t>(i));
+        ms::RandomQuaternion(rng, 0u, d_out + 4 * i);
+    });
+}
+} // namespace
+
 // RandomQuaternion compiles and runs inside an mfem::forall kernel and gives the same quaternions
 // as host calls. Locally this runs on the CPU (bitwise comparison is valid there; on a GPU,
 // sin/cos may differ from the host in the last bits).
@@ -52,13 +64,7 @@ TEST(RandomOrientation, KernelMatchesHost) {
     const int n = 257;
     mfem::Vector out(4 * n);
     const std::uint64_t seed = 77u;
-
-    // Kernel: one random orientation per grain id, out[4*i + k] with k -> w x y z
-    double* d_out = out.Write();
-    mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
-        const ms::CounterRng rng(seed, ms::RngPurpose::ORIENTATION, static_cast<std::uint64_t>(i));
-        ms::RandomQuaternion(rng, 0u, d_out + 4 * i);
-    });
+    OrientationKernel(n, seed, out);
 
     // Host: the same ids, visited backwards to also exercise order independence
     const double* h_out = out.HostRead();

@@ -140,18 +140,11 @@ TEST(CounterRng, StreamsAreIndependentOfCallOrder) {
     EXPECT_NE(base.UniformDouble(0u), base.UniformDouble(1u));
 }
 
-// UniformDouble and the raw Philox blocks compile and run inside an mfem::forall kernel
-// (MFEM_HOST_DEVICE, no host-only calls) and give bitwise the same values as host calls. Note:
-// the local MFEM build has no GPU backend, so this runs on the CPU; it checks the
-// kernel-compatible structure. The RNG uses only integer arithmetic, so device results are
-// bitwise identical by construction.
-TEST(CounterRng, KernelMatchesHost) {
-    const int n = 257;
-    mfem::Vector out(5 * n);
-    const std::uint64_t seed = 77u;
-
-    // Kernel: per id, one uniform double and the four raw words of block (sample 2, sub-block 1)
-    // stored as doubles (exact, they are < 2^32). Layout out[5*i + k].
+// Kernel: per id, one uniform double and the four raw words of block (sample 2, sub-block 1)
+// stored as doubles (exact, they are < 2^32). Layout out[5*i + k]. A free function because nvcc
+// rejects a device lambda inside a gtest TEST body (a private member function).
+namespace {
+void CounterRngKernel(int n, std::uint64_t seed, mfem::Vector& out) {
     double* d_out = out.Write();
     mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
         const auto id = static_cast<std::uint64_t>(i);
@@ -162,6 +155,19 @@ TEST(CounterRng, KernelMatchesHost) {
             d_out[5 * i + 1 + k] = static_cast<double>(b.v[k]);
         }
     });
+}
+} // namespace
+
+// UniformDouble and the raw Philox blocks compile and run inside an mfem::forall kernel
+// (MFEM_HOST_DEVICE, no host-only calls) and give bitwise the same values as host calls. Note:
+// the local MFEM build has no GPU backend, so this runs on the CPU; it checks the
+// kernel-compatible structure. The RNG uses only integer arithmetic, so device results are
+// bitwise identical by construction.
+TEST(CounterRng, KernelMatchesHost) {
+    const int n = 257;
+    mfem::Vector out(5 * n);
+    const std::uint64_t seed = 77u;
+    CounterRngKernel(n, seed, out);
 
     // Host: the same ids, visited backwards to also exercise order independence
     const double* h_out = out.HostRead();

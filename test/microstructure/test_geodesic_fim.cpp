@@ -801,6 +801,27 @@ TEST(EikonalLocalSolver, InfiniteInputsAreExact) {
     }
 }
 
+namespace {
+// One EikonalTriangleUpdate per local problem inside an mfem::forall kernel. data holds problem i
+// at data[15*i + k]: v, a, b, c (3 each), then ta, tb, tc. A free function because nvcc rejects a
+// device lambda inside a gtest TEST body (a private member function).
+void EikonalUpdatesKernel(int n,
+                          const mfem::Vector& data,
+                          mfem::Vector& value,
+                          mfem::Array<int>& support) {
+    const double* in = data.Read();
+    double* out_value = value.Write();
+    int* out_support = support.Write();
+    mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
+        const double* q = in + 15 * i;
+        const ms::EikonalUpdate up = ms::EikonalTriangleUpdate(
+            q, q + 3, q + 6, q + 9, q[12], q[13], q[14]);
+        out_value[i] = up.value;
+        out_support[i] = up.support;
+    });
+}
+} // namespace
+
 // The local solver is device-callable: the same updates computed inside an mfem::forall kernel
 // (a host loop in this CPU build, a GPU kernel with a CUDA/HIP mfem::Device) must equal the host
 // results bitwise.
@@ -823,16 +844,7 @@ TEST(EikonalLocalSolver, RunsInsideForallKernel) {
     }
     mfem::Vector value(n);
     mfem::Array<int> support(n);
-    const double* in = data.Read();
-    double* out_value = value.Write();
-    int* out_support = support.Write();
-    mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
-        const double* q = in + 15 * i;
-        const ms::EikonalUpdate up = ms::EikonalTriangleUpdate(
-            q, q + 3, q + 6, q + 9, q[12], q[13], q[14]);
-        out_value[i] = up.value;
-        out_support[i] = up.support;
-    });
+    EikonalUpdatesKernel(n, data, value, support);
     const double* hv = value.HostRead();
     const int* hs = support.HostRead();
     for (int i = 0; i < n; ++i) {

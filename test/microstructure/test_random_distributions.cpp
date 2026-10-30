@@ -68,6 +68,20 @@ TEST(RandomDistributions, NormalAndLogNormalMoments) {
     EXPECT_NEAR(sum_log / n, 1.0 + 0.5 * mean, 1e-10);
 }
 
+// Kernel: layout out[5*i + k], k = 0..2 unit cube, 3 normal, 4 log-normal. A free function
+// because nvcc rejects a device lambda inside a gtest TEST body (a private member function).
+namespace {
+void DistributionsKernel(int n, std::uint64_t seed, mfem::Vector& out) {
+    double* d_out = out.Write();
+    mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
+        const ms::CounterRng rng(seed, ms::RngPurpose::GENERIC, static_cast<std::uint64_t>(i));
+        ms::UniformUnitCube(rng, 0u, d_out + 5 * i);
+        d_out[5 * i + 3] = ms::Normal(rng, 1.0, 2.0, 1u);
+        d_out[5 * i + 4] = ms::LogNormal(rng, 0.0, 0.5, 2u);
+    });
+}
+} // namespace
+
 // The distributions compile and run inside an mfem::forall kernel (MFEM_HOST_DEVICE, global
 // ::log/::cos/::exp) and give the same values as host calls. Locally this runs on the CPU; on a
 // GPU the transcendental functions may differ from the host in the last bits, so this test
@@ -76,15 +90,7 @@ TEST(RandomDistributions, KernelMatchesHost) {
     const int n = 257;
     mfem::Vector out(5 * n);
     const std::uint64_t seed = 11u;
-
-    // Layout out[5*i + k]: k = 0..2 unit cube, 3 normal, 4 log-normal
-    double* d_out = out.Write();
-    mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
-        const ms::CounterRng rng(seed, ms::RngPurpose::GENERIC, static_cast<std::uint64_t>(i));
-        ms::UniformUnitCube(rng, 0u, d_out + 5 * i);
-        d_out[5 * i + 3] = ms::Normal(rng, 1.0, 2.0, 1u);
-        d_out[5 * i + 4] = ms::LogNormal(rng, 0.0, 0.5, 2u);
-    });
+    DistributionsKernel(n, seed, out);
 
     const double* h_out = out.HostRead();
     for (int i = 0; i < n; ++i) {

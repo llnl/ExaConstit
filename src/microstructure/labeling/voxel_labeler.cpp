@@ -61,6 +61,16 @@ constexpr int k_outside_block = -2; ///< inside the grid, tile not read (consist
 constexpr double k_tile_margin = 1.0e-6;
 
 /**
+ * @brief Distance from a voxel face, as a fraction of a voxel, within which a point counts as
+ * lying on the face (and takes the voxel above it). Element centroids and voting points often
+ * sit exactly on voxel faces, e.g. when an element spans a whole number of voxels; there plain
+ * floor() would pick a side from the last bit of the computed point, differently on the CPU and
+ * on a GPU (fused multiply-add). Must stay well below k_tile_margin, so the snapped voxel's tile
+ * is always marked.
+ */
+constexpr double k_face_snap = 1.0e-9;
+
+/**
  * @brief Device-callable two-level voxel lookup: tile first, then the voxel within the tile.
  *
  * Plain data (copied into kernels by value). The tiles this rank read are stored back to back in
@@ -82,10 +92,12 @@ struct TileLookup {
 
     /**
      * @brief Label of the point (x, y, z): the feature id (> 0), k_no_vote, k_outside_grid or
-     * k_outside_block. The voxel index along axis d is floor((x_d - origin_d) / spacing_d); the
-     * range test is done on the double value before converting to an integer, so a far-away
-     * point cannot overflow the conversion, and a NaN fails every comparison and is reported as
-     * outside the grid. Runs on host or device.
+     * k_outside_block. The voxel index along axis d is floor(u) with u = (x_d - origin_d) /
+     * spacing_d, except that a u within k_face_snap of a whole number r counts as on that voxel
+     * face and gives r (the voxel above), whatever its round-off. The range test is done on the
+     * double value before converting to an integer, so a far-away point cannot overflow the
+     * conversion, and a NaN fails every comparison and is reported as outside the grid. Runs on
+     * host or device.
      */
     MFEM_HOST_DEVICE int operator()(double x, double y, double z) const {
         const double p[3] = {x, y, z};
@@ -94,7 +106,9 @@ struct TileLookup {
         long long e[3]; // extents of that tile (edge tiles are smaller)
         // Grid test on every axis first (a point outside the grid never votes)
         for (int d = 0; d < 3; ++d) {
-            const double f = floor((p[d] - origin[d]) / spacing[d]);
+            const double u = (p[d] - origin[d]) / spacing[d];
+            const double r = floor(u + 0.5); // nearest voxel face
+            const double f = (fabs(u - r) < k_face_snap) ? r : floor(u);
             if (!(f >= 0.0 && f < dims_d[d])) {
                 return k_outside_grid;
             }

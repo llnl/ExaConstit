@@ -24,6 +24,8 @@
  */
 #include "microstructure/geometry/seed_index.hpp"
 
+#include "microstructure/geometry/host_bvh.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -32,6 +34,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "axom/core/Array.hpp"
@@ -701,7 +704,12 @@ void SeedIndex<ExecSpace, Metric>::Build(const SeedSet& seeds,
 
         auto bvh = std::make_unique<BVHType>();
         bvh->setAllocatorID(allocator_id);
-        bvh->initialize(boxes_view, count);
+        if constexpr (std::is_same_v<ExecSpace, axom::SEQ_EXEC>) {
+            // The host tree is built in host_bvh.cpp only (see host_bvh.hpp for why)
+            HostBvhInitialize(*bvh, boxes_view.data(), count);
+        } else {
+            bvh->initialize(boxes_view, count);
+        }
         m_bin_root[b] = bvh->getBounds();
         m_bvh.push_back(std::move(bvh));
     }
