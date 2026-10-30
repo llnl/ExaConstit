@@ -5,8 +5,8 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 
 ## [v0.10.0] - Unreleased
 
-Requires the `exaconstit-dev` branch of the ExaConstit MFEM fork (https://github.com/rcarson3/mfem),
-tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` (MFEM v4.9.1 based).
+Requires the `exaconstit-latest` branch of the ExaConstit MFEM fork (https://github.com/rcarson3/mfem),
+tested with commit `733857e0292c167f63702bff1c23a63d0ac7cf9e` (MFEM v4.10 based).
 Element assembly (EA) on the GPU requires commit `3cb179f78508c75d47413b231d0893ef8b5a44c0` or later, which applies
 EA gradients with `BatchedLinAlg`; with an older fork, GPU EA runs use a wrong Jacobian.
 

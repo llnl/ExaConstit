@@ -96,9 +96,9 @@ ExaConstit requires a specific MFEM development branch with ExaConstit-specific 
 
 #### **Current Requirements**
 - **Repository**: https://github.com/rcarson3/mfem.git
-- **Branch**: `exaconstit-dev`
+- **Branch**: `exaconstit-latest`
 - **Version Dependencies**:
-  - **v0.10.0**: Compatible with MFEM hash `74ded90191cacabfa294b974e7d69d11ea84d364` (MFEM v4.9.1 based)
+  - **v0.10.0**: Compatible with MFEM hash `733857e0292c167f63702bff1c23a63d0ac7cf9e` (MFEM v4.10 based)
   - **v0.9.0**: Compatible with MFEM hashes `a6bb7b7c2717e991b52ad72460f212f7aec1173e`
   - **v0.8.0**: Compatible with MFEM hashes `31b42daa3cdddeff04ce3f59befa769b262facd7` or `29a8e15382682babe0f5c993211caa3008e1ec96`
   - **v0.7.0**: Compatible with MFEM hash `78a95570971c5278d6838461da6b66950baea641`

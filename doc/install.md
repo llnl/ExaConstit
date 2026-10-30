@@ -356,7 +356,7 @@ export HYPRE_VER="v3.1.0"
 export METIS_VER="5.1.0"
 
 export MFEM_REPO="https://github.com/rcarson3/mfem.git"
-export MFEM_BRANCH="exaconstit-dev"  # Change branch if needed
+export MFEM_BRANCH="exaconstit-latest"  # Change branch if needed
 
 # Main application
 export EXACONSTIT_REPO="https://github.com/llnl/ExaConstit.git"
@@ -780,7 +780,7 @@ You'll need to manually build all dependencies first:
 5. **CHAI** (v2025.12.0)
 6. **Hypre** (v3.1.0)
 7. **METIS** (5.1.0)
-8. **MFEM** (`exaconstit-dev` branch of https://github.com/rcarson3/mfem; v0.10.0 was tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364`)
+8. **MFEM** (`exaconstit-latest` branch of https://github.com/rcarson3/mfem; v0.10.0 was tested with commit `733857e0292c167f63702bff1c23a63d0ac7cf9e`, MFEM v4.10 based)
 9. **SNLS** (v0.4.4) - built with `USE_BATCH_SOLVERS=ON`
 10. **ExaCMech** (v0.4.3) - built against the standalone SNLS via `SNLS_DIR`
 11. **HDF5** (1.14.6) - serial, C library only
