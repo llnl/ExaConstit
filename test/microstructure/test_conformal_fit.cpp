@@ -58,6 +58,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -80,6 +81,27 @@ Key MakeKey(const double* x) {
     return {std::llround(x[0] * 1e9), std::llround(x[1] * 1e9), std::llround(x[2] * 1e9)};
 }
 
+/**
+ * Fixed sequence of numbers in [0, 1), the same on every compiler and machine. Each step
+ * multiplies and adds whole numbers (exact, with wrap-around at 2^64; the constants are Knuth's)
+ * and the top 53 bits become the value, so no rounding is involved. A floating-point
+ * recurrence such as r = fmod(9301 r + 0.49297, 1) is not reproducible this way: a fused
+ * multiply-add (arm64 compilers fuse by default) changes its last bit, which the recurrence
+ * amplifies, so the test inputs would depend on the compiler.
+ */
+class FixedSequence {
+public:
+    explicit FixedSequence(std::uint64_t seed) : state_(seed) {}
+    /** The next number of the sequence, in [0, 1). */
+    double Next() {
+        state_ = state_ * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<double>(state_ >> 11) * 0x1.0p-53;
+    }
+
+private:
+    std::uint64_t state_; ///< generator state
+};
+
 /** Two seeds mirrored about the plane x + 0.2 y + 0.1 z = 0.65 through (1/2, 1/2, 1/2). */
 ms::SeedSet BisectorSeeds() {
     const double n[3] = {1.0, 0.2, 0.1};
@@ -95,11 +117,8 @@ ms::SeedSet BisectorSeeds() {
 
 /** n seeds from a fixed pseudo-random sequence in [0.05, 0.95]^3, after `skip` seeds. */
 ms::SeedSet ScatteredSeeds(int n, int skip = 0) {
-    double r = 0.1234;
-    const auto next = [&r]() {
-        r = std::fmod(r * 9301.0 + 0.49297, 1.0);
-        return 0.05 + 0.9 * r;
-    };
+    FixedSequence sequence(1234);
+    const auto next = [&sequence]() { return 0.05 + 0.9 * sequence.Next(); };
     for (int i = 0; i < 3 * skip; ++i) {
         next();
     }
@@ -767,11 +786,11 @@ TEST(ConformalFit, ThinGrains) {
 TEST(ConformalFit, JitteredTetPolycrystal) {
     const int n = 8;
     mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(n, n, n, mfem::Element::TETRAHEDRON);
-    double r = 0.4321;
+    FixedSequence sequence(4321);
     for (int v = 0; v < serial.GetNV(); ++v) {
         double* x = serial.GetVertex(v);
         for (int d = 0; d < 3; ++d) {
-            r = std::fmod(r * 9301.0 + 0.49297, 1.0);
+            const double r = sequence.Next();
             const bool face = x[d] == 0.0 || x[d] == 1.0;
             x[d] += face ? 0.0 : 0.2 * (2.0 * r - 1.0) / n;
         }

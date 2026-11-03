@@ -306,19 +306,25 @@ TEST(LabelRepair, NonAnalyticAndFixedLabels) {
     EXPECT_EQ(fixed.report.peninsulas_before, 0); // a fixed label is not a peninsula grain
 }
 
-// 12 seeds from a fixed pseudo-random sequence; labels perturbed on about 1 element in 10 by
-// taking the label of the next element in the serial order (a deterministic, messy start)
+// 12 fixed seeds; labels perturbed on about 1 element in 10 by taking the label of the next
+// element in the serial order (a deterministic, messy start). The seeds are the first values of
+// the sequence r = fmod(9301 r + 0.49297, 1), evaluated without fused multiply-adds and rounded
+// to 4 digits, written out because the sequence amplifies the last-bit difference of a fused
+// multiply-add (arm64 compilers fuse by default): generated, the set would depend on the
+// compiler. These literals are the reference; the counts checked at the end belong to them.
 TEST(LabelRepair, RankInvariance) {
-    std::vector<std::array<double, 3>> p;
-    double r = 0.1234;
-    const auto next = [&r]() {
-        r = std::fmod(r * 9301.0 + 0.49297, 1.0);
-        return 0.05 + 0.9 * r;
-    };
-    for (int i = 0; i < 12; ++i) {
-        const double x = next(), y = next(), z = next();
-        p.push_back({x, y, z});
-    }
+    const std::vector<std::array<double, 3>> p = {{0.2627, 0.9233, 0.6128},
+                                                  {0.5584, 0.1114, 0.8223},
+                                                  {0.4822, 0.5088, 0.1015},
+                                                  {0.4636, 0.3117, 0.8692},
+                                                  {0.2796, 0.8703, 0.3593},
+                                                  {0.6245, 0.0983, 0.7141},
+                                                  {0.1214, 0.1131, 0.1925},
+                                                  {0.7514, 0.5616, 0.6156},
+                                                  {0.8570, 0.0811, 0.8629},
+                                                  {0.5368, 0.4073, 0.6957},
+                                                  {0.6307, 0.2942, 0.1953},
+                                                  {0.3615, 0.2146, 0.2634}};
     const ms::SeedSet seeds = MakeSeeds(p);
     std::vector<int> grain_seed(12);
     for (int i = 0; i < 12; ++i) {
