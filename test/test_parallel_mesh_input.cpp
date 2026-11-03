@@ -14,8 +14,10 @@
  * The fixture mesh is test/data/cube_tet.mesh (750 tets whose element attributes are the 125
  * grain IDs of test/data/grains.txt), mapped to two regions by test/data/region_mapping.txt.
  * The decompositions are written here with mfem::MeshPartitioner and mfem::MeshPart::Print,
- * partitioned exactly as ParMesh(comm, serial_mesh) partitions a serial mesh, so a parallel
- * read and a serial read of the same mesh give each rank the same elements in the same order.
+ * partitioned with METIS like ParMesh(comm, serial_mesh). The tests do not rely on the two
+ * partitions being the same (separate METIS calls can split one mesh differently on some
+ * machines): element data are gathered from all ranks and compared in the order of the element
+ * centers, and other quantities are compared summed over the whole mesh.
  *
  * The executable has three modes:
  * - no arguments (run under MPI with any number of ranks): the gtest cases below. Each case
@@ -45,6 +47,7 @@
 #include "mfem.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -53,6 +56,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -71,19 +75,25 @@ const fs::path kDataDir = EXACONSTIT_TEST_DATA_DIR;
  * @param prefix File prefix; part p goes to mfem::MakeParFilename(prefix, p)
  * @param num_parts Number of parts
  * @param compress Whether to gzip the parts
+ * @return The part of each serial element
  *
- * @details Runs on one rank (the caller decides which). MeshPartitioner with no explicit
- * partitioning uses METIS through Mesh::GeneratePartitioning(num_parts, 1), as
- * ParMesh(comm, mesh) does by default (mfem mesh/pmesh.hpp:340, mesh/mesh.hpp:3003-3037), so the
- * parts match the partition of a serial read on num_parts ranks, and each part lists its
- * elements in ascending serial order. MeshPart::Print writes MFEM's parallel mesh format.
- * Coordinates are printed with 17 significant digits so they round-trip exactly.
+ * @details Runs on one rank (the caller decides which). The partition comes from METIS through
+ * Mesh::GeneratePartitioning(num_parts, 1), as in ParMesh(comm, mesh) (mfem mesh/pmesh.hpp:340,
+ * mesh/mesh.hpp:3003-3037), and is returned so a test can check that rank r reads exactly the
+ * elements of part r: a separate METIS call (the serial read's) may split the mesh differently.
+ * Each part lists its elements in ascending serial order. MeshPart::Print writes MFEM's
+ * parallel mesh format. Coordinates are printed with 17 significant digits so they round-trip
+ * exactly.
  */
-void WriteDecomposition(mfem::Mesh& mesh,
-                        const std::string& prefix,
-                        const int num_parts,
-                        const bool compress) {
-    mfem::MeshPartitioner partitioner(mesh, num_parts);
+std::vector<int> WriteDecomposition(mfem::Mesh& mesh,
+                                    const std::string& prefix,
+                                    const int num_parts,
+                                    const bool compress) {
+    // GeneratePartitioning hands over an array allocated with new[]
+    int* generated = mesh.GeneratePartitioning(num_parts, 1);
+    std::vector<int> partitioning(generated, generated + mesh.GetNE());
+    delete[] generated;
+    mfem::MeshPartitioner partitioner(mesh, num_parts, partitioning.data());
     mfem::MeshPart mesh_part;
     for (int part = 0; part < num_parts; ++part) {
         // Copy the elements of this part (and its shared-entity lists) into mesh_part, then
@@ -93,6 +103,7 @@ void WriteDecomposition(mfem::Mesh& mesh,
         part_stream.precision(17);
         mesh_part.Print(part_stream);
     }
+    return partitioning;
 }
 
 /**
@@ -208,6 +219,76 @@ LocalMeshData CollectMeshData(ExaOptions options) {
     return data;
 }
 
+/** @brief One element of a mesh read: center, grain ID and region ID */
+struct ElementRecord {
+    /** @brief Element center (x, y, z) */
+    std::array<double, 3> center;
+    /** @brief Grain ID */
+    int grain;
+    /** @brief Region ID */
+    int region;
+};
+
+/**
+ * @brief Every element of a mesh read, from all ranks, sorted by center
+ *
+ * @param data The rank's data from CollectMeshData()
+ * @return All elements of the mesh on every rank, ordered by center (rounded to a 1e-9 grid, far
+ *         finer than the element size) and then by grain and region
+ *
+ * @details Collective. The order no longer depends on which rank owned which element, so two
+ * reads of one mesh can be compared element by element even when they were partitioned
+ * differently: two METIS calls on the same mesh may split it differently (they do on some
+ * machines).
+ */
+std::vector<ElementRecord> GatherSorted(const LocalMeshData& data) {
+    int num_ranks = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &num_ranks);
+    // Pack 5 doubles per element: center, grain, region (small integers are exact as doubles)
+    std::vector<double> local;
+    for (std::size_t e = 0; e < data.grains.size(); ++e) {
+        local.insert(local.end(),
+                     {data.centers[3 * e],
+                      data.centers[3 * e + 1],
+                      data.centers[3 * e + 2],
+                      static_cast<double>(data.grains[e]),
+                      static_cast<double>(data.regions[e])});
+    }
+    const int local_size = static_cast<int>(local.size());
+    std::vector<int> sizes(static_cast<std::size_t>(num_ranks));
+    MPI_Allgather(&local_size, 1, MPI_INT, sizes.data(), 1, MPI_INT, MPI_COMM_WORLD);
+    std::vector<int> offsets(static_cast<std::size_t>(num_ranks), 0);
+    for (int r = 1; r < num_ranks; ++r) {
+        offsets[r] = offsets[r - 1] + sizes[r - 1];
+    }
+    std::vector<double> all(static_cast<std::size_t>(offsets.back() + sizes.back()));
+    MPI_Allgatherv(local.data(),
+                   local_size,
+                   MPI_DOUBLE,
+                   all.data(),
+                   sizes.data(),
+                   offsets.data(),
+                   MPI_DOUBLE,
+                   MPI_COMM_WORLD);
+    std::vector<ElementRecord> records;
+    for (std::size_t k = 0; k + 4 < all.size(); k += 5) {
+        records.push_back({{all[k], all[k + 1], all[k + 2]},
+                           static_cast<int>(all[k + 3]),
+                           static_cast<int>(all[k + 4])});
+    }
+    const auto key = [](const ElementRecord& r) {
+        return std::make_tuple(std::llround(r.center[0] * 1e9),
+                               std::llround(r.center[1] * 1e9),
+                               std::llround(r.center[2] * 1e9),
+                               r.grain,
+                               r.region);
+    };
+    std::sort(records.begin(), records.end(), [&](const ElementRecord& a, const ElementRecord& b) {
+        return key(a) < key(b);
+    });
+    return records;
+}
+
 /**
  * @brief Scratch directory for this rank count, created by rank 0
  *
@@ -235,20 +316,28 @@ fs::path ScratchDirectory() {
  *
  * @param prefix File prefix of the parts
  * @param compress Whether to gzip the parts
+ * @return The part of each element of cube_tet.mesh, on every rank
  *
- * @details Collective. Only rank 0 reads cube_tet.mesh and writes the parts; the barrier makes
- * the other ranks wait until every part is on disk before anyone tries to read it.
+ * @details Collective. Only rank 0 reads cube_tet.mesh and writes the parts, then sends the
+ * partition to all ranks; the broadcast also makes the other ranks wait until every part is on
+ * disk before anyone tries to read it.
  */
-void WriteCubeDecomposition(const std::string& prefix, const bool compress) {
+std::vector<int> WriteCubeDecomposition(const std::string& prefix, const bool compress) {
     int rank = 0;
     int num_ranks = 1;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &num_ranks);
+    int num_elements = 0;
+    std::vector<int> partitioning;
     if (rank == 0) {
         mfem::Mesh mesh((kDataDir / "cube_tet.mesh").string().c_str(), 1, 1, true);
-        WriteDecomposition(mesh, prefix, num_ranks, compress);
+        partitioning = WriteDecomposition(mesh, prefix, num_ranks, compress);
+        num_elements = static_cast<int>(partitioning.size());
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    MPI_Bcast(&num_elements, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    partitioning.resize(static_cast<std::size_t>(num_elements));
+    MPI_Bcast(partitioning.data(), num_elements, MPI_INT, 0, MPI_COMM_WORLD);
+    return partitioning;
 }
 
 } // namespace
@@ -297,34 +386,72 @@ TEST(ParallelMeshInput, Options) {
     EXPECT_EQ(string_to_mesh_type("parallel"), MeshType::PARALLEL);
 }
 
-// A gzip decomposition read through makeMesh gives every rank the same elements, grain IDs,
-// region IDs and element centers as the serial mesh file read through the FILE path. This
-// holds exactly (not just globally) because WriteDecomposition partitions the mesh the same
-// way ParMesh(comm, serial_mesh) does, and both keep each part's elements in ascending serial
-// order. cube_tet.mesh has 750 elements; the centers are computed from coordinates that were
-// written with 17 digits, so they agree to round-off (1e-14 on a unit cube).
+// A gzip decomposition read through makeMesh gives the same elements, grain IDs, region IDs and
+// element centers as the serial mesh file read through the FILE path. Both reads partition the
+// mesh with METIS, but with two separate calls, which may split it differently (they do on some
+// machines), so the elements of all ranks are gathered and compared in the order of their
+// centers. Each rank must also hold exactly the elements of its own part, in ascending serial
+// order (checked against the partition the decomposition was written with). cube_tet.mesh has
+// 750 elements; the centers are computed from coordinates that were written with 17 digits, so
+// they agree to round-off (1e-14 on a unit cube).
 TEST(ParallelMeshInput, MatchesSerialRead) {
     const fs::path directory = ScratchDirectory();
     const std::string prefix = (directory / "cube_tet_gz.mesh.").string();
-    WriteCubeDecomposition(prefix, true);
+    const std::vector<int> partitioning = WriteCubeDecomposition(prefix, true);
 
     // Read the same mesh both ways, without refinement
     const LocalMeshData serial = CollectMeshData(
         MakeOptions(MeshType::FILE, kDataDir / "cube_tet.mesh", 0, 0));
     const LocalMeshData parallel = CollectMeshData(MakeOptions(MeshType::PARALLEL, prefix, 0, 0));
 
-    // Same global size, and element by element the same data on this rank
+    // Same global size, and element by element the same data over all ranks
     EXPECT_EQ(serial.global_elements, 750);
     EXPECT_EQ(parallel.global_elements, serial.global_elements);
-    ASSERT_EQ(parallel.grains.size(), serial.grains.size()) << "local element count";
-    EXPECT_EQ(parallel.grains, serial.grains) << "grain IDs";
-    EXPECT_EQ(parallel.regions, serial.regions) << "region IDs";
+    const std::vector<ElementRecord> serial_all = GatherSorted(serial);
+    const std::vector<ElementRecord> parallel_all = GatherSorted(parallel);
+    ASSERT_EQ(serial_all.size(), 750u);
+    ASSERT_EQ(parallel_all.size(), serial_all.size());
+    int wrong_grains = 0;
+    int wrong_regions = 0;
     double max_center_difference = 0.0;
-    for (size_t k = 0; k < serial.centers.size(); ++k) {
-        max_center_difference = std::max(max_center_difference,
-                                         std::abs(serial.centers[k] - parallel.centers[k]));
+    for (std::size_t e = 0; e < serial_all.size(); ++e) {
+        wrong_grains += (parallel_all[e].grain == serial_all[e].grain) ? 0 : 1;
+        wrong_regions += (parallel_all[e].region == serial_all[e].region) ? 0 : 1;
+        for (int d = 0; d < 3; ++d) {
+            max_center_difference =
+                std::max(max_center_difference,
+                         std::abs(serial_all[e].center[d] - parallel_all[e].center[d]));
+        }
     }
+    EXPECT_EQ(wrong_grains, 0) << "grain IDs";
+    EXPECT_EQ(wrong_regions, 0) << "region IDs";
     EXPECT_LE(max_center_difference, 1e-14) << "element centers";
+
+    // Rank r holds the elements of part r, in ascending serial order: the same grain IDs and
+    // centers as those elements of the serial mesh. A mix-up of which rank reads which part would
+    // leave the gathered comparison above unchanged, so it is checked here, on every rank.
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    mfem::Mesh cube((kDataDir / "cube_tet.mesh").string().c_str(), 1, 1, true);
+    std::vector<int> part_grains;
+    std::vector<double> part_centers;
+    mfem::Vector center(3);
+    for (int e = 0; e < cube.GetNE(); ++e) {
+        if (partitioning[static_cast<std::size_t>(e)] == rank) {
+            part_grains.push_back(cube.GetAttribute(e));
+            cube.GetElementCenter(e, center);
+            part_centers.insert(part_centers.end(), {center[0], center[1], center[2]});
+        }
+    }
+    int part_mismatch = (parallel.grains == part_grains) ? 0 : 1;
+    if (part_mismatch == 0) {
+        for (std::size_t k = 0; k < part_centers.size(); ++k) {
+            part_mismatch += (std::abs(part_centers[k] - parallel.centers[k]) <= 1e-14) ? 0 : 1;
+        }
+    }
+    // Summed over the ranks so every rank reports the same result
+    MPI_Allreduce(MPI_IN_PLACE, &part_mismatch, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+    EXPECT_EQ(part_mismatch, 0) << "rank r must hold part r";
 
     // Both region IDs occur somewhere in the mesh (region_mapping.txt uses regions 1 and 2), so
     // the region map was applied to the decomposition. Each rank flags the regions it has, and
