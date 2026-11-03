@@ -94,8 +94,11 @@ foreach(_uf_case ${_uf_cases})
         set(RESTART_TABLE "[Restart]\n    write = true\n    interval = 1\n    write_final = false")
     elseif(CASE_NAME MATCHES "restart$")
         set(T_FINAL 0.2)
+        # The write case keeps its checkpoints in its output folder,
+        # results/<basename>/restart, with basename user_functions_<case>
         string(CONCAT RESTART_TABLE "[Restart]\n    read = true\n    read_cycle = 1\n"
-                                    "    read_directory = \"../${CASE_NAME}_write/restart\"")
+                                    "    read_directory = \"../${CASE_NAME}_write/results/"
+                                    "user_functions_${CASE_NAME}_write/restart\"")
     endif()
     # configure_file fills the @...@ fields; file(GENERATE) then replaces the library
     # generator expression with the library's path. Each case runs in its own directory, so
@@ -175,8 +178,8 @@ if(ENABLE_AXOM)
     foreach(_uf_rs restart class_restart)
         set(_uf_rs_dir ${CMAKE_CURRENT_BINARY_DIR}/${_uf_rs})
         add_test(NAME    test_user_functions_${_uf_rs}_clean
-                 COMMAND ${CMAKE_COMMAND} -E rm -rf ${_uf_rs_dir}_write/restart
-                         ${_uf_rs_dir}_write/results ${_uf_rs_dir}/restart ${_uf_rs_dir}/results)
+                 COMMAND ${CMAKE_COMMAND} -E rm -rf ${_uf_rs_dir}_write/results
+                         ${_uf_rs_dir}/results)
         set_tests_properties(test_user_functions_${_uf_rs}_clean PROPERTIES
                              FIXTURES_SETUP user_functions_${_uf_rs}_clean)
         blt_add_test(NAME              test_user_functions_${_uf_rs}_write
