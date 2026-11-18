@@ -627,7 +627,8 @@ grain_file = "grains.txt"
     # - "FULL" = build complete matrix (most memory, best for CPU-only problems)
     # - "PA" = partial assembly (least memory, best for higher-order p-refinement elements)
     # - "EA" = element assembly (less memory, best for large problems run on GPUs)
-    # GPU requires PA or EA, CPU works with all options
+    # CPU works with all options. On the GPU, FULL needs hypre built with GPU support and
+    # the JACOBI, AMG or CHEBYSHEV preconditioner
     assembly = "FULL"
     
     # ===== Execution Model =====

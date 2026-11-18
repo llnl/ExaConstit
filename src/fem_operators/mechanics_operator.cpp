@@ -72,6 +72,10 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
         diag = 1.0;
         prec_oper = std::make_shared<MechOperatorJacobiSmoother>(diag,
                                                                  this->GetEssentialTrueDofs());
+    } else if (assembly == AssemblyType::FULL) {
+        // The global matrix is assembled from the element matrices of the EA kernels, on
+        // the device when one is used, and handed to hypre as a HypreParMatrix.
+        h_form->SetAssemblyLevel(mfem::AssemblyLevel::FULL, mfem::ElementDofOrdering::NATIVE);
     }
 
     // So, we're going to originally support non tensor-product type elements originally.

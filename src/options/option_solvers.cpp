@@ -326,16 +326,16 @@ bool SolverOptions::validate() {
         return false;
     }
 
-    if (rtmodel == RTModel::GPU && assembly == AssemblyType::FULL) {
-        WARNING_0_OPT("Error: Solver table did not provide a valid assembly option when using GPU "
-                      "rtmodel: `FULL` assembly can not be used with `GPU` rtmodels");
-        return false;
-    }
-
-    if (rtmodel == RTModel::GPU && linear_solver.preconditioner != PreconditionerType::JACOBI) {
+    // On the GPU, FULL assembly hands the matrix to hypre, whose GPU preconditioners are
+    // AMG, Chebyshev and l1-Jacobi. ILU and L1GS run on the CPU only.
+    const bool gpu_hypre_prec = (assembly == AssemblyType::FULL) &&
+                                (linear_solver.preconditioner == PreconditionerType::AMG ||
+                                 linear_solver.preconditioner == PreconditionerType::CHEBYSHEV);
+    if (rtmodel == RTModel::GPU && linear_solver.preconditioner != PreconditionerType::JACOBI &&
+        !gpu_hypre_prec) {
         WARNING_0_OPT("Solver table did not provide a valid preconditioner option when "
-                      "using GPU rtmodel: `JACOBI` preconditioner is the only one that can be used "
-                      "with `GPU` rtmodels");
+                      "using GPU rtmodel: only `JACOBI`, or `AMG` and `CHEBYSHEV` with `FULL` "
+                      "assembly, can be used with `GPU` rtmodels");
         WARNING_0_OPT("Updating the preconditioner value for you to `JACOBI`");
         linear_solver.preconditioner = PreconditionerType::JACOBI;
     }
