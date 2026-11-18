@@ -190,7 +190,10 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 **Purpose**: Finite element operators and integration routines
 - **`mechanics_operator.hpp/cpp`**: Nonlinear mechanics operator implementation
 - **`mechanics_operator_ext.hpp/cpp`**: Extended operator functionality
-- **`mechanics_integrators.hpp/cpp`**: Element-level integration kernels
+- **`mechanics_integrators.hpp`**: Integrator declarations (`ExaNLFIntegrator`, B-bar `ICExaNLFIntegrator`)
+- **`mechanics_integrators.cpp`**: Element-by-element (legacy) residual and tangent stiffness
+- **`mechanics_integrators_pa.cpp`**: Partial assembly (PA): residual, tangent action and transpose, diagonal
+- **`mechanics_integrators_ea.cpp`**: Element assembly (EA) of the tangent stiffness
 
 **Key Features**:
 - Element assembly (EA) and partial assembly (PA) modes

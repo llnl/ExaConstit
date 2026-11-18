@@ -55,6 +55,8 @@ set(EXACONSTIT_SOURCES
     boundary_conditions/BCData.cpp
     boundary_conditions/BCManager.cpp
     fem_operators/mechanics_integrators.cpp
+    fem_operators/mechanics_integrators_ea.cpp
+    fem_operators/mechanics_integrators_pa.cpp
     fem_operators/mechanics_operator_ext.cpp
     fem_operators/mechanics_operator.cpp
     mfem_expt/partial_qspace.cpp
