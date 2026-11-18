@@ -47,6 +47,22 @@ blt_add_executable(NAME      test_grad_oper
 blt_add_test(NAME    test_gradient_operation
              COMMAND test_grad_oper)
 
+# The PA and EA kernels of the mechanics integrators against their element-by-element
+# tangent stiffness (see the comment at the top of test_integrators.cpp). GPU builds also run
+# the kernels on the device.
+blt_add_executable(NAME       test_integrators
+                   SOURCES    test_integrators.cpp
+                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
+                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+target_compile_definitions(test_integrators PRIVATE
+                           EXACONSTIT_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/test/data")
+blt_add_test(NAME    test_integrators
+             COMMAND test_integrators)
+if(ENABLE_CUDA OR ENABLE_HIP)
+    blt_add_test(NAME    test_integrators_gpu
+                 COMMAND test_integrators --gpu)
+endif()
+
 # MPI tests never use more ranks than the machine has cores, so the suite does not
 # oversubscribe small machines such as the 4-core CI runners (Open MPI refuses to start more
 # ranks than slots by default). The default is the number of logical cores CMake detects;
