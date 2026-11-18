@@ -49,6 +49,7 @@
  * All functions are 3D only.
  */
 
+#include "mfem/config/tconfig.hpp"
 #include "mfem/general/forall.hpp"
 
 namespace exaconstit {
@@ -69,10 +70,10 @@ MFEM_HOST_DEVICE constexpr int VoigtIndex(const int i, const int j) {
  * @param x_e element vector
  * @param[out] grad_ref grad_ref[k][c] = sum_a dN_a/dxi_k x_e(a, c)
  */
-MFEM_HOST_DEVICE inline void ReferenceGradient(const int nnodes,
-                                               const double* dshape,
-                                               const double* x_e,
-                                               double grad_ref[3][3]) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void ReferenceGradient(const int nnodes,
+                                                                  const double* dshape,
+                                                                  const double* x_e,
+                                                                  double grad_ref[3][3]) {
     for (int k = 0; k < 3; k++) {
         for (int c = 0; c < 3; c++) {
             double sum = 0.0;
@@ -91,7 +92,7 @@ MFEM_HOST_DEVICE inline void ReferenceGradient(const int nnodes,
  * @param adj adjugate of the Jacobian at the point
  * @param[out] vgrad vgrad[c][j] = sum_k grad_ref[k][c] adj(J)(k, j) = det(J) dx_c / dx_j
  */
-MFEM_HOST_DEVICE inline void
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void
 ScaledVelocityGradient(const double grad_ref[3][3], const double* adj, double vgrad[3][3]) {
     for (int c = 0; c < 3; c++) {
         for (int j = 0; j < 3; j++) {
@@ -115,11 +116,11 @@ ScaledVelocityGradient(const double grad_ref[3][3], const double* adj, double vg
  * s holds the stress tensor components (no factor 2 on the shear terms), so stress(i, j) =
  * s[VoigtIndex(i, j)].
  */
-MFEM_HOST_DEVICE inline void VoigtTangentAction(const double* tangent,
-                                                const double vgrad[3][3],
-                                                const double scale,
-                                                const bool transpose,
-                                                double stress[3][3]) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void VoigtTangentAction(const double* tangent,
+                                                                   const double vgrad[3][3],
+                                                                   const double scale,
+                                                                   const bool transpose,
+                                                                   double stress[3][3]) {
     const double strain[6] = {vgrad[0][0],
                               vgrad[1][1],
                               vgrad[2][2],
@@ -151,7 +152,7 @@ MFEM_HOST_DEVICE inline void VoigtTangentAction(const double* tangent,
  * @param stress symmetric 3x3 matrix (VoigtTangentAction)
  * @param[out] stress_ref stress_ref[k][c] = sum_j adj(J)(k, j) stress[j][c]
  */
-MFEM_HOST_DEVICE inline void
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void
 ReferenceStress(const double* adj, const double stress[3][3], double stress_ref[3][3]) {
     for (int k = 0; k < 3; k++) {
         for (int c = 0; c < 3; c++) {
@@ -162,6 +163,23 @@ ReferenceStress(const double* adj, const double stress[3][3], double stress_ref[
 }
 
 /**
+ * @brief Remove the pressure from a symmetric 3x3 matrix, for the B-bar test side.
+ *
+ * @param[in,out] stress symmetric 3x3 matrix (VoigtTangentAction), replaced by its deviator
+ * @return the pressure p = tr(stress) / 3
+ *
+ * @details The B-bar test side B̄^T S = B^T dev(S) + Nbar tr(S) / 3 applies the point's
+ * gradients to the deviator and the element-averaged ones to p.
+ */
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE double DeviatoricStress(double stress[3][3]) {
+    const double pressure = (stress[0][0] + stress[1][1] + stress[2][2]) / 3.0;
+    for (int i = 0; i < 3; i++) {
+        stress[i][i] -= pressure;
+    }
+    return pressure;
+}
+
+/**
  * @brief Add the action of the transposed reference gradient at one quadrature point.
  *
  * @param nnodes number of element nodes
@@ -169,10 +187,8 @@ ReferenceStress(const double* adj, const double stress[3][3], double stress_ref[
  * @param stress_ref stress in reference coordinates (ReferenceStress)
  * @param[in,out] y_e element vector, y_e(a, c) += sum_k dN_a/dxi_k stress_ref[k][c]
  */
-MFEM_HOST_DEVICE inline void AddReferenceGradientTranspose(const int nnodes,
-                                                           const double* dshape,
-                                                           const double stress_ref[3][3],
-                                                           double* y_e) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void AddReferenceGradientTranspose(
+    const int nnodes, const double* dshape, const double stress_ref[3][3], double* y_e) {
     for (int c = 0; c < 3; c++) {
         for (int a = 0; a < nnodes; a++) {
             y_e[a + nnodes * c] += dshape[a] * stress_ref[0][c] +
@@ -191,7 +207,7 @@ MFEM_HOST_DEVICE inline void AddReferenceGradientTranspose(const int nnodes,
  * @param adj adjugate of the Jacobian at the point
  * @param[out] grad_a grad_a[j] = sum_k dN_a/dxi_k adj(J)(k, j) = det(J) dN_a / dx_j
  */
-MFEM_HOST_DEVICE inline void ScaledShapeGradient(
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void ScaledShapeGradient(
     const int nnodes, const int a, const double* dshape, const double* adj, double grad_a[3]) {
     for (int j = 0; j < 3; j++) {
         grad_a[j] = dshape[a] * adj[j] + dshape[a + nnodes] * adj[3 + j] +
@@ -216,12 +232,12 @@ MFEM_HOST_DEVICE inline void ScaledShapeGradient(
  * dNbar_a/dx_c / 3, i.e. adds shift[c] / det(J) to the three normal strains (Hughes 1980).
  * The B-bar test side B̄^T sigma likewise adds shift[c] / det(J) tr(sigma) to component c.
  */
-MFEM_HOST_DEVICE inline void BBarShift(const int nnodes,
-                                       const int a,
-                                       const double* nbar_e,
-                                       const double detJ,
-                                       const double grad_a[3],
-                                       double shift[3]) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void BBarShift(const int nnodes,
+                                                          const int a,
+                                                          const double* nbar_e,
+                                                          const double detJ,
+                                                          const double grad_a[3],
+                                                          double shift[3]) {
     for (int c = 0; c < 3; c++) {
         shift[c] = nbar_e ? (detJ * nbar_e[a + nnodes * c] - grad_a[c]) / 3.0 : 0.0;
     }
@@ -242,11 +258,11 @@ MFEM_HOST_DEVICE inline void BBarShift(const int nnodes,
  * @details With the trial node's strain b_b,d, the 3x3 block of K_e is
  * block[c][d] = sum_v node_tangent[c][v] b_b,d[v] (AddTangentBlock).
  */
-MFEM_HOST_DEVICE inline void TestNodeTangent(const double* tangent,
-                                             const double grad_a[3],
-                                             const double shift_a[3],
-                                             const double scale,
-                                             double node_tangent[3][6]) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void TestNodeTangent(const double* tangent,
+                                                                const double grad_a[3],
+                                                                const double shift_a[3],
+                                                                const double scale,
+                                                                double node_tangent[3][6]) {
     for (int c = 0; c < 3; c++) {
         for (int v = 0; v < 6; v++) {
             const double* column = tangent + 6 * v;
@@ -269,10 +285,10 @@ MFEM_HOST_DEVICE inline void TestNodeTangent(const double* tangent,
  *        component c), column (trial node, component d) of K_e, with b_b,d the strain of
  *        TestNodeTangent for the trial node
  */
-MFEM_HOST_DEVICE inline void AddTangentBlock(const double node_tangent[3][6],
-                                             const double grad_b[3],
-                                             const double shift_b[3],
-                                             double block[3][3]) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void AddTangentBlock(const double node_tangent[3][6],
+                                                                const double grad_b[3],
+                                                                const double shift_b[3],
+                                                                double block[3][3]) {
     for (int c = 0; c < 3; c++) {
         const double normal_sum = node_tangent[c][0] + node_tangent[c][1] + node_tangent[c][2];
         for (int d = 0; d < 3; d++) {

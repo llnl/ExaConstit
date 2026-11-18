@@ -21,6 +21,8 @@ namespace kernel {
  * @param nelems number of elements
  * @param jacobian Jacobians, (3, 3, nqpts, nelems)
  * @param tangent 6x6 tangents, (6, 6, nqpts, nelems)
+ * @param nbar element-averaged shape gradients (nnodes, 3, nelems) of the B-bar integrator,
+ *        nullptr for the standard one
  * @param transpose apply K^T instead of K
  * @param x input E-vector
  * @param[in,out] y output E-vector, y += K x
@@ -29,14 +31,16 @@ namespace kernel {
  *         rules); the caller then uses the general kernel
  *
  * @details The same result as the general PA kernel (ApplyTangentPA in
- * mechanics_integrators_pa.cpp), with the reference gradients computed by 1D contractions
- * and one GPU thread per quadrature point. Defined in mechanics_integrators_tensor.cpp.
+ * mechanics_integrators_pa.cpp), with the reference gradients computed by 1D contractions,
+ * one GPU thread per column of quadrature points and several elements per thread block.
+ * Defined in mechanics_integrators_tensor.cpp.
  */
 bool ApplyTangentPAHex(const mfem::FiniteElement& el,
                        const mfem::IntegrationRule& ir,
                        const int nelems,
                        const double* jacobian,
                        const double* tangent,
+                       const double* nbar,
                        const bool transpose,
                        const double* x,
                        double* y);

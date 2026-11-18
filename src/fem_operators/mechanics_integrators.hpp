@@ -730,8 +730,9 @@ public:
      *   7. Pressure correction p' = (1/3) tr(σ')
      *   8. Accumulate into Y: deviatoric force + B-bar pressure redirection
      *      Y(a,k) += [Σ_j dN(a,j) (σ'(j,k) - p' δ_jk) + N̄(a,k) p'] * w * detJ
-     * These are the steps of the base class kernel (ApplyTangentPA in
-     * mechanics_integrators_pa.cpp) with the B-bar terms switched on.
+     * These are the steps of the base class kernels with the B-bar terms switched on:
+     * ApplyTangentPAHex (mechanics_integrators_tensor.cpp) for hexahedra of order 1 and 2,
+     * ApplyTangentPA (mechanics_integrators_pa.cpp) for all other elements.
      *
      * @note GPU-compatible via mfem::forall
      * @note Requires prior AssembleGradPA() call

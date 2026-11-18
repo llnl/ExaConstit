@@ -5,6 +5,7 @@
 #include "options/option_parser_v2.hpp"
 
 #include "mfem.hpp"
+#include "mfem/config/tconfig.hpp"
 #include "mfem/general/forall.hpp"
 
 #include "RAJA/RAJA.hpp"
@@ -922,7 +923,7 @@ double ComputeVolAvgTensorFromPartial(const mfem::expt::PartialQuadratureFunctio
  * @param[out] adj adj(J), row-major (adj[3 m + k] = adj(J)(m, k))
  * @return det(J)
  */
-MFEM_HOST_DEVICE inline double Adjugate3D(const double* jac, double* adj) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE double Adjugate3D(const double* jac, double* adj) {
     const double J11 = jac[0]; // 0,0
     const double J21 = jac[1]; // 1,0
     const double J31 = jac[2]; // 2,0
@@ -1067,7 +1068,8 @@ MFEM_HOST_DEVICE inline void BBarFinalize(const int nnodes, const double volume,
  * @param vel element nodal velocities, nnodes x 3 column-major
  * @return tr_bar, the same for every point of the element
  */
-MFEM_HOST_DEVICE inline double BBarTrace(const int nnodes, const double* bbar, const double* vel) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE double
+BBarTrace(const int nnodes, const double* bbar, const double* vel) {
     double tr_bar = 0.0;
     for (int i = 0; i < 3 * nnodes; ++i) {
         tr_bar += bbar[i] * vel[i];
@@ -1083,7 +1085,8 @@ MFEM_HOST_DEVICE inline double BBarTrace(const int nnodes, const double* bbar, c
  * @details Only the diagonal changes, by the same amount: the deviatoric part of
  * sym(L) and the spin skw(L) are unchanged.
  */
-MFEM_HOST_DEVICE inline void BBarCorrectVelocityGradient(const double tr_bar, double* vgrad) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void BBarCorrectVelocityGradient(const double tr_bar,
+                                                                            double* vgrad) {
     const double shift = (tr_bar - (vgrad[0] + vgrad[4] + vgrad[8])) / 3.0;
     vgrad[0] += shift;
     vgrad[4] += shift;

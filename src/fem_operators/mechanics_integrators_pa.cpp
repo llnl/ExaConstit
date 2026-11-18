@@ -219,17 +219,11 @@ void ApplyTangentPA(const int nqpts,
             }
             exaconstit::kernel::VoigtTangentAction(
                 tangent + 36 * qpt, vgrad, weights[j_qpts] / detJ, transpose, stress);
-            double pressure = 0.0;
-            if (nbar_e) {
-                pressure = (stress[0][0] + stress[1][1] + stress[2][2]) / 3.0;
-                for (int i = 0; i < 3; i++) {
-                    stress[i][i] -= pressure;
-                }
-            }
+            const double pressure = nbar_e ? exaconstit::kernel::DeviatoricStress(stress) : 0.0;
             exaconstit::kernel::ReferenceStress(adj, stress, stress_ref);
             exaconstit::kernel::AddReferenceGradientTranspose(nnodes, dshape_q, stress_ref, y_e);
             if (nbar_e) {
-                // stress is w C : Lbar, the pressure term w det(J) Nbar p
+                // stress is w C : Lbar, so p already holds w: the pressure term det(J) Nbar p
                 for (int i = 0; i < 3 * nnodes; i++) {
                     y_e[i] += detJ * pressure * nbar_e[i];
                 }
@@ -238,9 +232,45 @@ void ApplyTangentPA(const int nqpts,
     });
 }
 
+// -----------------------------------------------------------------------------
+// ApplyTangent
+//
+// y += K x (or K^T x), with or without B-bar (nbar as in ApplyTangentPA): the sum factorization
+// kernel ApplyTangentPAHex (mechanics_integrators_tensor.cpp) for hexahedra of order 1 and 2,
+// ApplyTangentPA otherwise. el is the typical element of the space, ir the rule of the
+// tangent quadrature function.
+// -----------------------------------------------------------------------------
+void ApplyTangent(const mfem::FiniteElement& el,
+                  const mfem::IntegrationRule& ir,
+                  const int nelems,
+                  const int nnodes,
+                  const double* dshape,
+                  const double* jacobian,
+                  const double* tangent,
+                  const double* nbar,
+                  const bool transpose,
+                  const double* x,
+                  double* y) {
+    if (exaconstit::kernel::ApplyTangentPAHex(
+            el, ir, nelems, jacobian, tangent, nbar, transpose, x, y)) {
+        return;
+    }
+    ApplyTangentPA(ir.GetNPoints(),
+                   nelems,
+                   nnodes,
+                   dshape,
+                   jacobian,
+                   tangent,
+                   ir.GetWeights().Read(),
+                   nbar,
+                   transpose,
+                   x,
+                   y);
+}
+
 } // namespace
 
-// y += K x, see ApplyTangentPA. SetupGeometry (from AssembleGradPA) has checked that the
+// y += K x, see ApplyTangent. SetupGeometry (from AssembleGradPA) has checked that the
 // problem is 3D.
 void ExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("enlfi_amPAG");
@@ -248,31 +278,20 @@ void ExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) con
     const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
     MFEM_ASSERT(m_typical_fe != nullptr && ir.GetNPoints() == nqpts,
                 "AssembleGradPA must come first");
-    // Hexahedra of order 1 and 2 use the sum factorization kernel
-    if (exaconstit::kernel::ApplyTangentPAHex(*m_typical_fe,
-                                              ir,
-                                              nelems,
-                                              jacobian.Read(),
-                                              tangent->Read(),
-                                              false,
-                                              x.Read(),
-                                              y.ReadWrite())) {
-        return;
-    }
-    ApplyTangentPA(nqpts,
-                   nelems,
-                   nnodes,
-                   grad.Read(),
-                   jacobian.Read(),
-                   tangent->Read(),
-                   ir.GetWeights().Read(),
-                   nullptr,
-                   false,
-                   x.Read(),
-                   y.ReadWrite());
+    ApplyTangent(*m_typical_fe,
+                 ir,
+                 nelems,
+                 nnodes,
+                 grad.Read(),
+                 jacobian.Read(),
+                 tangent->Read(),
+                 nullptr,
+                 false,
+                 x.Read(),
+                 y.ReadWrite());
 }
 
-// y += K^T x, see ApplyTangentPA. The transpose is needed by the trust-region dogleg solver,
+// y += K^T x, see ApplyTangent. The transpose is needed by the trust-region dogleg solver,
 // whose Cauchy point uses the merit function gradient K^T r.
 void ExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("enlfi_amTGPA");
@@ -280,28 +299,17 @@ void ExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vecto
     const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
     MFEM_ASSERT(m_typical_fe != nullptr && ir.GetNPoints() == nqpts,
                 "AssembleGradPA must come first");
-    // Hexahedra of order 1 and 2 use the sum factorization kernel
-    if (exaconstit::kernel::ApplyTangentPAHex(*m_typical_fe,
-                                              ir,
-                                              nelems,
-                                              jacobian.Read(),
-                                              tangent->Read(),
-                                              true,
-                                              x.Read(),
-                                              y.ReadWrite())) {
-        return;
-    }
-    ApplyTangentPA(nqpts,
-                   nelems,
-                   nnodes,
-                   grad.Read(),
-                   jacobian.Read(),
-                   tangent->Read(),
-                   ir.GetWeights().Read(),
-                   nullptr,
-                   true,
-                   x.Read(),
-                   y.ReadWrite());
+    ApplyTangent(*m_typical_fe,
+                 ir,
+                 nelems,
+                 nnodes,
+                 grad.Read(),
+                 jacobian.Read(),
+                 tangent->Read(),
+                 nullptr,
+                 true,
+                 x.Read(),
+                 y.ReadWrite());
 }
 
 namespace {
@@ -373,7 +381,7 @@ void ExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
 //
 // Sets up geometric data and ensures element-averaged derivatives are ready. As for the
 // base class, nothing else is stored: AddMultGradPA / AddMultTransposeGradPA apply the
-// B-bar action with the 6x6 tangent on the fly (ApplyTangentPA with the averaged
+// B-bar action with the 6x6 tangent on the fly (the kernels of ApplyTangent with the averaged
 // derivatives N̄).
 // -----------------------------------------------------------------------------
 void ICExaNLFIntegrator::AssembleGradPA(const mfem::Vector& /* x */,
@@ -437,46 +445,46 @@ void ICExaNLFIntegrator::AssemblePA(const mfem::FiniteElementSpace& fes) {
         nqpts, nelems, nnodes, jacobian.Read(), grad.Read(), W, elem_deriv_shapes.Write());
 }
 
-// y += K̄ x with K̄ = sum_q w_q det(J_q) B̄^T C B̄, the B-bar tangent stiffness: the general
-// PA kernel ApplyTangentPA with the element-averaged derivatives N̄ (computed by AssemblePA).
+// y += K̄ x with K̄ = sum_q w_q det(J_q) B̄^T C B̄, the B-bar tangent stiffness: the PA kernels
+// of ApplyTangent with the element-averaged derivatives N̄ (computed by AssemblePA).
 void ICExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("icenlfi_amGPA");
-    MFEM_ASSERT(elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
+    MFEM_ASSERT(m_typical_fe != nullptr && elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
                 "AssembleGradPA (or AssemblePA) must come first");
     auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
     const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
-    ApplyTangentPA(nqpts,
-                   nelems,
-                   nnodes,
-                   grad.Read(),
-                   jacobian.Read(),
-                   tangent->Read(),
-                   ir.GetWeights().Read(),
-                   elem_deriv_shapes.Read(),
-                   false,
-                   x.Read(),
-                   y.ReadWrite());
+    ApplyTangent(*m_typical_fe,
+                 ir,
+                 nelems,
+                 nnodes,
+                 grad.Read(),
+                 jacobian.Read(),
+                 tangent->Read(),
+                 elem_deriv_shapes.Read(),
+                 false,
+                 x.Read(),
+                 y.ReadWrite());
 }
 
 // y += K̄^T x: (B̄^T C B̄)^T = B̄^T C^T B̄, so only the tangent is transposed. Needed, as for
 // the base class, by the trust-region dogleg solver.
 void ICExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("icenlfi_amTGPA");
-    MFEM_ASSERT(elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
+    MFEM_ASSERT(m_typical_fe != nullptr && elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
                 "AssembleGradPA (or AssemblePA) must come first");
     auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
     const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
-    ApplyTangentPA(nqpts,
-                   nelems,
-                   nnodes,
-                   grad.Read(),
-                   jacobian.Read(),
-                   tangent->Read(),
-                   ir.GetWeights().Read(),
-                   elem_deriv_shapes.Read(),
-                   true,
-                   x.Read(),
-                   y.ReadWrite());
+    ApplyTangent(*m_typical_fe,
+                 ir,
+                 nelems,
+                 nnodes,
+                 grad.Read(),
+                 jacobian.Read(),
+                 tangent->Read(),
+                 elem_deriv_shapes.Read(),
+                 true,
+                 x.Read(),
+                 y.ReadWrite());
 }
 
 // Here we're applying the following action operation using the assembled "D" 2nd order

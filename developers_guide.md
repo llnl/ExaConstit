@@ -194,6 +194,8 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`mechanics_integrators.cpp`**: Element-by-element (legacy) residual and tangent stiffness
 - **`mechanics_integrators_pa.cpp`**: Partial assembly (PA): residual, tangent action and transpose, diagonal
 - **`mechanics_integrators_ea.cpp`**: Element assembly (EA) of the tangent stiffness
+- **`mechanics_integrators_tensor.hpp/cpp`**: Sum factorization PA tangent action for hexahedra of order 1 and 2 (standard and B-bar)
+- **`mechanics_integrators_kernels.hpp`**: Quadrature point operations shared by the PA and EA kernels
 
 **Key Features**:
 - Element assembly (EA) and partial assembly (PA) modes
