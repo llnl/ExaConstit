@@ -799,6 +799,21 @@ struct LinearSolverOptions {
      */
     int print_level = 0;
 
+    /**
+     * @brief Adapt the relative tolerance of each linear solve to the Newton convergence
+     *
+     * @details When true, the NR and NRLS nonlinear solvers loosen the linear solves far
+     * from convergence (Eisenstat-Walker forcing terms), between rel_tol (tightest) and
+     * max_rel_tol (loosest). The converged solution is decided on the true residual and
+     * does not change; the TRDOG solver ignores this option.
+     */
+    bool adaptive_rel_tol = false;
+
+    /**
+     * @brief Loosest relative tolerance of the linear solves when adaptive_rel_tol is true
+     */
+    double max_rel_tol = 1e-4;
+
     // Validation
     bool validate() const;
 

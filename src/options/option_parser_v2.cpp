@@ -955,6 +955,10 @@ void ExaOptions::print_solver_options() const {
     std::cout << "    Relative tolerance: " << solvers.linear_solver.rel_tol << "\n";
     std::cout << "    Maximum iterations: " << solvers.linear_solver.max_iter << "\n";
     std::cout << "    Print level: " << solvers.linear_solver.print_level << "\n";
+    if (solvers.linear_solver.adaptive_rel_tol) {
+        std::cout << "    Adaptive relative tolerance: between " << solvers.linear_solver.rel_tol
+                  << " and " << solvers.linear_solver.max_rel_tol << "\n";
+    }
 
     // Nonlinear solver
     std::cout << "\n  Nonlinear solver:\n";

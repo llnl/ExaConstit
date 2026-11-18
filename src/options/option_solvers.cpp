@@ -36,6 +36,14 @@ LinearSolverOptions LinearSolverOptions::from_toml(const toml::value& toml_input
         options.print_level = toml::find<int>(toml_input, "print_level");
     }
 
+    if (toml_input.contains("adaptive_rel_tol")) {
+        options.adaptive_rel_tol = toml::find<bool>(toml_input, "adaptive_rel_tol");
+    }
+
+    if (toml_input.contains("max_rel_tol")) {
+        options.max_rel_tol = toml::find<double>(toml_input, "max_rel_tol");
+    }
+
     return options;
 }
 
@@ -173,6 +181,12 @@ bool LinearSolverOptions::validate() const {
 
     if (rel_tol < 0) {
         WARNING_0_OPT("Error: LinearSolver table provided a negative relative tolerance");
+        return false;
+    }
+
+    if (adaptive_rel_tol && (max_rel_tol < rel_tol || max_rel_tol >= 1.0)) {
+        WARNING_0_OPT("Error: LinearSolver table max_rel_tol must be at least rel_tol and "
+                      "less than 1 when adaptive_rel_tol is true");
         return false;
     }
 

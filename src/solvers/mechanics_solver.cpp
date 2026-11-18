@@ -110,6 +110,43 @@ void ExaNewtonSolver::PrintSummaryInfo(
     mfem::out << '\n';
 }
 
+void ExaNewtonSolver::UpdateLinearTolerance(int it,
+                                            double norm,
+                                            double norm_prev,
+                                            double norm_max) const {
+    if (!adaptive_lin_tol) {
+        return;
+    }
+    auto* krylov = dynamic_cast<mfem::IterativeSolver*>(prec_mech.get());
+    MFEM_VERIFY(krylov != nullptr, "An adaptive linear tolerance needs an iterative linear solver");
+    const double gamma = 0.9;
+    if (it == 0) {
+        lin_forcing = lin_max_rel_tol;
+    } else {
+        const double ratio = norm / norm_prev;
+        double forcing = gamma * ratio * ratio;
+        // Do not tighten much faster than in the previous iteration
+        const double safeguard = gamma * lin_forcing * lin_forcing;
+        if (safeguard > 0.1) {
+            forcing = std::max(forcing, safeguard);
+        }
+        lin_forcing = std::min(forcing, lin_max_rel_tol);
+    }
+    // Never tighter than needed to reach the nonlinear tolerance
+    const double tol = std::max({lin_forcing, lin_min_rel_tol, 0.5 * norm_max / norm});
+    krylov->SetRelTol(std::min(tol, lin_max_rel_tol));
+}
+
+void ExaNewtonSolver::RestoreLinearTolerance() const {
+    if (!adaptive_lin_tol) {
+        return;
+    }
+    auto* krylov = dynamic_cast<mfem::IterativeSolver*>(prec_mech.get());
+    if (krylov != nullptr) {
+        krylov->SetRelTol(lin_min_rel_tol);
+    }
+}
+
 /**
  * @brief Newton-Raphson iteration implementation
  *
@@ -181,6 +218,7 @@ void ExaNewtonSolver::Mult(const mfem::Vector& b, mfem::Vector& x) const {
         }
 
         prec_mech->SetOperator(oper_mech->GetGradient(x));
+        UpdateLinearTolerance(it, norm, norm_prev, norm_max);
         CALI_MARK_BEGIN("krylov_solver");
         prec_mech->Mult(r, c); // c = [DF(x_i)]^{-1} [F(x_i)-b]
                                // ExaConstit may use GMRES here
@@ -220,6 +258,7 @@ void ExaNewtonSolver::Mult(const mfem::Vector& b, mfem::Vector& x) const {
         }
     }
 
+    RestoreLinearTolerance();
     final_iter = it;
     final_norm = norm;
     PrintSummaryInfo(it, norm, norm0, converged);
@@ -279,7 +318,7 @@ void ExaNewtonLSSolver::Mult(const mfem::Vector& b, mfem::Vector& x) const {
     MFEM_ASSERT_0(prec_mech, "the Solver is not set (use SetSolver).");
 
     int it;
-    double norm0, norm, norm_max;
+    double norm0, norm, norm_max, norm_prev;
     const bool have_b = (b.Size() == Height());
 
     // Might want to use this to fix things later on for example when we have a
@@ -301,7 +340,7 @@ void ExaNewtonLSSolver::Mult(const mfem::Vector& b, mfem::Vector& x) const {
         r -= b;
     }
 
-    norm0 = norm = Norm(r);
+    norm0 = norm = norm_prev = Norm(r);
     // Set the value for the norm that we'll exit on
     norm_max = std::max(rel_tol * norm, abs_tol);
 
@@ -325,6 +364,7 @@ void ExaNewtonLSSolver::Mult(const mfem::Vector& b, mfem::Vector& x) const {
         }
 
         prec_mech->SetOperator(oper_mech->GetGradient(x));
+        UpdateLinearTolerance(it, norm, norm_prev, norm_max);
         CALI_MARK_BEGIN("krylov_solver");
         prec_mech->Mult(r, c); // c = [DF(x_i)]^{-1} [F(x_i)-b]
                                // ExaConstit may use GMRES here
@@ -387,9 +427,11 @@ void ExaNewtonLSSolver::Mult(const mfem::Vector& b, mfem::Vector& x) const {
         }
 
         // Find our new norm
+        norm_prev = norm;
         norm = Norm(r);
     }
 
+    RestoreLinearTolerance();
     final_iter = it;
     final_norm = norm;
     PrintSummaryInfo(it, norm, norm0, converged);

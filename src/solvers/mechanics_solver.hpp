@@ -41,6 +41,48 @@ protected:
     /** @brief Pointer to the preconditioner */
     std::shared_ptr<mfem::Solver> prec_mech;
 
+    /** @brief Whether the linear solver tolerance adapts to the Newton convergence */
+    bool adaptive_lin_tol = false;
+
+    /** @brief Tightest relative tolerance of the linear solves (the configured rel_tol) */
+    double lin_min_rel_tol = 0.0;
+
+    /** @brief Loosest relative tolerance of the linear solves */
+    double lin_max_rel_tol = 0.0;
+
+    /** @brief Forcing term of the previous Newton iteration */
+    mutable double lin_forcing = 0.0;
+
+    /**
+     * @brief Set the relative tolerance of the next linear solve
+     *
+     * @param it Current nonlinear iteration number
+     * @param norm Current residual norm
+     * @param norm_prev Residual norm of the previous iteration
+     * @param norm_max Residual norm at which the nonlinear solve has converged
+     *
+     * @details Does nothing unless SetAdaptiveLinearTolerance() was called. The tolerance
+     * is the Eisenstat-Walker forcing term (choice 2, gamma = 0.9, alpha = 2):
+     * eta_k = gamma (||r_k|| / ||r_{k-1}||)^2, starting from the loosest tolerance and not
+     * tightened faster than gamma eta_{k-1}^2 while that is above 0.1. It is bounded by the
+     * loosest and tightest tolerances, and is never tighter than needed to bring the
+     * residual to norm_max (0.5 norm_max / ||r_k||). Newton convergence is still decided on
+     * the true residual, so the converged solution is unchanged; only the work spent in
+     * linear solves far from convergence is reduced.
+     *
+     * S. C. Eisenstat and H. F. Walker, "Choosing the forcing terms in an inexact Newton
+     * method", SIAM J. Sci. Comput. 17(1), 16-32 (1996).
+     */
+    void UpdateLinearTolerance(int it, double norm, double norm_prev, double norm_max) const;
+
+    /**
+     * @brief Restore the tightest relative tolerance of the linear solver
+     *
+     * @details Called at the end of a nonlinear solve, so that other uses of the linear
+     * solver (such as CGSolver()) use the configured tolerance.
+     */
+    void RestoreLinearTolerance() const;
+
     /**
      * @brief Print the residual information for a single nonlinear iteration
      *
@@ -165,6 +207,21 @@ public:
      */
     virtual void SetSolver(std::shared_ptr<mfem::Solver> solver) {
         prec_mech = solver;
+    }
+
+    /**
+     * @brief Let the linear solver tolerance adapt to the convergence of the nonlinear solve
+     *
+     * @param min_rel_tol Tightest relative tolerance of the linear solves
+     * @param max_rel_tol Loosest relative tolerance of the linear solves
+     *
+     * @details The linear solver set with SetSolver() must be an mfem::IterativeSolver.
+     * See UpdateLinearTolerance(). Used by the Newton-Raphson solvers (NR and NRLS).
+     */
+    void SetAdaptiveLinearTolerance(double min_rel_tol, double max_rel_tol) {
+        adaptive_lin_tol = true;
+        lin_min_rel_tol = min_rel_tol;
+        lin_max_rel_tol = max_rel_tol;
     }
 
     /**

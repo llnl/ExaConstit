@@ -398,6 +398,14 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
     newton_solver->SetRelTol(nonlinear_solver.rel_tol);
     newton_solver->SetAbsTol(nonlinear_solver.abs_tol);
     newton_solver->SetMaxIter(nonlinear_solver.iter);
+    if (linear_solvers.adaptive_rel_tol) {
+        if (nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG) {
+            mfem::out << "Note: adaptive_rel_tol is not used by the TRDOG nonlinear solver.\n";
+        } else {
+            newton_solver->SetAdaptiveLinearTolerance(linear_solvers.rel_tol,
+                                                      linear_solvers.max_rel_tol);
+        }
+    }
 }
 
 const mfem::Array<int>& SystemDriver::GetEssTDofList() {

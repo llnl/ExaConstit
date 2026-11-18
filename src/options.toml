@@ -689,6 +689,17 @@ grain_file = "grains.txt"
         
         # Output verbosity (0 = quiet, 1+ = show iterations)
         print_level = 0
+
+        # Adapt the tolerance of each linear solve to how far Newton is from converging
+        # (Eisenstat-Walker forcing terms). The first Newton iteration of a time step is
+        # solved to max_rel_tol; the later ones tighten with the Newton convergence, down
+        # to rel_tol, and are never solved tighter than needed to reach the Newton
+        # tolerance. Newton convergence is still checked on the true residual, so the
+        # converged solution does not change, but far fewer linear iterations are spent
+        # early in each time step. Used by the NR and NRLS solvers (not TRDOG).
+        adaptive_rel_tol = false
+        # Loosest relative tolerance when adaptive_rel_tol = true (must be >= rel_tol)
+        max_rel_tol = 1e-4
     
     # ===== Nonlinear Solver Settings =====
     # Solves the overall nonlinear problem
