@@ -14,6 +14,7 @@ set(EXACONSTIT_HEADERS
     boundary_conditions/BCManager.hpp
     fem_operators/mechanics_integrators.hpp
     fem_operators/mechanics_integrators_kernels.hpp
+    fem_operators/mechanics_integrators_tensor.hpp
     fem_operators/mechanics_operator_ext.hpp
     fem_operators/mechanics_operator.hpp
     mfem_expt/partial_qspace.hpp
@@ -58,6 +59,7 @@ set(EXACONSTIT_SOURCES
     fem_operators/mechanics_integrators.cpp
     fem_operators/mechanics_integrators_ea.cpp
     fem_operators/mechanics_integrators_pa.cpp
+    fem_operators/mechanics_integrators_tensor.cpp
     fem_operators/mechanics_operator_ext.cpp
     fem_operators/mechanics_operator.cpp
     mfem_expt/partial_qspace.cpp

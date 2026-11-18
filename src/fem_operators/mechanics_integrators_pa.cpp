@@ -3,6 +3,7 @@
 
 #include "fem_operators/mechanics_integrators.hpp"
 #include "fem_operators/mechanics_integrators_kernels.hpp"
+#include "fem_operators/mechanics_integrators_tensor.hpp"
 #include "utilities/assembly_ops.hpp"
 #include "utilities/mechanics_kernels.hpp"
 #include "utilities/mechanics_log.hpp"
@@ -220,6 +221,19 @@ void ExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) con
     CALI_CXX_MARK_SCOPE("enlfi_amPAG");
     auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
     const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    MFEM_ASSERT(m_typical_fe != nullptr && ir.GetNPoints() == nqpts,
+                "AssembleGradPA must come first");
+    // Hexahedra of order 1 and 2 use the sum factorization kernel
+    if (exaconstit::kernel::ApplyTangentPAHex(*m_typical_fe,
+                                              ir,
+                                              nelems,
+                                              jacobian.Read(),
+                                              tangent->Read(),
+                                              false,
+                                              x.Read(),
+                                              y.ReadWrite())) {
+        return;
+    }
     ApplyTangentPA(nqpts,
                    nelems,
                    nnodes,
@@ -238,6 +252,19 @@ void ExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vecto
     CALI_CXX_MARK_SCOPE("enlfi_amTGPA");
     auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
     const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    MFEM_ASSERT(m_typical_fe != nullptr && ir.GetNPoints() == nqpts,
+                "AssembleGradPA must come first");
+    // Hexahedra of order 1 and 2 use the sum factorization kernel
+    if (exaconstit::kernel::ApplyTangentPAHex(*m_typical_fe,
+                                              ir,
+                                              nelems,
+                                              jacobian.Read(),
+                                              tangent->Read(),
+                                              true,
+                                              x.Read(),
+                                              y.ReadWrite())) {
+        return;
+    }
     ApplyTangentPA(nqpts,
                    nelems,
                    nnodes,

@@ -21,6 +21,7 @@ const mfem::IntegrationRule& ExaNLFIntegrator::SetupGeometry(const mfem::FiniteE
                                                              bool update_jacobians) {
     mfem::Mesh* mesh = fes.GetMesh();
     const mfem::FiniteElement& el = *fes.GetTypicalFE();
+    m_typical_fe = &el;
     space_dims = el.GetDim();
     const mfem::IntegrationRule* ir = &(
         mfem::IntRules.Get(el.GetGeomType(), 2 * el.GetOrder() + 1));

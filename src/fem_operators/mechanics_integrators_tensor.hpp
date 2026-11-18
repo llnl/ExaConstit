@@ -1,0 +1,45 @@
+#pragma once
+
+/**
+ * @file mechanics_integrators_tensor.hpp
+ * @brief Tensor-product (sum factorization) PA kernels of the integrators for hexahedra
+ *
+ * Defined in mechanics_integrators_tensor.cpp; the per quadrature point operations they share
+ * with the general kernels are in mechanics_integrators_kernels.hpp.
+ */
+
+#include "mfem.hpp"
+
+namespace exaconstit {
+namespace kernel {
+
+/**
+ * @brief PA tangent action on hexahedra of order 1 or 2 with sum factorization.
+ *
+ * @param el the (typical) finite element of the space
+ * @param ir the integration rule of the kernels (SetupGeometry)
+ * @param nelems number of elements
+ * @param jacobian Jacobians, (3, 3, nqpts, nelems)
+ * @param tangent 6x6 tangents, (6, 6, nqpts, nelems)
+ * @param transpose apply K^T instead of K
+ * @param x input E-vector
+ * @param[in,out] y output E-vector, y += K x
+ * @return false, without doing anything, if el is not a tensor-product hexahedron of order 1
+ *         or 2, or ir does not have (order + 1)^3 points (MFEM's cube rules are tensor-product
+ *         rules); the caller then uses the general kernel
+ *
+ * @details The same result as the general PA kernel (ApplyTangentPA in
+ * mechanics_integrators_pa.cpp), with the reference gradients computed by 1D contractions
+ * and one GPU thread per quadrature point. Defined in mechanics_integrators_tensor.cpp.
+ */
+bool ApplyTangentPAHex(const mfem::FiniteElement& el,
+                       const mfem::IntegrationRule& ir,
+                       const int nelems,
+                       const double* jacobian,
+                       const double* tangent,
+                       const bool transpose,
+                       const double* x,
+                       double* y);
+
+} // namespace kernel
+} // namespace exaconstit

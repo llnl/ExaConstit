@@ -75,6 +75,9 @@ protected:
     /** @brief Number of nodes (degrees of freedom) per element */
     int nnodes;
 
+    /** @brief Typical finite element of the space, set by SetupGeometry() (not owned) */
+    const mfem::FiniteElement* m_typical_fe = nullptr;
+
     /**
      * @brief Set up the element and geometry data that the PA and EA kernels read
      *
@@ -292,6 +295,10 @@ public:
      * its 6 strain components, and the resulting stress is mapped back and contracted with the
      * shape function derivatives (the steps are listed in mechanics_integrators_kernels.hpp).
      *
+     * Hexahedra of order 1 and 2 use the sum factorization kernel ApplyTangentPAHex
+     * (mechanics_integrators_tensor.cpp); all other elements the general kernel ApplyTangentPA
+     * (mechanics_integrators_pa.cpp). Both give the same result.
+     *
      * The method is called in every Krylov iteration of every Newton iteration.
      *
      * @note Requires prior AssembleGradPA() call
@@ -307,7 +314,8 @@ public:
      *
      * Computes y += K^T x. K_e^T = sum_q w_q det(J_q) B_q^T C_q^T B_q, so this is
      * AddMultGradPA() with the transposed 6x6 tangent. For a symmetric tangent the two are
-     * identical; a crystal plasticity tangent need not be symmetric. The transpose is required
+     * identical; a crystal plasticity tangent need not be symmetric. It uses the same kernels as
+     * AddMultGradPA(). The transpose is required
      * for the trust-region dogleg solver Cauchy point computation, where the merit function
      * gradient is g = J^T r, not J r.
      *
