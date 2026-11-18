@@ -401,29 +401,16 @@ public:
      * The diagonal computation extracts entries: diag[i] = K[i,i] where K is
      * the tangent stiffness matrix represented through partial assembly data.
      *
-     * Algorithm approach:
-     * 1. Uses precomputed material tangent data from AssembleGradPA()
-     * 2. Extracts diagonal contributions element-by-element
-     * 3. Applies geometric transformations for diagonal terms
-     * 4. Assembles global diagonal through element restriction operations
-     *
-     * Diagonal extraction strategy:
-     * - Computes element-wise diagonal contributions
-     * - Uses vectorized operations for efficiency
-     * - Handles geometric transformations appropriately
-     * - Accumulates to global diagonal vector
+     * Algorithm: one thread per element node a builds the diagonal 3x3 block K_e(a, a) of
+     * each element's tangent stiffness over the quadrature points, with the same
+     * TestNodeTangent / AddTangentBlock steps as AssembleEA() (see
+     * mechanics_integrators_kernels.hpp), and adds its diagonal into the output E-vector.
      *
      * The diagonal approximation quality affects:
      * - Jacobi preconditioner effectiveness
      * - Krylov solver convergence rates
      * - Overall Newton-Raphson performance
      * - Numerical stability of iterative methods
-     *
-     * Memory and performance characteristics:
-     * - Linear scaling with problem size
-     * - Device-compatible implementation
-     * - Efficient vectorized operations
-     * - Minimal additional memory requirements
      *
      * @note Requires prior AssembleGradPA() call for material data setup
      * @note Output vector must be properly sized for finite element space
@@ -467,16 +454,17 @@ public:
      * in the mesh, providing an element assembly (EA) representation of the
      * tangent stiffness operator for memory-constrained applications.
      *
-     * Element assembly process:
-     * 1. Iterates over all elements in the mesh
-     * 2. Computes full element stiffness matrices
-     * 3. Stores matrices in contiguous device memory format
-     * 4. Organizes data for efficient element-wise matrix-vector products
+     * Element assembly process: K_e = sum_q w_q det(J_q) B^T C B is built one 3x3 block
+     * (test node, trial node) at a time. Each thread takes one test node and a chunk of trial
+     * nodes, accumulates their blocks over the quadrature points and writes them once (all
+     * trial nodes of a test node per thread on the host, one pair per thread on a GPU; see
+     * AssembleTangentEA in mechanics_integrators_ea.cpp).
      *
      * Memory layout:
      * - Matrices stored element-by-element in contiguous memory
-     * - Dense matrices with row-major ordering within each element
-     * - Device-compatible allocation for GPU execution
+     * - Within an element, entry (row i, column j) of K_e is at j + ndofs i: the trial
+     *   (column) index fastest, as MFEM's EA kernels read ea_data(trial, test, elem)
+     * - Rows and columns use the E-vector order of an element: node + nnodes * component
      * - Total size: nelems × (ndof×ncomps)² entries
      *
      * Performance characteristics:
@@ -492,7 +480,6 @@ public:
      * - Cache-friendly memory access patterns
      *
      * @note Supports only 3D problems (1D and 2D problems abort with error)
-     * @note Uses RAJA views for optimized memory layouts and vectorization
      * @note Caliper profiling enabled for performance monitoring
      */
     virtual void AssembleEA(const mfem::FiniteElementSpace& fes, mfem::Vector& emat) override;

@@ -250,97 +250,63 @@ void ExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vecto
                    y.ReadWrite());
 }
 
-// This assembles the diagonal of our LHS which can be used as a preconditioner
-void ExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
-    CALI_CXX_MARK_SCOPE("enlfi_AssembleGradDiagonalPA");
+namespace {
 
-    const mfem::IntegrationRule& ir =
-        m_sim_state->GetQuadratureFunction("tangent_stiffness")->GetSpaceShared()->GetIntRule(0);
-    auto W = ir.GetWeights().Read();
-
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
-
-    const int dim = 3;
-
-    const int DIM2 = 2;
-    const int DIM3 = 3;
-    const int DIM4 = 4;
-
-    std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
-    std::array<RAJA::idx_t, DIM3> perm3{{2, 1, 0}};
-    std::array<RAJA::idx_t, DIM2> perm2{{1, 0}};
-
-    // bunch of helper RAJA views to make dealing with data easier down below in our kernel.
-
-    RAJA::Layout<DIM4> layout_tensor = RAJA::make_permuted_layout(
-        {{2 * dim, 2 * dim, nqpts, nelems}}, perm4);
-    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> K(
-        m_sim_state->GetQuadratureFunction("tangent_stiffness")->Read(), layout_tensor);
-
-    // Our field variables that are inputs and outputs
-    RAJA::Layout<DIM3> layout_field = RAJA::make_permuted_layout({{nnodes, dim, nelems}}, perm3);
-    RAJA::View<double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Y(diag.ReadWrite(), layout_field);
-
-    RAJA::Layout<DIM4> layout_jacob = RAJA::make_permuted_layout({{dim, dim, nqpts, nelems}},
-                                                                 perm4);
-    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> J(jacobian.Read(),
-                                                                        layout_jacob);
-
-    RAJA::Layout<DIM2> layout_adj = RAJA::make_permuted_layout({{dim, dim}}, perm2);
-
-    RAJA::Layout<DIM3> layout_grads = RAJA::make_permuted_layout({{nnodes, dim, nqpts}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Gt(grad.Read(), layout_grads);
-
-    const int nqpts_ = nqpts;
-    const int dim_ = dim;
-    const int nnodes_ = nnodes;
-    // This loop we'll want to parallelize the rest are all serial for now.
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
-        double adj[dim_ * dim_];
-        double c_detJ;
-        // So, we're going to say this view is constant however we're going to mutate the values
-        // only in that one scoped section for the quadrature points.
-        RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0>> A(&adj[0], layout_adj);
-        for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            // adj(J) and det(J) at this quadrature point
-            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
-            c_detJ = 1.0 / detJ * W[j_qpts];
-            for (int knodes = 0; knodes < nnodes_; knodes++) {
-                const double bx = Gt(knodes, 0, j_qpts) * A(0, 0) +
-                                  Gt(knodes, 1, j_qpts) * A(0, 1) + Gt(knodes, 2, j_qpts) * A(0, 2);
-
-                const double by = Gt(knodes, 0, j_qpts) * A(1, 0) +
-                                  Gt(knodes, 1, j_qpts) * A(1, 1) + Gt(knodes, 2, j_qpts) * A(1, 2);
-
-                const double bz = Gt(knodes, 0, j_qpts) * A(2, 0) +
-                                  Gt(knodes, 1, j_qpts) * A(2, 1) + Gt(knodes, 2, j_qpts) * A(2, 2);
-
-                Y(knodes, 0, i_elems) +=
-                    c_detJ * (bx * (bx * K(0, 0, j_qpts, i_elems) + by * K(0, 5, j_qpts, i_elems) +
-                                    bz * K(0, 4, j_qpts, i_elems)) +
-                              by * (bx * K(5, 0, j_qpts, i_elems) + by * K(5, 5, j_qpts, i_elems) +
-                                    bz * K(5, 4, j_qpts, i_elems)) +
-                              bz * (bx * K(4, 0, j_qpts, i_elems) + by * K(4, 5, j_qpts, i_elems) +
-                                    bz * K(4, 4, j_qpts, i_elems)));
-
-                Y(knodes, 1, i_elems) +=
-                    c_detJ * (bx * (bx * K(5, 5, j_qpts, i_elems) + by * K(5, 1, j_qpts, i_elems) +
-                                    bz * K(5, 3, j_qpts, i_elems)) +
-                              by * (bx * K(1, 5, j_qpts, i_elems) + by * K(1, 1, j_qpts, i_elems) +
-                                    bz * K(1, 3, j_qpts, i_elems)) +
-                              bz * (bx * K(3, 5, j_qpts, i_elems) + by * K(3, 1, j_qpts, i_elems) +
-                                    bz * K(3, 3, j_qpts, i_elems)));
-
-                Y(knodes, 2, i_elems) +=
-                    c_detJ * (bx * (bx * K(4, 4, j_qpts, i_elems) + by * K(4, 3, j_qpts, i_elems) +
-                                    bz * K(4, 2, j_qpts, i_elems)) +
-                              by * (bx * K(3, 4, j_qpts, i_elems) + by * K(3, 3, j_qpts, i_elems) +
-                                    bz * K(3, 2, j_qpts, i_elems)) +
-                              bz * (bx * K(2, 4, j_qpts, i_elems) + by * K(2, 3, j_qpts, i_elems) +
-                                    bz * K(2, 2, j_qpts, i_elems)));
-            }
+// -----------------------------------------------------------------------------
+// AssembleTangentDiagonal
+//
+// diag += the diagonal of K_e = sum_q w_q det(J_q) B^T C B of every element: one thread per
+// element node a, which builds the diagonal block K_e(a, a) with the same TestNodeTangent /
+// AddTangentBlock steps as AssembleTangentEA (mechanics_integrators_ea.cpp). Layouts: see
+// mechanics_integrators_kernels.hpp; diag is an E-vector.
+// -----------------------------------------------------------------------------
+void AssembleTangentDiagonal(const int nqpts,
+                             const int nelems,
+                             const int nnodes,
+                             const double* dshape,
+                             const double* jacobian,
+                             const double* tangent,
+                             const double* weights,
+                             double* diag) {
+    mfem::forall(nelems * nnodes, [=] MFEM_HOST_DEVICE(int idx) {
+        const int a = idx % nnodes;
+        const int i_elems = idx / nnodes;
+        double block[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+        for (int j_qpts = 0; j_qpts < nqpts; j_qpts++) {
+            const int qpt = j_qpts + nqpts * i_elems;
+            const double* dshape_q = dshape + 3 * nnodes * j_qpts;
+            double adj[9];
+            const double detJ = exaconstit::kernel::Adjugate3D(jacobian + 9 * qpt, adj);
+            double grad_a[3];
+            exaconstit::kernel::ScaledShapeGradient(nnodes, a, dshape_q, adj, grad_a);
+            double node_tangent[3][3][3];
+            exaconstit::kernel::TestNodeTangent(
+                tangent + 36 * qpt, grad_a, weights[j_qpts] / detJ, node_tangent);
+            exaconstit::kernel::AddTangentBlock(node_tangent, grad_a, block);
+        }
+        for (int c = 0; c < 3; c++) {
+            diag[a + nnodes * (c + 3 * i_elems)] += block[c][c];
         }
     });
+}
+
+} // namespace
+
+// This assembles the diagonal of our LHS which can be used as a preconditioner, see
+// AssembleTangentDiagonal. SetupGeometry (from AssembleGradPA) has checked that the problem is
+// 3D.
+void ExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
+    CALI_CXX_MARK_SCOPE("enlfi_AssembleGradDiagonalPA");
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    AssembleTangentDiagonal(nqpts,
+                            nelems,
+                            nnodes,
+                            grad.Read(),
+                            jacobian.Read(),
+                            tangent->Read(),
+                            ir.GetWeights().Read(),
+                            diag.ReadWrite());
 }
 
 // -----------------------------------------------------------------------------
