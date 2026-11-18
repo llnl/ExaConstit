@@ -630,6 +630,13 @@ grain_file = "grains.txt"
     # CPU works with all options. On the GPU, FULL needs hypre built with GPU support and
     # the JACOBI, AMG or CHEBYSHEV preconditioner
     assembly = "FULL"
+
+    # ===== GPU Element Sums (EA assembly on the GPU only) =====
+    # true = the linear solver's operator adds each element's contribution with GPU
+    #        atomic additions: a faster operator, but the order of the additions, and so the
+    #        last digits of the results, change from run to run
+    # false = results are the same from run to run
+    ea_atomic_sums = false
     
     # ===== Execution Model =====
     # Where to run computations:

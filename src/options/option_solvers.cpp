@@ -146,6 +146,10 @@ SolverOptions SolverOptions::from_toml(const toml::value& toml_input) {
         options.assembly = string_to_assembly_type(toml::find<std::string>(toml_input, "assembly"));
     }
 
+    if (toml_input.contains("ea_atomic_sums")) {
+        options.ea_atomic_sums = toml::find<bool>(toml_input, "ea_atomic_sums");
+    }
+
     if (toml_input.contains("rtmodel")) {
         options.rtmodel = string_to_rt_model(toml::find<std::string>(toml_input, "rtmodel"));
     }
@@ -338,6 +342,11 @@ bool SolverOptions::validate() {
         WARNING_0_OPT(
             "Error: Solver table did not provide a valid integ_model option (`FULL` or `BBAR`)");
         return false;
+    }
+
+    if (ea_atomic_sums && (assembly != AssemblyType::EA || rtmodel != RTModel::GPU)) {
+        WARNING_0_OPT("ea_atomic_sums only applies to `EA` assembly with the `GPU` rtmodel: "
+                      "it is ignored");
     }
 
     // On the GPU, FULL assembly hands the matrix to hypre, whose GPU preconditioners are

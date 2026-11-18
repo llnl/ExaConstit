@@ -978,6 +978,15 @@ struct SolverOptions {
     AssemblyType assembly = AssemblyType::FULL;
 
     /**
+     * @brief Let the EA gradient add element products into its result with GPU atomics
+     *
+     * Only used with `EA` assembly and the `GPU` rtmodel. The gradient action is faster, but
+     * the order of the additions, and so the rounding of the results, changes from run to
+     * run. When false the results are the same from run to run.
+     */
+    bool ea_atomic_sums = false;
+
+    /**
      * @brief Runtime execution model for computations
      */
     RTModel rtmodel = RTModel::CPU;

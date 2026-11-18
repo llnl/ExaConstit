@@ -67,6 +67,7 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
                                                                  this->GetEssentialTrueDofs());
     } else if (assembly == AssemblyType::EA) {
         h_form->SetAssemblyLevel(mfem::AssemblyLevel::ELEMENT, mfem::ElementDofOrdering::NATIVE);
+        h_form->UseAtomicElementSums(options.solvers.ea_atomic_sums);
         diag.SetSize(loc_fe_space->GetTrueVSize(), mfem::Device::GetMemoryType());
         diag.UseDevice(true);
         diag = 1.0;

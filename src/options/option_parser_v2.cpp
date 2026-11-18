@@ -873,6 +873,9 @@ void ExaOptions::print_solver_options() const {
         break;
     case AssemblyType::EA:
         std::cout << "Element assembly\n";
+        if (solvers.ea_atomic_sums && solvers.rtmodel == RTModel::GPU) {
+            std::cout << "  Element sums: GPU atomics (not reproducible run to run)\n";
+        }
         break;
     default:
         std::cout << "Unknown\n";
