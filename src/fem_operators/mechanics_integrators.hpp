@@ -57,9 +57,6 @@ protected:
     /** @brief Gradient data vector for partial assembly operations */
     mfem::Vector grad;
 
-    /** @brief Material tangent expanded to 81 components per point (B-bar PA kernels only) */
-    mfem::Vector pa_mat;
-
     /** @brief Jacobian transformation data vector for geometric operations */
     mfem::Vector jacobian;
 
@@ -693,9 +690,9 @@ public:
      * Like the base class AssembleGradPA(), the B-bar version stores only the
      * geometric data (Jacobians, reference shape function derivatives, and
      * element-averaged derivatives) and applies the material tangent C on the
-     * fly inside the kernel. The B-bar correction couples element-constant data
-     * (the volume-averaged derivatives) with quadrature-point-local data (C and
-     * adj(J)). The B-bar kernels read C expanded to its 81 components (pa_mat).
+     * fly inside the kernel (the same kernels as the base class, given the
+     * element-averaged derivatives). The B-bar correction couples element-constant data
+     * (the volume-averaged derivatives) with quadrature-point-local data (C and adj(J)).
      *
      * Setup steps:
      *   1. Cache space_dims, nqpts, nnodes, nelems from the FES
@@ -729,10 +726,12 @@ public:
      *   4. Compute B-bar trace correction Δtr = (tr_bar - tr(L)) / 3
      *      where tr_bar = N̄(a,k) V(a,k) is element-constant (hoisted)
      *   5. Modified velocity gradient L̄ = L + δ_ij * Δtr
-     *   6. Apply C: σ'(j,k) = C(j,k,l,m) * L̄(l,m)
+     *   6. Apply the 6x6 Voigt tangent: σ' = C : L̄
      *   7. Pressure correction p' = (1/3) tr(σ')
-     *   8. Accumulate into Y: standard force + B-bar pressure redirection
-     *      Y(a,k) += [Σ_j dN(a,j) σ'(j,k) + (N̄(a,k) - dN(a,k)) p'] * w * detJ
+     *   8. Accumulate into Y: deviatoric force + B-bar pressure redirection
+     *      Y(a,k) += [Σ_j dN(a,j) (σ'(j,k) - p' δ_jk) + N̄(a,k) p'] * w * detJ
+     * These are the steps of the base class kernel (ApplyTangentPA in
+     * mechanics_integrators_pa.cpp) with the B-bar terms switched on.
      *
      * @note GPU-compatible via mfem::forall
      * @note Requires prior AssembleGradPA() call
@@ -745,10 +744,8 @@ public:
      * @param x Input E-vector
      * @param y Output E-vector (accumulated)
      *
-     * Computes y += K̄^T * x. Identical to AddMultGradPA except the C
-     * contraction order is swapped:
-     *   Forward:   σ'(j,k) = C(j,k,l,m) * L̄(l,m)
-     *   Transpose: σ'(j,k) = C(l,m,j,k) * L̄(l,m)
+     * Computes y += K̄^T * x. Identical to AddMultGradPA except that the transposed 6x6
+     * tangent is applied in step 6.
      *
      * The B-bar geometry (N̄, dN, trace correction, pressure redirection)
      * is identical for both directions because B̄ appears on both the
@@ -850,37 +847,12 @@ public:
      * for Jacobi preconditioning in iterative linear solvers for incompressible
      * material problems.
      *
-     * B-bar diagonal computation:
-     * 1. Uses precomputed element-averaged derivatives from AssembleGradPA()
-     * 2. Constructs B-bar matrix modifications for diagonal extraction
-     * 3. Applies material tangent data with B-bar transformations
-     * 4. Assembles global diagonal through element restriction operations
+     * Algorithm: the B-bar diagonal blocks K̄_e(a, a), one thread per element node, with the
+     * same TestNodeTangent / AddTangentBlock steps as the base class, whose strains get the
+     * B-bar shift (BBarShift in mechanics_integrators_kernels.hpp).
      *
-     * The diagonal extraction process:
-     * - Accounts for B-bar modifications in volumetric strain components
-     * - Maintains consistency with B-bar tangent stiffness formulation
-     * - Uses vectorized operations for computational efficiency
-     * - Handles geometric transformations appropriately
-     *
-     * Diagonal quality considerations:
-     * - B-bar method affects diagonal structure and conditioning
-     * - Improved conditioning for incompressible material problems
-     * - Better preconditioner effectiveness for nearly incompressible materials
-     * - Enhanced Krylov solver convergence for high bulk modulus problems
-     *
-     * Performance characteristics:
-     * - Linear scaling with problem size
-     * - Device-compatible implementation for GPU execution
-     * - Efficient vectorized operations over elements
-     * - Minimal additional memory requirements beyond standard diagonal assembly
-     *
-     * The resulting diagonal provides:
-     * - Effective preconditioning for B-bar systems
-     * - Stable iterative solver behavior for incompressible problems
-     * - Consistent approximation quality across material parameter ranges
-     * - Robust performance for nearly incompressible materials
-     *
-     * @note Requires prior AssembleGradPA() call for B-bar material data setup
+     * @note Requires prior AssembleGradPA() call, so that the element-averaged derivatives N̄
+     *       are computed
      * @note Diagonal entries reflect B-bar modifications for incompressible behavior
      * @note Caliper profiling enabled for performance monitoring
      */
@@ -926,38 +898,15 @@ public:
      * in the mesh, providing an element assembly (EA) representation of the B-bar
      * tangent stiffness operator for memory-constrained incompressible material applications.
      *
-     * B-bar element assembly process:
-     * 1. Iterates over all elements in the mesh
-     * 2. Computes element-averaged volumetric derivatives for each element
-     * 3. Constructs B-bar element stiffness matrices with volume averaging
-     * 4. Stores matrices in contiguous device memory format
+     * B-bar element assembly process: the base class kernel (AssembleTangentEAChunks in
+     * mechanics_integrators_ea.cpp) with the element-averaged derivatives N̄ computed by
+     * AssemblePA(): K̄_e = sum_q w_q det(J_q) B̄^T C B̄, where the strains of B̄ get the
+     * B-bar shift (BBarShift in mechanics_integrators_kernels.hpp).
      *
-     * B-bar matrix computation:
-     * - Computes element volume through integration of Jacobian determinants
-     * - Calculates element-averaged shape function derivatives
-     * - Constructs B-bar matrices with volumetric strain averaging
-     * - Integrates B-bar^T * C * B-bar over element volume
-     *
-     * Memory layout:
-     * - B-bar matrices stored element-by-element in contiguous memory
-     * - Dense matrices with row-major ordering within each element
-     * - Device-compatible allocation for GPU execution
-     * - Total size: nelems × (ndof×ncomps)² entries
-     *
-     * Performance characteristics:
-     * - Higher assembly cost due to B-bar volume averaging computations
-     * - Minimal memory usage compared to global B-bar matrix assembly
-     * - Exact B-bar operator representation without approximation
-     * - Excellent stability for incompressible material problems
-     *
-     * The B-bar element matrices enable:
-     * - Exact B-bar matrix-vector products in element assembly operators
-     * - Stable solutions for incompressible and nearly incompressible materials
-     * - Memory-efficient representation for large-scale problems
-     * - Natural parallelization over elements with B-bar consistency
+     * Memory layout: as for the base class, element by element, the trial (column) index
+     * fastest within each element, total size nelems × (ndof×ncomps)² entries.
      *
      * @note Supports only 3D problems (1D and 2D problems abort with error)
-     * @note Uses RAJA views for optimized B-bar memory layouts and vectorization
      * @note Caliper profiling enabled for performance monitoring
      */
     virtual void AssembleEA(const mfem::FiniteElementSpace& fes, mfem::Vector& emat) override;

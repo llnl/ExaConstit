@@ -173,14 +173,19 @@ namespace {
 // -----------------------------------------------------------------------------
 // ApplyTangentPA
 //
-// y += K x (or K^T x) for the standard (non-B-bar) tangent stiffness
+// y += K x (or K^T x) for the tangent stiffness
 //   K_e = sum_q w_q det(J_q) B_q^T C_q B_q
 // of every element, without forming K_e: one element per thread, the five quadrature point
 // steps of mechanics_integrators_kernels.hpp at each point.
 //
-// nqpts, nelems, nnodes: sizes; dshape: reference shape derivatives (nnodes, 3, nqpts);
-// jacobian: (3, 3, nqpts, nelems); tangent: (6, 6, nqpts, nelems); weights: nqpts values;
-// x, y: E-vectors (nnodes, 3, nelems). All first index fastest.
+// With nbar (the element-averaged shape gradients of the B-bar ICExaNLFIntegrator), B̄
+// replaces B on both sides (Hughes 1980):
+// - trial side: the velocity gradient's trace is replaced by the element average
+//   tr_bar = sum_a,k dNbar_a/dx_k x_e(a, k) (BBarCorrectVelocityGradient);
+// - test side: B̄^T S = B^T dev(S) + Nbar tr(S) / 3, the deviatoric stress through the
+//   point's gradients and the pressure through the averaged ones.
+//
+// Layouts: see mechanics_integrators_kernels.hpp; nbar is (nnodes, 3, nelems).
 // -----------------------------------------------------------------------------
 void ApplyTangentPA(const int nqpts,
                     const int nelems,
@@ -189,12 +194,15 @@ void ApplyTangentPA(const int nqpts,
                     const double* jacobian,
                     const double* tangent,
                     const double* weights,
+                    const double* nbar,
                     const bool transpose,
                     const double* x,
                     double* y) {
     mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
         const double* x_e = x + 3 * nnodes * i_elems;
         double* y_e = y + 3 * nnodes * i_elems;
+        const double* nbar_e = nbar ? nbar + 3 * nnodes * i_elems : nullptr;
+        const double tr_bar = nbar_e ? exaconstit::kernel::BBarTrace(nnodes, nbar_e, x_e) : 0.0;
         for (int j_qpts = 0; j_qpts < nqpts; j_qpts++) {
             const int qpt = j_qpts + nqpts * i_elems;
             const double* dshape_q = dshape + 3 * nnodes * j_qpts;
@@ -205,10 +213,27 @@ void ApplyTangentPA(const int nqpts,
             double grad_ref[3][3], vgrad[3][3], stress[3][3], stress_ref[3][3];
             exaconstit::kernel::ReferenceGradient(nnodes, dshape_q, x_e, grad_ref);
             exaconstit::kernel::ScaledVelocityGradient(grad_ref, adj, vgrad);
+            if (nbar_e) {
+                // vgrad is det(J) L, so the average trace is scaled the same way
+                exaconstit::kernel::BBarCorrectVelocityGradient(detJ * tr_bar, &vgrad[0][0]);
+            }
             exaconstit::kernel::VoigtTangentAction(
                 tangent + 36 * qpt, vgrad, weights[j_qpts] / detJ, transpose, stress);
+            double pressure = 0.0;
+            if (nbar_e) {
+                pressure = (stress[0][0] + stress[1][1] + stress[2][2]) / 3.0;
+                for (int i = 0; i < 3; i++) {
+                    stress[i][i] -= pressure;
+                }
+            }
             exaconstit::kernel::ReferenceStress(adj, stress, stress_ref);
             exaconstit::kernel::AddReferenceGradientTranspose(nnodes, dshape_q, stress_ref, y_e);
+            if (nbar_e) {
+                // stress is w C : Lbar, the pressure term w det(J) Nbar p
+                for (int i = 0; i < 3 * nnodes; i++) {
+                    y_e[i] += detJ * pressure * nbar_e[i];
+                }
+            }
         }
     });
 }
@@ -241,6 +266,7 @@ void ExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) con
                    jacobian.Read(),
                    tangent->Read(),
                    ir.GetWeights().Read(),
+                   nullptr,
                    false,
                    x.Read(),
                    y.ReadWrite());
@@ -272,6 +298,7 @@ void ExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vecto
                    jacobian.Read(),
                    tangent->Read(),
                    ir.GetWeights().Read(),
+                   nullptr,
                    true,
                    x.Read(),
                    y.ReadWrite());
@@ -282,9 +309,10 @@ namespace {
 // -----------------------------------------------------------------------------
 // AssembleTangentDiagonal
 //
-// diag += the diagonal of K_e = sum_q w_q det(J_q) B^T C B of every element: one thread per
-// element node a, which builds the diagonal block K_e(a, a) with the same TestNodeTangent /
-// AddTangentBlock steps as AssembleTangentEA (mechanics_integrators_ea.cpp). Layouts: see
+// diag += the diagonal of K_e = sum_q w_q det(J_q) B^T C B of every element (B̄ in place of B
+// when nbar is given, as in ApplyTangentPA): one thread per element node a, which builds the
+// diagonal block K_e(a, a) with the same TestNodeTangent / AddTangentBlock steps as
+// AssembleTangentEAChunks (mechanics_integrators_ea.cpp). Layouts: see
 // mechanics_integrators_kernels.hpp; diag is an E-vector.
 // -----------------------------------------------------------------------------
 void AssembleTangentDiagonal(const int nqpts,
@@ -294,22 +322,25 @@ void AssembleTangentDiagonal(const int nqpts,
                              const double* jacobian,
                              const double* tangent,
                              const double* weights,
+                             const double* nbar,
                              double* diag) {
     mfem::forall(nelems * nnodes, [=] MFEM_HOST_DEVICE(int idx) {
         const int a = idx % nnodes;
         const int i_elems = idx / nnodes;
+        const double* nbar_e = nbar ? nbar + 3 * nnodes * i_elems : nullptr;
         double block[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
         for (int j_qpts = 0; j_qpts < nqpts; j_qpts++) {
             const int qpt = j_qpts + nqpts * i_elems;
             const double* dshape_q = dshape + 3 * nnodes * j_qpts;
             double adj[9];
             const double detJ = exaconstit::kernel::Adjugate3D(jacobian + 9 * qpt, adj);
-            double grad_a[3];
+            double grad_a[3], shift_a[3];
             exaconstit::kernel::ScaledShapeGradient(nnodes, a, dshape_q, adj, grad_a);
-            double node_tangent[3][3][3];
+            exaconstit::kernel::BBarShift(nnodes, a, nbar_e, detJ, grad_a, shift_a);
+            double node_tangent[3][6];
             exaconstit::kernel::TestNodeTangent(
-                tangent + 36 * qpt, grad_a, weights[j_qpts] / detJ, node_tangent);
-            exaconstit::kernel::AddTangentBlock(node_tangent, grad_a, block);
+                tangent + 36 * qpt, grad_a, shift_a, weights[j_qpts] / detJ, node_tangent);
+            exaconstit::kernel::AddTangentBlock(node_tangent, grad_a, shift_a, block);
         }
         for (int c = 0; c < 3; c++) {
             diag[a + nnodes * (c + 3 * i_elems)] += block[c][c];
@@ -333,17 +364,17 @@ void ExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
                             jacobian.Read(),
                             tangent->Read(),
                             ir.GetWeights().Read(),
+                            nullptr,
                             diag.ReadWrite());
 }
 
 // -----------------------------------------------------------------------------
 // ICExaNLFIntegrator::AssembleGradPA
 //
-// Sets up geometric data and ensures element-averaged derivatives are ready.
-// As for the base class, no D tensor is pre-assembled: the volumetric correction
-// couples element-constant data (volume-averaged derivatives N̄) with
-// per-quadrature-point data (C, adj(J)), and AddMultGradPA /
-// AddMultTransposeGradPA apply the B-bar action on the fly in physical space.
+// Sets up geometric data and ensures element-averaged derivatives are ready. As for the
+// base class, nothing else is stored: AddMultGradPA / AddMultTransposeGradPA apply the
+// B-bar action with the 6x6 tangent on the fly (ApplyTangentPA with the averaged
+// derivatives N̄).
 // -----------------------------------------------------------------------------
 void ICExaNLFIntegrator::AssembleGradPA(const mfem::Vector& /* x */,
                                         const mfem::FiniteElementSpace& fes) {
@@ -363,173 +394,25 @@ void ICExaNLFIntegrator::AssembleGradPA(const mfem::FiniteElementSpace& fes) {
     if (elem_deriv_shapes.Size() != (nnodes * space_dims * nelems)) {
         this->AssemblePA(fes);
     }
-
-    // The B-bar gradient PA kernels read the material tangent as a full 3x3x3x3 tensor per
-    // quadrature point, while the "tangent_stiffness" QF stores 6x6 Voigt matrices.
-    // Expand it into pa_mat with TransformMatGradTo4D.
-    const int ntensor = space_dims * space_dims * space_dims * space_dims * nqpts * nelems;
-    if (pa_mat.Size() != ntensor) {
-        pa_mat.SetSize(ntensor, mfem::Device::GetMemoryType());
-        pa_mat.UseDevice(true);
-    }
-    TransformMatGradTo4D(m_sim_state->GetQuadratureFunction("tangent_stiffness"), pa_mat);
 }
 
-// This assembles the diagonal of our LHS which can be used as a preconditioner
+// This assembles the diagonal of our LHS which can be used as a preconditioner: the B-bar
+// diagonal of AssembleTangentDiagonal.
 void ICExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
     CALI_CXX_MARK_SCOPE("icenlfi_AssembleGradDiagonalPA");
-
-    const mfem::IntegrationRule& ir =
-        m_sim_state->GetQuadratureFunction("tangent_stiffness")->GetSpaceShared()->GetIntRule(0);
-    auto W = ir.GetWeights().Read();
-
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
-
-    const int dim = 3;
-
-    const int DIM2 = 2;
-    const int DIM3 = 3;
-    const int DIM4 = 4;
-
-    // bunch of helper RAJA views to make dealing with data easier down below in our kernel.
-
-    std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
-    std::array<RAJA::idx_t, DIM3> perm3{{2, 1, 0}};
-    std::array<RAJA::idx_t, DIM2> perm2{{1, 0}};
-
-    // bunch of helper RAJA views to make dealing with data easier down below in our kernel.
-
-    RAJA::Layout<DIM4> layout_tensor = RAJA::make_permuted_layout(
-        {{2 * dim, 2 * dim, nqpts, nelems}}, perm4);
-    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> K(
-        m_sim_state->GetQuadratureFunction("tangent_stiffness")->Read(), layout_tensor);
-
-    // Our field variables that are inputs and outputs
-    RAJA::Layout<DIM3> layout_field = RAJA::make_permuted_layout({{nnodes, dim, nelems}}, perm3);
-    RAJA::View<double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Y(diag.ReadWrite(), layout_field);
-
-    RAJA::Layout<DIM4> layout_jacob = RAJA::make_permuted_layout({{dim, dim, nqpts, nelems}},
-                                                                 perm4);
-    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> J(jacobian.Read(),
-                                                                        layout_jacob);
-
-    RAJA::Layout<DIM2> layout_adj = RAJA::make_permuted_layout({{dim, dim}}, perm2);
-
-    RAJA::Layout<DIM3> layout_grads = RAJA::make_permuted_layout({{nnodes, dim, nqpts}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Gt(grad.Read(), layout_grads);
-
-    RAJA::Layout<DIM3> layout_egrads = RAJA::make_permuted_layout({{nnodes, dim, nelems}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> elem_deriv_shapes_view(
-        elem_deriv_shapes.Read(), layout_egrads);
-
-    const double i3 = 1.0 / 3.0;
-    const int nqpts_ = nqpts;
-    const int dim_ = dim;
-    const int nnodes_ = nnodes;
-    // This loop we'll want to parallelize the rest are all serial for now.
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
-        double adj[dim_ * dim_];
-        double c_detJ;
-        double idetJ;
-        // So, we're going to say this view is constant however we're going to mutate the values
-        // only in that one scoped section for the quadrature points.
-        RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0>> A(&adj[0], layout_adj);
-        for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            // adj(J) and det(J) at this quadrature point
-            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
-            idetJ = 1.0 / detJ;
-            c_detJ = detJ * W[j_qpts];
-            for (int knds = 0; knds < nnodes_; knds++) {
-                const double bx = idetJ *
-                                  (Gt(knds, 0, j_qpts) * A(0, 0) + Gt(knds, 1, j_qpts) * A(0, 1) +
-                                   Gt(knds, 2, j_qpts) * A(0, 2));
-
-                const double by = idetJ *
-                                  (Gt(knds, 0, j_qpts) * A(1, 0) + Gt(knds, 1, j_qpts) * A(1, 1) +
-                                   Gt(knds, 2, j_qpts) * A(1, 2));
-
-                const double bz = idetJ *
-                                  (Gt(knds, 0, j_qpts) * A(2, 0) + Gt(knds, 1, j_qpts) * A(2, 1) +
-                                   Gt(knds, 2, j_qpts) * A(2, 2));
-                const double b4 = i3 * (elem_deriv_shapes_view(knds, 0, i_elems) - bx);
-                const double b5 = b4 + bx;
-                const double b6 = i3 * (elem_deriv_shapes_view(knds, 1, i_elems) - by);
-                const double b7 = b6 + by;
-                const double b8 = i3 * (elem_deriv_shapes_view(knds, 2, i_elems) - bz);
-                const double b9 = b8 + bz;
-
-                const double k11w = c_detJ *
-                                    (b4 * K(1, 1, j_qpts, i_elems) + b4 * K(1, 2, j_qpts, i_elems) +
-                                     b5 * K(1, 0, j_qpts, i_elems) + by * K(1, 5, j_qpts, i_elems) +
-                                     bz * K(1, 4, j_qpts, i_elems) + b4 * K(2, 1, j_qpts, i_elems) +
-                                     b4 * K(2, 2, j_qpts, i_elems) + b5 * K(2, 0, j_qpts, i_elems) +
-                                     by * K(2, 5, j_qpts, i_elems) + bz * K(2, 4, j_qpts, i_elems));
-
-                const double k11x = c_detJ *
-                                    (b4 * K(0, 1, j_qpts, i_elems) + b4 * K(0, 2, j_qpts, i_elems) +
-                                     b5 * K(0, 0, j_qpts, i_elems) + by * K(0, 5, j_qpts, i_elems) +
-                                     bz * K(0, 4, j_qpts, i_elems));
-
-                const double k11y = c_detJ *
-                                    (b4 * K(5, 1, j_qpts, i_elems) + b4 * K(5, 2, j_qpts, i_elems) +
-                                     b5 * K(5, 0, j_qpts, i_elems) + by * K(5, 5, j_qpts, i_elems) +
-                                     bz * K(5, 4, j_qpts, i_elems));
-
-                const double k11z = c_detJ *
-                                    (b4 * K(4, 1, j_qpts, i_elems) + b4 * K(4, 2, j_qpts, i_elems) +
-                                     b5 * K(4, 0, j_qpts, i_elems) + by * K(4, 5, j_qpts, i_elems) +
-                                     bz * K(4, 4, j_qpts, i_elems));
-
-                const double k22w = c_detJ *
-                                    (b6 * K(0, 0, j_qpts, i_elems) + b6 * K(0, 2, j_qpts, i_elems) +
-                                     b7 * K(0, 1, j_qpts, i_elems) + bx * K(0, 5, j_qpts, i_elems) +
-                                     bz * K(0, 3, j_qpts, i_elems) + b6 * K(2, 0, j_qpts, i_elems) +
-                                     b6 * K(2, 2, j_qpts, i_elems) + b7 * K(2, 1, j_qpts, i_elems) +
-                                     bx * K(2, 5, j_qpts, i_elems) + bz * K(2, 3, j_qpts, i_elems));
-
-                const double k22x = c_detJ *
-                                    (b6 * K(1, 0, j_qpts, i_elems) + b6 * K(1, 2, j_qpts, i_elems) +
-                                     b7 * K(1, 1, j_qpts, i_elems) + bx * K(1, 5, j_qpts, i_elems) +
-                                     bz * K(1, 3, j_qpts, i_elems));
-
-                const double k22y = c_detJ *
-                                    (b6 * K(5, 0, j_qpts, i_elems) + b6 * K(5, 2, j_qpts, i_elems) +
-                                     b7 * K(5, 1, j_qpts, i_elems) + bx * K(5, 5, j_qpts, i_elems) +
-                                     bz * K(5, 3, j_qpts, i_elems));
-
-                const double k22z = c_detJ *
-                                    (b6 * K(3, 0, j_qpts, i_elems) + b6 * K(3, 2, j_qpts, i_elems) +
-                                     b7 * K(3, 1, j_qpts, i_elems) + bx * K(3, 5, j_qpts, i_elems) +
-                                     bz * K(3, 3, j_qpts, i_elems));
-
-                const double k33w = c_detJ *
-                                    (b8 * K(0, 0, j_qpts, i_elems) + b8 * K(0, 1, j_qpts, i_elems) +
-                                     b9 * K(0, 2, j_qpts, i_elems) + bx * K(0, 4, j_qpts, i_elems) +
-                                     by * K(0, 3, j_qpts, i_elems) + b8 * K(1, 0, j_qpts, i_elems) +
-                                     b8 * K(1, 1, j_qpts, i_elems) + b9 * K(1, 2, j_qpts, i_elems) +
-                                     bx * K(1, 4, j_qpts, i_elems) + by * K(1, 3, j_qpts, i_elems));
-
-                const double k33x = c_detJ *
-                                    (b8 * K(2, 0, j_qpts, i_elems) + b8 * K(2, 1, j_qpts, i_elems) +
-                                     b9 * K(2, 2, j_qpts, i_elems) + bx * K(2, 4, j_qpts, i_elems) +
-                                     by * K(2, 3, j_qpts, i_elems));
-
-                const double k33y = c_detJ *
-                                    (b8 * K(4, 0, j_qpts, i_elems) + b8 * K(4, 1, j_qpts, i_elems) +
-                                     b9 * K(4, 2, j_qpts, i_elems) + bx * K(4, 4, j_qpts, i_elems) +
-                                     by * K(4, 3, j_qpts, i_elems));
-
-                const double k33z = c_detJ *
-                                    (b8 * K(3, 0, j_qpts, i_elems) + b8 * K(3, 1, j_qpts, i_elems) +
-                                     b9 * K(3, 2, j_qpts, i_elems) + bx * K(3, 4, j_qpts, i_elems) +
-                                     by * K(3, 3, j_qpts, i_elems));
-
-                Y(knds, 0, i_elems) += b4 * k11w + b5 * k11x + by * k11y + bz * k11z;
-                Y(knds, 1, i_elems) += b6 * k22w + b7 * k22x + bx * k22y + bz * k22z;
-                Y(knds, 2, i_elems) += b8 * k33w + b9 * k33x + bx * k33y + by * k33z;
-            }
-        }
-    });
+    MFEM_ASSERT(elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
+                "AssembleGradPA (or AssemblePA) must come first");
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    AssembleTangentDiagonal(nqpts,
+                            nelems,
+                            nnodes,
+                            grad.Read(),
+                            jacobian.Read(),
+                            tangent->Read(),
+                            ir.GetWeights().Read(),
+                            elem_deriv_shapes.Read(),
+                            diag.ReadWrite());
 }
 
 // This performs the assembly step of our RHS side of our system:
@@ -554,368 +437,46 @@ void ICExaNLFIntegrator::AssemblePA(const mfem::FiniteElementSpace& fes) {
         nqpts, nelems, nnodes, jacobian.Read(), grad.Read(), W, elem_deriv_shapes.Write());
 }
 
-// -----------------------------------------------------------------------------
-// ICExaNLFIntegrator::AddMultGradPA
-//
-// Native B-bar tangent stiffness PA action: y += K̄ * x where
-//   K̄ = ∫ B̄^T C B̄ dΩ
-// and B̄ is the B-bar strain-displacement matrix from Hughes (1980).
-//
-// Because B̄ couples element-constant volume-averaged data with per-qpt data,
-// we work in physical space and access C directly from the simulation state's
-// tangent stiffness quadrature function.
-//
-// Algorithm per element, per quadrature point (q):
-//   1. Hoist tr_bar (element-constant) outside the qpt loop:
-//        tr_bar = sum_{a,k} N̄(a,k) * V(a,k)
-//      This is the volume-averaged trace of the velocity gradient that B̄
-//      uses in place of the per-qpt trace.
-//
-//   2. Compute the adjugate matrix and Jacobian determinant from the cached
-//      Jacobian. Adjugate is used to transform reference derivatives Gt to
-//      physical derivatives:
-//        dN(a,j) = (1/detJ) * sum_k Gt(a,k,q) * adj(j,k)
-//      (Adjugate uses inverse-transpose convention; same as in the standard
-//      ExaNLFIntegrator AssembleGradPA kernel.)
-//
-//   3. Compute physical velocity gradient:
-//        L(i,j) = sum_a dN(a,j) * V(a,i)
-//
-//   4. Compute B-bar trace correction:
-//        Δtr = (tr_bar - tr(L)) / 3
-//      and modified velocity gradient:
-//        L̄(i,j) = L(i,j) + δ_ij * Δtr
-//      which replaces the volumetric trace of L with tr_bar (Hughes' B-bar).
-//
-//   5. Apply material tangent (forward direction):
-//        σ'(j,k) = sum_{l,m} C(j,k,l,m) * L̄(l,m)
-//      C is fetched on the fly from the tangent_stiffness quadrature function.
-//
-//   6. Compute pressure (volumetric) part of σ':
-//        p' = (1/3) * tr(σ')
-//
-//   7. Accumulate into Y with B-bar test side. The test side replaces the
-//      pressure contribution to nodal forces using the volume-averaged
-//      derivatives N̄ in place of the per-qpt dN:
-//        Y(a,k) += [sum_j dN(a,j) σ'(j,k) + (N̄(a,k) - dN(a,k)) p'] * w * detJ
-//      The first term is the standard B^T σ' force, the second redirects the
-//      pressure piece through N̄.
-//
-// Verification properties:
-//   - For symmetric C, the result must equal the forward action of any
-//     symmetric formulation (B̄^T C B̄ is symmetric).
-//   - For a uniform-Jacobian mesh where tr_bar agrees with the per-qpt
-//     trace, Δtr → 0 at every qpt and the result must match the standard
-//     (non-B-bar) result.
-// -----------------------------------------------------------------------------
+// y += K̄ x with K̄ = sum_q w_q det(J_q) B̄^T C B̄, the B-bar tangent stiffness: the general
+// PA kernel ApplyTangentPA with the element-averaged derivatives N̄ (computed by AssemblePA).
 void ICExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("icenlfi_amGPA");
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
-
-    const int dim = 3;
-    const int DIM3 = 3;
-    const int DIM4 = 4;
-    const int DIM6 = 6;
-
-    std::array<RAJA::idx_t, DIM3> perm3{{2, 1, 0}};
-    std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
-    std::array<RAJA::idx_t, DIM6> perm6{{5, 4, 3, 2, 1, 0}};
-
-    // Input / output E-vectors
-    RAJA::Layout<DIM3> layout_field = RAJA::make_permuted_layout({{nnodes, dim, nelems}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> X(x.Read(), layout_field);
-    RAJA::View<double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Y(y.ReadWrite(), layout_field);
-
-    // Reference shape function derivatives Gt(node, dim, qpt)
-    RAJA::Layout<DIM3> layout_grads = RAJA::make_permuted_layout({{nnodes, dim, nqpts}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Gt(grad.Read(), layout_grads);
-
-    // Element-averaged derivatives N̄(node, dim, elem)
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Nbar(elem_deriv_shapes.Read(),
-                                                                           layout_field);
-
-    // Mesh Jacobians J(dim, dim, qpt, elem)
-    RAJA::Layout<DIM4> layout_jac = RAJA::make_permuted_layout({{dim, dim, nqpts, nelems}}, perm4);
-    // Use the reordered `jacobian` (filled in AssemblePA): geom->J itself is stored
-    // quadrature-point-fastest, (nqpts, dim, dim, nelems), not in this layout.
-    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> J_data(jacobian.Read(),
-                                                                             layout_jac);
-
-    // Quadrature function holding the 6x6 material tangent (used for its integration rule)
-    auto tangent_qf = m_sim_state->GetQuadratureFunction("tangent_stiffness");
-    RAJA::Layout<DIM6> layout_C = RAJA::make_permuted_layout({{dim, dim, dim, dim, nqpts, nelems}},
-                                                             perm6);
-    // 3x3x3x3 tangent built from the 6x6 "tangent_stiffness" QF in AssembleGradPA
-    RAJA::View<const double, RAJA::Layout<DIM6, RAJA::Index_type, 0>> C(pa_mat.Read(), layout_C);
-
-    // Integration weights from the tangent stiffness QF integration rule
-    const mfem::IntegrationRule& ir = tangent_qf->GetSpaceShared()->GetIntRule(0);
-    auto W = ir.GetWeights().Read();
-
-    const int nqpts_ = nqpts;
-    const int dim_ = dim;
-    const int nnodes_ = nnodes;
-
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int e) {
-        // Step 1: Hoist tr_bar outside the qpt loop (element-constant)
-        double tr_bar = 0.0;
-        for (int a = 0; a < nnodes_; a++) {
-            for (int k = 0; k < dim_; k++) {
-                tr_bar += Nbar(a, k, e) * X(a, k, e);
-            }
-        }
-
-        for (int q = 0; q < nqpts_; q++) {
-            // Step 2: Compute adjugate and Jacobian determinant
-            // J_data(r, c) = J_rc = dx_r / dxi_c
-            const double J11 = J_data(0, 0, q, e), J12 = J_data(0, 1, q, e),
-                         J13 = J_data(0, 2, q, e);
-            const double J21 = J_data(1, 0, q, e), J22 = J_data(1, 1, q, e),
-                         J23 = J_data(1, 2, q, e);
-            const double J31 = J_data(2, 0, q, e), J32 = J_data(2, 1, q, e),
-                         J33 = J_data(2, 2, q, e);
-
-            double adj[9];
-            adj[0] = (J22 * J33) - (J23 * J32); // 0,0
-            adj[1] = (J23 * J31) - (J21 * J33); // 0,1
-            adj[2] = (J21 * J32) - (J22 * J31); // 0,2
-            adj[3] = (J13 * J32) - (J12 * J33); // 1,0
-            adj[4] = (J11 * J33) - (J13 * J31); // 1,1
-            adj[5] = (J12 * J31) - (J11 * J32); // 1,2
-            adj[6] = (J12 * J23) - (J13 * J22); // 2,0
-            adj[7] = (J13 * J21) - (J11 * J23); // 2,1
-            adj[8] = (J11 * J22) - (J12 * J21); // 2,2
-
-            const double detJ = J11 * adj[0] + J21 * adj[3] + J31 * adj[6];
-            const double idetJ = 1.0 / detJ;
-            const double w_detJ = W[q] * detJ;
-
-            // Step 3: Physical velocity gradient L(i,j) = sum_a dN(a,j) * V(a,i)
-            // We compute dN(a, :) on-the-fly from Gt and adj.
-            double L[3][3] = {{0.0}};
-            for (int a = 0; a < nnodes_; a++) {
-                double dNa[3];
-                for (int j = 0; j < dim_; j++) {
-                    dNa[j] = idetJ * (Gt(a, 0, q) * adj[j * 3 + 0] + Gt(a, 1, q) * adj[j * 3 + 1] +
-                                      Gt(a, 2, q) * adj[j * 3 + 2]);
-                }
-                for (int i = 0; i < dim_; i++) {
-                    for (int j = 0; j < dim_; j++) {
-                        L[i][j] += dNa[j] * X(a, i, e);
-                    }
-                }
-            }
-
-            // Step 4: B-bar trace correction
-            const double tr_std = L[0][0] + L[1][1] + L[2][2];
-            const double dtr = (tr_bar - tr_std) / 3.0;
-
-            double Lbar[3][3];
-            for (int i = 0; i < dim_; i++) {
-                for (int j = 0; j < dim_; j++) {
-                    Lbar[i][j] = L[i][j];
-                }
-            }
-            Lbar[0][0] += dtr;
-            Lbar[1][1] += dtr;
-            Lbar[2][2] += dtr;
-
-            // Step 5: Apply material tangent — forward contraction
-            //   σ'(j, k) = sum_{l,m} C(j, k, l, m) * L̄(l, m)
-            double sigma[3][3] = {{0.0}};
-            for (int j = 0; j < dim_; j++) {
-                for (int k = 0; k < dim_; k++) {
-                    for (int l = 0; l < dim_; l++) {
-                        for (int m = 0; m < dim_; m++) {
-                            sigma[j][k] += C(j, k, l, m, q, e) * Lbar[l][m];
-                        }
-                    }
-                }
-            }
-
-            // Step 6: Pressure (volumetric) part of σ'
-            const double p = (sigma[0][0] + sigma[1][1] + sigma[2][2]) / 3.0;
-
-            // Step 7: Accumulate forces with B-bar test side
-            //   Y(a, k) += [sum_j dN(a,j) σ'(j,k) + (N̄(a,k) - dN(a,k)) p] * w * detJ
-            for (int a = 0; a < nnodes_; a++) {
-                double dNa[3];
-                for (int j = 0; j < dim_; j++) {
-                    dNa[j] = idetJ * (Gt(a, 0, q) * adj[j * 3 + 0] + Gt(a, 1, q) * adj[j * 3 + 1] +
-                                      Gt(a, 2, q) * adj[j * 3 + 2]);
-                }
-                for (int k = 0; k < dim_; k++) {
-                    double f_std = 0.0;
-                    for (int j = 0; j < dim_; j++) {
-                        f_std += dNa[j] * sigma[j][k];
-                    }
-                    double f_bbar = (Nbar(a, k, e) - dNa[k]) * p;
-                    Y(a, k, e) += (f_std + f_bbar) * w_detJ;
-                }
-            }
-        } // End of qpts
-    }); // End of nelems
+    MFEM_ASSERT(elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
+                "AssembleGradPA (or AssemblePA) must come first");
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    ApplyTangentPA(nqpts,
+                   nelems,
+                   nnodes,
+                   grad.Read(),
+                   jacobian.Read(),
+                   tangent->Read(),
+                   ir.GetWeights().Read(),
+                   elem_deriv_shapes.Read(),
+                   false,
+                   x.Read(),
+                   y.ReadWrite());
 }
 
-// -----------------------------------------------------------------------------
-// ICExaNLFIntegrator::AddMultTransposeGradPA
-//
-// Native transposed B-bar tangent stiffness PA action: y += K̄^T * x.
-//
-// This is structurally IDENTICAL to AddMultGradPA except for one line: the
-// material tangent contraction uses C(l,m,j,k) instead of C(j,k,l,m). The
-// B-bar geometry (N̄, dN, trace correction, pressure redirection) is the
-// same on both sides of K̄ = B̄^T C B̄ because:
-//   (B̄^T C B̄)^T = B̄^T C^T B̄
-// — only the middle factor C transposes; the outer B̄^T and B̄ remain in
-// place.
-//
-// For symmetric C, this kernel produces results identical to AddMultGradPA
-// (a useful verification check). For non-symmetric C (crystal plasticity
-// with non-associated flow or non-symmetric Schmid coupling) it produces
-// genuinely different results, as required for correct trust-region
-// Cauchy point computation.
-// -----------------------------------------------------------------------------
+// y += K̄^T x: (B̄^T C B̄)^T = B̄^T C^T B̄, so only the tangent is transposed. Needed, as for
+// the base class, by the trust-region dogleg solver.
 void ICExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("icenlfi_amTGPA");
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
-
-    const int dim = 3;
-    const int DIM3 = 3;
-    const int DIM4 = 4;
-    const int DIM6 = 6;
-
-    std::array<RAJA::idx_t, DIM3> perm3{{2, 1, 0}};
-    std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
-    std::array<RAJA::idx_t, DIM6> perm6{{5, 4, 3, 2, 1, 0}};
-
-    RAJA::Layout<DIM3> layout_field = RAJA::make_permuted_layout({{nnodes, dim, nelems}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> X(x.Read(), layout_field);
-    RAJA::View<double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Y(y.ReadWrite(), layout_field);
-
-    RAJA::Layout<DIM3> layout_grads = RAJA::make_permuted_layout({{nnodes, dim, nqpts}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Gt(grad.Read(), layout_grads);
-
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Nbar(elem_deriv_shapes.Read(),
-                                                                           layout_field);
-
-    RAJA::Layout<DIM4> layout_jac = RAJA::make_permuted_layout({{dim, dim, nqpts, nelems}}, perm4);
-    // Use the reordered `jacobian` (filled in AssemblePA): geom->J itself is stored
-    // quadrature-point-fastest, (nqpts, dim, dim, nelems), not in this layout.
-    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> J_data(jacobian.Read(),
-                                                                             layout_jac);
-
-    auto tangent_qf = m_sim_state->GetQuadratureFunction("tangent_stiffness");
-    RAJA::Layout<DIM6> layout_C = RAJA::make_permuted_layout({{dim, dim, dim, dim, nqpts, nelems}},
-                                                             perm6);
-    // 3x3x3x3 tangent built from the 6x6 "tangent_stiffness" QF in AssembleGradPA
-    RAJA::View<const double, RAJA::Layout<DIM6, RAJA::Index_type, 0>> C(pa_mat.Read(), layout_C);
-
-    const mfem::IntegrationRule& ir = tangent_qf->GetSpaceShared()->GetIntRule(0);
-    auto W = ir.GetWeights().Read();
-
-    const int nqpts_ = nqpts;
-    const int dim_ = dim;
-    const int nnodes_ = nnodes;
-
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int e) {
-        // Step 1: Hoist tr_bar (element-constant)
-        double tr_bar = 0.0;
-        for (int a = 0; a < nnodes_; a++) {
-            for (int k = 0; k < dim_; k++) {
-                tr_bar += Nbar(a, k, e) * X(a, k, e);
-            }
-        }
-
-        for (int q = 0; q < nqpts_; q++) {
-            // Step 2: Adjugate and Jacobian determinant
-            // J_data(r, c) = J_rc = dx_r / dxi_c
-            const double J11 = J_data(0, 0, q, e), J12 = J_data(0, 1, q, e),
-                         J13 = J_data(0, 2, q, e);
-            const double J21 = J_data(1, 0, q, e), J22 = J_data(1, 1, q, e),
-                         J23 = J_data(1, 2, q, e);
-            const double J31 = J_data(2, 0, q, e), J32 = J_data(2, 1, q, e),
-                         J33 = J_data(2, 2, q, e);
-
-            double adj[9];
-            adj[0] = (J22 * J33) - (J23 * J32);
-            adj[1] = (J23 * J31) - (J21 * J33);
-            adj[2] = (J21 * J32) - (J22 * J31);
-            adj[3] = (J13 * J32) - (J12 * J33);
-            adj[4] = (J11 * J33) - (J13 * J31);
-            adj[5] = (J12 * J31) - (J11 * J32);
-            adj[6] = (J12 * J23) - (J13 * J22);
-            adj[7] = (J13 * J21) - (J11 * J23);
-            adj[8] = (J11 * J22) - (J12 * J21);
-
-            const double detJ = J11 * adj[0] + J21 * adj[3] + J31 * adj[6];
-            const double idetJ = 1.0 / detJ;
-            const double w_detJ = W[q] * detJ;
-
-            // Step 3: Physical velocity gradient
-            double L[3][3] = {{0.0}};
-            for (int a = 0; a < nnodes_; a++) {
-                double dNa[3];
-                for (int j = 0; j < dim_; j++) {
-                    dNa[j] = idetJ * (Gt(a, 0, q) * adj[j * 3 + 0] + Gt(a, 1, q) * adj[j * 3 + 1] +
-                                      Gt(a, 2, q) * adj[j * 3 + 2]);
-                }
-                for (int i = 0; i < dim_; i++) {
-                    for (int j = 0; j < dim_; j++) {
-                        L[i][j] += dNa[j] * X(a, i, e);
-                    }
-                }
-            }
-
-            // Step 4: B-bar trace correction
-            const double tr_std = L[0][0] + L[1][1] + L[2][2];
-            const double dtr = (tr_bar - tr_std) / 3.0;
-
-            double Lbar[3][3];
-            for (int i = 0; i < dim_; i++) {
-                for (int j = 0; j < dim_; j++) {
-                    Lbar[i][j] = L[i][j];
-                }
-            }
-            Lbar[0][0] += dtr;
-            Lbar[1][1] += dtr;
-            Lbar[2][2] += dtr;
-
-            // Step 5: TRANSPOSED material tangent contraction
-            //   σ'(j, k) = sum_{l,m} C(l, m, j, k) * L̄(l, m)
-            // (Compare to forward: C(j, k, l, m) * L̄(l, m))
-            double sigma[3][3] = {{0.0}};
-            for (int j = 0; j < dim_; j++) {
-                for (int k = 0; k < dim_; k++) {
-                    for (int l = 0; l < dim_; l++) {
-                        for (int m = 0; m < dim_; m++) {
-                            sigma[j][k] += C(l, m, j, k, q, e) * Lbar[l][m];
-                        }
-                    }
-                }
-            }
-
-            // Step 6: Pressure
-            const double p = (sigma[0][0] + sigma[1][1] + sigma[2][2]) / 3.0;
-
-            // Step 7: Accumulate with B-bar test side (same as forward kernel)
-            for (int a = 0; a < nnodes_; a++) {
-                double dNa[3];
-                for (int j = 0; j < dim_; j++) {
-                    dNa[j] = idetJ * (Gt(a, 0, q) * adj[j * 3 + 0] + Gt(a, 1, q) * adj[j * 3 + 1] +
-                                      Gt(a, 2, q) * adj[j * 3 + 2]);
-                }
-                for (int k = 0; k < dim_; k++) {
-                    double f_std = 0.0;
-                    for (int j = 0; j < dim_; j++) {
-                        f_std += dNa[j] * sigma[j][k];
-                    }
-                    double f_bbar = (Nbar(a, k, e) - dNa[k]) * p;
-                    Y(a, k, e) += (f_std + f_bbar) * w_detJ;
-                }
-            }
-        } // End of qpts
-    }); // End of nelems
+    MFEM_ASSERT(elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
+                "AssembleGradPA (or AssemblePA) must come first");
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    ApplyTangentPA(nqpts,
+                   nelems,
+                   nnodes,
+                   grad.Read(),
+                   jacobian.Read(),
+                   tangent->Read(),
+                   ir.GetWeights().Read(),
+                   elem_deriv_shapes.Read(),
+                   true,
+                   x.Read(),
+                   y.ReadWrite());
 }
 
 // Here we're applying the following action operation using the assembled "D" 2nd order
