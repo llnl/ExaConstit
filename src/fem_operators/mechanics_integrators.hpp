@@ -66,9 +66,6 @@ protected:
     /** @brief Jacobian transformation data vector for geometric operations */
     mfem::Vector jacobian;
 
-    /** @brief Geometric factors for mesh transformation operations (not owned) */
-    const mfem::GeometricFactors* geom; // Not owned
-
     /** @brief Spatial dimension of the finite element problem */
     int space_dims;
 
@@ -80,6 +77,24 @@ protected:
 
     /** @brief Number of nodes (degrees of freedom) per element */
     int nnodes;
+
+    /**
+     * @brief Set up the element and geometry data that the PA and EA kernels read
+     *
+     * @param fes Finite element space of the form
+     * @param update_jacobians Copy the Jacobians from the mesh even if they are set up already
+     * @return The integration rule of the kernels, of order 2p + 1 (the rule of the
+     *         quadrature space the material data lives on)
+     *
+     * Sets space_dims, nqpts, nnodes and nelems, fills grad with the reference shape function
+     * derivatives at the quadrature points (once: they do not change), and copies the mesh
+     * Jacobians into jacobian, in the (dim, dim, qpt, elem) layout with the first index fastest
+     * that the kernels and exaconstit::kernel::Adjugate3D use. The residual assembly
+     * (AssemblePA) runs first in every Newton iteration and passes update_jacobians = true, so
+     * that the kernels see the current mesh; the gradient kernels pass false.
+     */
+    const mfem::IntegrationRule& SetupGeometry(const mfem::FiniteElementSpace& fes,
+                                               bool update_jacobians);
 
 public:
     /**

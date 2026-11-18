@@ -900,6 +900,78 @@ double ComputeVolAvgTensorFromPartial(const mfem::expt::PartialQuadratureFunctio
 }
 
 /**
+ * @name Element geometry at the quadrature points, shared by the integrators and the operator
+ *
+ * @details The PA and EA kernels of the integrators (fem_operators/mechanics_integrators_*.cpp)
+ * and NonlinearMechOperator work with the reference shape function derivatives and the
+ * Jacobians of the element map at the quadrature points, in the layouts (column-major,
+ * first index fastest):
+ *  - Reference shape derivatives:  dshape[a + nnodes (m + 3 q)] = d N_a / d xi_m at point q
+ *  - Jacobians:                    jac[i + 3 (j + 3 (q + nqpts e))] = d x_i / d xi_j at
+ *                                  point q of element e
+ *  - Adjugate at one point:        adj[3 m + k] = adj(J)(m, k), row-major, so that
+ *                                  J^-1 = adj(J) / det(J) and
+ *                                  det(J) d N_a / d x_k = sum_m d N_a / d xi_m adj(J)(m, k)
+ * @{
+ */
+
+/**
+ * @brief Adjugate and determinant of a 3x3 Jacobian.
+ *
+ * @param jac Jacobian d x / d xi at one point, column-major 3x3 (jac[i + 3 j] = J(i, j))
+ * @param[out] adj adj(J), row-major (adj[3 m + k] = adj(J)(m, k))
+ * @return det(J)
+ */
+MFEM_HOST_DEVICE inline double Adjugate3D(const double* jac, double* adj) {
+    const double J11 = jac[0]; // 0,0
+    const double J21 = jac[1]; // 1,0
+    const double J31 = jac[2]; // 2,0
+    const double J12 = jac[3]; // 0,1
+    const double J22 = jac[4]; // 1,1
+    const double J32 = jac[5]; // 2,1
+    const double J13 = jac[6]; // 0,2
+    const double J23 = jac[7]; // 1,2
+    const double J33 = jac[8]; // 2,2
+    const double det_j = J11 * (J22 * J33 - J32 * J23) -
+                         /* */ J21 * (J12 * J33 - J32 * J13) +
+                         /* */ J31 * (J12 * J23 - J22 * J13);
+    adj[0] = (J22 * J33) - (J23 * J32); // 0,0
+    adj[1] = (J32 * J13) - (J12 * J33); // 0,1
+    adj[2] = (J12 * J23) - (J22 * J13); // 0,2
+    adj[3] = (J31 * J23) - (J21 * J33); // 1,0
+    adj[4] = (J11 * J33) - (J13 * J31); // 1,1
+    adj[5] = (J21 * J13) - (J11 * J23); // 1,2
+    adj[6] = (J21 * J32) - (J31 * J22); // 2,0
+    adj[7] = (J31 * J12) - (J11 * J32); // 2,1
+    adj[8] = (J11 * J22) - (J12 * J21); // 2,2
+    return det_j;
+}
+
+/**
+ * @brief Reference shape function derivatives of an element at the points of a rule.
+ *
+ * @param el finite element (all elements of the space share its reference derivatives)
+ * @param ir integration rule
+ * @param[out] dshape host array of el.GetDof() * 3 * ir.GetNPoints() values, layout above
+ */
+void ReferenceShapeGradients(const mfem::FiniteElement& el,
+                             const mfem::IntegrationRule& ir,
+                             double* dshape);
+
+/**
+ * @brief Copy the Jacobians of mfem::GeometricFactors into the layout above.
+ *
+ * @param nqpts quadrature points per element
+ * @param nelems number of elements
+ * @param geom_j mfem::GeometricFactors::J, layout (nqpts, 3, 3, nelems), first index fastest
+ * @param[out] jac Jacobians, layout (3, 3, nqpts, nelems), so that each point's Jacobian is a
+ *        contiguous column-major 3x3 matrix
+ */
+void ReorderJacobians(const int nqpts, const int nelems, const double* geom_j, double* jac);
+
+/** @} */
+
+/**
  * @name B-bar / F-bar kinematics shared by the B-bar integrator and the material models
  *
  * @details With the B-bar integrator (IntegrationModel::BBAR) the element residual is
@@ -961,23 +1033,15 @@ MFEM_HOST_DEVICE inline void BBarAccumulateQpt(const int nnodes,
                                                const double weight,
                                                double* bbar_sum,
                                                double& volume) {
-    const double J11 = jac[0], J21 = jac[1], J31 = jac[2];
-    const double J12 = jac[3], J22 = jac[4], J32 = jac[5];
-    const double J13 = jac[6], J23 = jac[7], J33 = jac[8];
-    const double det_j = J11 * (J22 * J33 - J32 * J23) - J21 * (J12 * J33 - J32 * J13) +
-                         J31 * (J12 * J23 - J22 * J13);
-    // adj(J)(m, k), the transposed cofactor matrix
-    const double adj[3][3] = {
-        {J22 * J33 - J23 * J32, J13 * J32 - J12 * J33, J12 * J23 - J13 * J22},
-        {J23 * J31 - J21 * J33, J11 * J33 - J13 * J31, J13 * J21 - J11 * J23},
-        {J21 * J32 - J22 * J31, J12 * J31 - J11 * J32, J11 * J22 - J12 * J21}};
+    double adj[9];
+    const double det_j = Adjugate3D(jac, adj);
     for (int a = 0; a < nnodes; ++a) {
         const double dn0 = dshape[a];
         const double dn1 = dshape[a + nnodes];
         const double dn2 = dshape[a + 2 * nnodes];
         for (int k = 0; k < 3; ++k) {
             bbar_sum[a + nnodes * k] += weight *
-                                        (dn0 * adj[0][k] + dn1 * adj[1][k] + dn2 * adj[2][k]);
+                                        (dn0 * adj[k] + dn1 * adj[3 + k] + dn2 * adj[6 + k]);
         }
     }
     volume += weight * det_j;

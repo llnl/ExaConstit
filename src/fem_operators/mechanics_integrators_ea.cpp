@@ -1,7 +1,6 @@
 // ExaNLFIntegrator and ICExaNLFIntegrator: element assembly (EA) of the tangent stiffness.
 
 #include "fem_operators/mechanics_integrators.hpp"
-
 #include "utilities/assembly_ops.hpp"
 #include "utilities/mechanics_kernels.hpp"
 #include "utilities/mechanics_log.hpp"
@@ -26,68 +25,12 @@ void ExaNLFIntegrator::AssembleGradEA(const mfem::Vector& /*x*/,
 }
 void ExaNLFIntegrator::AssembleEA(const mfem::FiniteElementSpace& fes, mfem::Vector& emat) {
     CALI_CXX_MARK_SCOPE("enlfi_assembleEA");
-    mfem::Mesh* mesh = fes.GetMesh();
-    const mfem::FiniteElement& el = *fes.GetTypicalFE();
-    space_dims = el.GetDim();
-    const mfem::IntegrationRule* ir = &(
-        mfem::IntRules.Get(el.GetGeomType(), 2 * el.GetOrder() + 1));
-
-    nqpts = ir->GetNPoints();
-    nnodes = el.GetDof();
-    nelems = fes.GetNE();
+    // AssemblePA, which comes first in a Newton iteration, has copied the Jacobians from the
+    // mesh already; they are only copied here if they are not set up yet
+    const mfem::IntegrationRule* ir = &SetupGeometry(fes, false);
     auto W = ir->GetWeights().Read();
 
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
-
     const int dim = 3;
-
-    if (grad.Size() != (nqpts * dim * nnodes)) {
-        grad.SetSize(nqpts * dim * nnodes, mfem::Device::GetMemoryType());
-        {
-            mfem::DenseMatrix DSh;
-            const int offset = nnodes * dim;
-            double* qpts_dshape_data = grad.HostReadWrite();
-            for (int i = 0; i < nqpts; i++) {
-                const mfem::IntegrationPoint& ip = ir->IntPoint(i);
-                DSh.UseExternalData(&qpts_dshape_data[offset * i], nnodes, dim);
-                el.CalcDShape(ip, DSh);
-            }
-        }
-        grad.UseDevice(true);
-    }
-
-    // geom->J really isn't going to work for us as of right now. We could just reorder it
-    // to the version that we want it to be in instead...
-    if (jacobian.Size() != (dim * dim * nqpts * nelems)) {
-        jacobian.SetSize(dim * dim * nqpts * nelems, mfem::Device::GetMemoryType());
-        jacobian.UseDevice(true);
-
-        geom = mesh->GetGeometricFactors(*ir, mfem::GeometricFactors::JACOBIANS);
-
-        const int DIM4 = 4;
-        std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
-
-        RAJA::Layout<DIM4> layout_jacob = RAJA::make_permuted_layout({{dim, dim, nqpts, nelems}},
-                                                                     perm4);
-        RAJA::View<double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> J(jacobian.ReadWrite(),
-                                                                      layout_jacob);
-
-        RAJA::Layout<DIM4> layout_geom = RAJA::make_permuted_layout({{nqpts, dim, dim, nelems}},
-                                                                    perm4);
-        RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> geom_j_view(
-            geom->J.Read(), layout_geom);
-        const int nqpts_ = nqpts;
-        const int dim_ = dim;
-        mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i) {
-            for (int j = 0; j < nqpts_; j++) {
-                for (int k = 0; k < dim_; k++) {
-                    for (int l = 0; l < dim_; l++) {
-                        J(l, k, j, i) = geom_j_view(j, l, k, i);
-                    }
-                }
-            }
-        });
-    }
 
     const int DIM2 = 2;
     const int DIM3 = 3;
@@ -134,33 +77,9 @@ void ExaNLFIntegrator::AssembleEA(const mfem::FiniteElementSpace& fes, mfem::Vec
         // only in that one scoped section for the quadrature points.
         RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0>> A(&adj[0], layout_adj);
         for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            // If we scope this then we only need to carry half the number of variables around
-            // with us for the adjugate term.
-            {
-                const double J11 = J(0, 0, j_qpts, i_elems); // 0,0
-                const double J21 = J(1, 0, j_qpts, i_elems); // 1,0
-                const double J31 = J(2, 0, j_qpts, i_elems); // 2,0
-                const double J12 = J(0, 1, j_qpts, i_elems); // 0,1
-                const double J22 = J(1, 1, j_qpts, i_elems); // 1,1
-                const double J32 = J(2, 1, j_qpts, i_elems); // 2,1
-                const double J13 = J(0, 2, j_qpts, i_elems); // 0,2
-                const double J23 = J(1, 2, j_qpts, i_elems); // 1,2
-                const double J33 = J(2, 2, j_qpts, i_elems); // 2,2
-                const double detJ = J11 * (J22 * J33 - J32 * J23) -
-                                    /* */ J21 * (J12 * J33 - J32 * J13) +
-                                    /* */ J31 * (J12 * J23 - J22 * J13);
-                c_detJ = 1.0 / detJ * W[j_qpts];
-                // adj(J)
-                adj[0] = (J22 * J33) - (J23 * J32); // 0,0
-                adj[1] = (J32 * J13) - (J12 * J33); // 0,1
-                adj[2] = (J12 * J23) - (J22 * J13); // 0,2
-                adj[3] = (J31 * J23) - (J21 * J33); // 1,0
-                adj[4] = (J11 * J33) - (J13 * J31); // 1,1
-                adj[5] = (J21 * J13) - (J11 * J23); // 1,2
-                adj[6] = (J21 * J32) - (J31 * J22); // 2,0
-                adj[7] = (J31 * J12) - (J11 * J32); // 2,1
-                adj[8] = (J11 * J22) - (J12 * J21); // 2,2
-            }
+            // adj(J) and det(J) at this quadrature point
+            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
+            c_detJ = 1.0 / detJ * W[j_qpts];
             for (int knds = 0; knds < nnodes_; knds++) {
                 const double bx = Gt(knds, 0, j_qpts) * A(0, 0) + Gt(knds, 1, j_qpts) * A(0, 1) +
                                   Gt(knds, 2, j_qpts) * A(0, 2);
@@ -302,17 +221,9 @@ void ICExaNLFIntegrator::AssembleGradEA(const mfem::Vector& /*x*/,
 
 void ICExaNLFIntegrator::AssembleEA(const mfem::FiniteElementSpace& fes, mfem::Vector& emat) {
     CALI_CXX_MARK_SCOPE("icenlfi_assembleEA");
-    const mfem::FiniteElement& el = *fes.GetTypicalFE();
-    space_dims = el.GetDim();
-    const mfem::IntegrationRule* ir = &(
-        mfem::IntRules.Get(el.GetGeomType(), 2 * el.GetOrder() + 1));
-
-    nqpts = ir->GetNPoints();
-    nnodes = el.GetDof();
-    nelems = fes.GetNE();
+    // Shape function derivatives and Jacobians (set up by AssemblePA already, normally)
+    const mfem::IntegrationRule* ir = &SetupGeometry(fes, false);
     auto W = ir->GetWeights().Read();
-
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
 
     const int dim = 3;
 
@@ -369,34 +280,10 @@ void ICExaNLFIntegrator::AssembleEA(const mfem::FiniteElementSpace& fes, mfem::V
         // only in that one scoped section for the quadrature points.
         RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0>> A(&adj[0], layout_adj);
         for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            // If we scope this then we only need to carry half the number of variables around
-            // with us for the adjugate term.
-            {
-                const double J11 = J(0, 0, j_qpts, i_elems); // 0,0
-                const double J21 = J(1, 0, j_qpts, i_elems); // 1,0
-                const double J31 = J(2, 0, j_qpts, i_elems); // 2,0
-                const double J12 = J(0, 1, j_qpts, i_elems); // 0,1
-                const double J22 = J(1, 1, j_qpts, i_elems); // 1,1
-                const double J32 = J(2, 1, j_qpts, i_elems); // 2,1
-                const double J13 = J(0, 2, j_qpts, i_elems); // 0,2
-                const double J23 = J(1, 2, j_qpts, i_elems); // 1,2
-                const double J33 = J(2, 2, j_qpts, i_elems); // 2,2
-                const double detJ = J11 * (J22 * J33 - J32 * J23) -
-                                    /* */ J21 * (J12 * J33 - J32 * J13) +
-                                    /* */ J31 * (J12 * J23 - J22 * J13);
-                idetJ = 1.0 / detJ;
-                c_detJ = detJ * W[j_qpts];
-                // adj(J)
-                adj[0] = (J22 * J33) - (J23 * J32); // 0,0
-                adj[1] = (J32 * J13) - (J12 * J33); // 0,1
-                adj[2] = (J12 * J23) - (J22 * J13); // 0,2
-                adj[3] = (J31 * J23) - (J21 * J33); // 1,0
-                adj[4] = (J11 * J33) - (J13 * J31); // 1,1
-                adj[5] = (J21 * J13) - (J11 * J23); // 1,2
-                adj[6] = (J21 * J32) - (J31 * J22); // 2,0
-                adj[7] = (J31 * J12) - (J11 * J32); // 2,1
-                adj[8] = (J11 * J22) - (J12 * J21); // 2,2
-            }
+            // adj(J) and det(J) at this quadrature point
+            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
+            idetJ = 1.0 / detJ;
+            c_detJ = detJ * W[j_qpts];
             for (int knds = 0; knds < nnodes_; knds++) {
                 const double bx = idetJ *
                                   (Gt(knds, 0, j_qpts) * A(0, 0) + Gt(knds, 1, j_qpts) * A(0, 1) +

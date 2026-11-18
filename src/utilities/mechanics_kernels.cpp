@@ -5,6 +5,41 @@
 namespace exaconstit {
 namespace kernel {
 
+void ReferenceShapeGradients(const mfem::FiniteElement& el,
+                             const mfem::IntegrationRule& ir,
+                             double* dshape) {
+    const int nnodes = el.GetDof();
+    const int dim = 3;
+    mfem::DenseMatrix DSh;
+    for (int i = 0; i < ir.GetNPoints(); i++) {
+        DSh.UseExternalData(&dshape[nnodes * dim * i], nnodes, dim);
+        el.CalcDShape(ir.IntPoint(i), DSh);
+    }
+}
+
+void ReorderJacobians(const int nqpts, const int nelems, const double* geom_j, double* jac) {
+    const int dim = 3;
+    const int DIM4 = 4;
+    std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
+
+    RAJA::Layout<DIM4> layout_jacob = RAJA::make_permuted_layout({{dim, dim, nqpts, nelems}},
+                                                                 perm4);
+    RAJA::View<double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> J(jac, layout_jacob);
+
+    RAJA::Layout<DIM4> layout_geom = RAJA::make_permuted_layout({{nqpts, dim, dim, nelems}}, perm4);
+    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> geom_j_view(geom_j,
+                                                                                  layout_geom);
+    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i) {
+        for (int j = 0; j < nqpts; j++) {
+            for (int k = 0; k < dim; k++) {
+                for (int l = 0; l < dim; l++) {
+                    J(l, k, j, i) = geom_j_view(j, l, k, i);
+                }
+            }
+        }
+    });
+}
+
 // Updated implementation in mechanics_kernels.cpp
 void GradCalc(const int nqpts,
               const int nelems,

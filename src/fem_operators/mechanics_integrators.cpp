@@ -17,6 +17,42 @@
 #include <iostream> // cerr
 #include <math.h>   // log
 
+const mfem::IntegrationRule& ExaNLFIntegrator::SetupGeometry(const mfem::FiniteElementSpace& fes,
+                                                             bool update_jacobians) {
+    mfem::Mesh* mesh = fes.GetMesh();
+    const mfem::FiniteElement& el = *fes.GetTypicalFE();
+    space_dims = el.GetDim();
+    const mfem::IntegrationRule* ir = &(
+        mfem::IntRules.Get(el.GetGeomType(), 2 * el.GetOrder() + 1));
+
+    nqpts = ir->GetNPoints();
+    nnodes = el.GetDof();
+    nelems = fes.GetNE();
+
+    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
+
+    const int dim = 3;
+
+    // The reference derivatives do not change, so they are computed once
+    if (grad.Size() != (nqpts * dim * nnodes)) {
+        grad.SetSize(nqpts * dim * nnodes, mfem::Device::GetMemoryType());
+        exaconstit::kernel::ReferenceShapeGradients(el, *ir, grad.HostWrite());
+        grad.UseDevice(true);
+    }
+
+    const bool resized = (jacobian.Size() != (dim * dim * nqpts * nelems));
+    if (resized) {
+        jacobian.SetSize(dim * dim * nqpts * nelems, mfem::Device::GetMemoryType());
+        jacobian.UseDevice(true);
+    }
+    if (update_jacobians || resized) {
+        const mfem::GeometricFactors* geom = mesh->GetGeometricFactors(
+            *ir, mfem::GeometricFactors::JACOBIANS);
+        exaconstit::kernel::ReorderJacobians(nqpts, nelems, geom->J.Read(), jacobian.Write());
+    }
+    return *ir;
+}
+
 // Outside of the UMAT function calls this should be the function called
 // to assemble our residual vectors.
 void ExaNLFIntegrator::AssembleElementVector(const mfem::FiniteElement& el,

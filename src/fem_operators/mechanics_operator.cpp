@@ -105,16 +105,7 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
 
         qpts_dshape.SetSize(nqpts * space_dims * ndofs, mfem::Device::GetMemoryType());
         qpts_dshape.UseDevice(true);
-        {
-            mfem::DenseMatrix DSh;
-            const int offset = ndofs * space_dims;
-            double* qpts_dshape_data = qpts_dshape.HostReadWrite();
-            for (int i = 0; i < nqpts; i++) {
-                const mfem::IntegrationPoint& ip = ir->IntPoint(i);
-                DSh.UseExternalData(&qpts_dshape_data[offset * i], ndofs, space_dims);
-                el.CalcDShape(ip, DSh);
-            }
-        }
+        exaconstit::kernel::ReferenceShapeGradients(el, *ir, qpts_dshape.HostWrite());
     }
 }
 
@@ -212,9 +203,7 @@ void NonlinearMechOperator::SetupJacobianTerms() const {
     const mfem::FiniteElement& el = *fe_space->GetTypicalFE();
     const mfem::IntegrationRule* ir = &(
         mfem::IntRules.Get(el.GetGeomType(), 2 * el.GetOrder() + 1));
-    ;
 
-    const int space_dims = el.GetDim();
     const int nqpts = ir->GetNPoints();
     const int nelems = fe_space->GetNE();
 
@@ -223,35 +212,8 @@ void NonlinearMechOperator::SetupJacobianTerms() const {
     mesh->DeleteGeometricFactors();
     const mfem::GeometricFactors* geom = mesh->GetGeometricFactors(
         *ir, mfem::GeometricFactors::JACOBIANS);
-    // geom->J really isn't going to work for us as of right now. We could just reorder it
-    // to the version that we want it to be in instead...
-
-    const int DIM4 = 4;
-    std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
-    // bunch of helper RAJA views to make dealing with data easier down below in our kernel.
-    RAJA::Layout<DIM4> layout_jacob = RAJA::make_permuted_layout(
-        {{space_dims, space_dims, nqpts, nelems}}, perm4);
-    RAJA::View<double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> jac_view(el_jac.ReadWrite(),
-                                                                         layout_jacob);
-
-    RAJA::Layout<DIM4> layout_geom = RAJA::make_permuted_layout(
-        {{nqpts, space_dims, space_dims, nelems}}, perm4);
-    RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> geom_j_view(geom->J.Read(),
-                                                                                  layout_geom);
-
-    const int nqpts1 = nqpts;
-    const int space_dims1 = space_dims;
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i) {
-        const int nqpts_ = nqpts1;
-        const int space_dims_ = space_dims1;
-        for (int j = 0; j < nqpts_; j++) {
-            for (int k = 0; k < space_dims_; k++) {
-                for (int l = 0; l < space_dims_; l++) {
-                    jac_view(l, k, j, i) = geom_j_view(j, l, k, i);
-                }
-            }
-        }
-    });
+    // geom->J is ordered (qpt, dim, dim, elem); the kernels want (dim, dim, qpt, elem)
+    exaconstit::kernel::ReorderJacobians(nqpts, nelems, geom->J.Read(), el_jac.Write());
 }
 
 void NonlinearMechOperator::CalculateDeformationGradient(mfem::QuadratureFunction& def_grad) const {
