@@ -2,6 +2,7 @@
 // tangent stiffness action (and its transpose) and its diagonal.
 
 #include "fem_operators/mechanics_integrators.hpp"
+#include "fem_operators/mechanics_integrators_kernels.hpp"
 #include "utilities/assembly_ops.hpp"
 #include "utilities/mechanics_kernels.hpp"
 #include "utilities/mechanics_log.hpp"
@@ -110,153 +111,19 @@ void ExaNLFIntegrator::AssemblePA(const mfem::FiniteElementSpace& fes) {
     });
 }
 
-// In the below function we'll be applying the below action on our material
-// tangent matrix C^{tan} at each quadrature point as:
-// D_{ijkm} = 1 / det(J) * w_{qpt} * adj(J)^T_{ij} C^{tan}_{ijkl} adj(J)_{lm}
-// where D is our new 4th order tensor, J is our jacobian calculated from the
-// mesh geometric factors, and adj(J) is the adjugate of J.
+// The gradient PA stores nothing of its own: the kernels read the 6x6 tangent from the
+// tangent_stiffness quadrature function and the Jacobians set up by SetupGeometry, and apply
+// B^T C B one quadrature point at a time (see ApplyTangentPA below).
 void ExaNLFIntegrator::AssembleGradPA(const mfem::Vector& /* x */,
                                       const mfem::FiniteElementSpace& fes) {
     this->AssembleGradPA(fes);
 }
 
-// In the below function we'll be applying the below action on our material
-// tangent matrix C^{tan} at each quadrature point as:
-// D_{ijkm} = 1 / det(J) * w_{qpt} * adj(J)^T_{ij} C^{tan}_{ijkl} adj(J)_{lm}
-// where D is our new 4th order tensor, J is our jacobian calculated from the
-// mesh geometric factors, and adj(J) is the adjugate of J.
 void ExaNLFIntegrator::AssembleGradPA(const mfem::FiniteElementSpace& fes) {
     CALI_CXX_MARK_SCOPE("enlfi_assemblePAG");
     // AssemblePA, which comes first in a Newton iteration, has copied the Jacobians from the
     // mesh already; they are only copied here if they are not set up yet
-    const mfem::IntegrationRule* ir = &SetupGeometry(fes, false);
-    auto W = ir->GetWeights().Read();
-
-    const int dim = 3;
-
-    if (pa_dmat.Size() != (dim * dim * dim * dim * nqpts * nelems)) {
-        pa_dmat.SetSize(dim * dim * dim * dim * nqpts * nelems, mfem::Device::GetMemoryType());
-        pa_dmat.UseDevice(true);
-    }
-
-    if (pa_mat.Size() != (dim * dim * dim * dim * nqpts * nelems)) {
-        pa_mat.SetSize(dim * dim * dim * dim * nqpts * nelems, mfem::Device::GetMemoryType());
-        pa_mat.UseDevice(true);
-    }
-
-    TransformMatGradTo4D(m_sim_state->GetQuadratureFunction("tangent_stiffness"), pa_mat);
-
-    pa_dmat = 0.0;
-
-    const int DIM2 = 2;
-    const int DIM4 = 4;
-    const int DIM6 = 6;
-    std::array<RAJA::idx_t, DIM6> perm6{{5, 4, 3, 2, 1, 0}};
-    std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
-    std::array<RAJA::idx_t, DIM2> perm2{{1, 0}};
-
-    // bunch of helper RAJA views to make dealing with data easier down below in our kernel.
-
-    RAJA::Layout<DIM6> layout_4Dtensor = RAJA::make_permuted_layout(
-        {{dim, dim, dim, dim, nqpts, nelems}}, perm6);
-    RAJA::View<const double, RAJA::Layout<DIM6, RAJA::Index_type, 0>> C(pa_mat.Read(),
-                                                                        layout_4Dtensor);
-    // Swapped over to row order since it makes sense in later applications...
-    // Should make C row order as well for PA operations
-    RAJA::View<double, RAJA::Layout<DIM6>> D(
-        pa_dmat.ReadWrite(), nelems, nqpts, dim, dim, dim, dim);
-
-    RAJA::Layout<DIM4> layout_jacob = RAJA::make_permuted_layout({{dim, dim, nqpts, nelems}},
-                                                                 perm4);
-    RAJA::View<double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> J(jacobian.ReadWrite(),
-                                                                  layout_jacob);
-
-    RAJA::Layout<DIM2> layout_adj = RAJA::make_permuted_layout({{dim, dim}}, perm2);
-
-    const int nqpts_ = nqpts;
-    const int dim_ = dim;
-    // This loop we'll want to parallelize the rest are all serial for now.
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
-        double adj[dim_ * dim_];
-        double c_detJ;
-        // So, we're going to say this view is constant however we're going to mutate the values
-        // only in that one scoped section for the quadrature points.
-        RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0>> A(&adj[0], layout_adj);
-        for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            // adj(J) and det(J) at this quadrature point
-            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
-            c_detJ = 1.0 / detJ * W[j_qpts];
-            // Unrolled part of the loops just so we wouldn't have so many nested ones.
-            // If we were to get really ambitious we could eliminate also the m indexed
-            // loop...
-            for (int n = 0; n < dim_; n++) {
-                for (int m = 0; m < dim_; m++) {
-                    for (int l = 0; l < dim_; l++) {
-                        D(i_elems, j_qpts, 0, 0, l, n) +=
-                            (A(0, 0) * C(0, 0, l, m, j_qpts, i_elems) +
-                             A(1, 0) * C(1, 0, l, m, j_qpts, i_elems) +
-                             A(2, 0) * C(2, 0, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 0, 1, l, n) +=
-                            (A(0, 0) * C(0, 1, l, m, j_qpts, i_elems) +
-                             A(1, 0) * C(1, 1, l, m, j_qpts, i_elems) +
-                             A(2, 0) * C(2, 1, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 0, 2, l, n) +=
-                            (A(0, 0) * C(0, 2, l, m, j_qpts, i_elems) +
-                             A(1, 0) * C(1, 2, l, m, j_qpts, i_elems) +
-                             A(2, 0) * C(2, 2, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 1, 0, l, n) +=
-                            (A(0, 1) * C(0, 0, l, m, j_qpts, i_elems) +
-                             A(1, 1) * C(1, 0, l, m, j_qpts, i_elems) +
-                             A(2, 1) * C(2, 0, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 1, 1, l, n) +=
-                            (A(0, 1) * C(0, 1, l, m, j_qpts, i_elems) +
-                             A(1, 1) * C(1, 1, l, m, j_qpts, i_elems) +
-                             A(2, 1) * C(2, 1, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 1, 2, l, n) +=
-                            (A(0, 1) * C(0, 2, l, m, j_qpts, i_elems) +
-                             A(1, 1) * C(1, 2, l, m, j_qpts, i_elems) +
-                             A(2, 1) * C(2, 2, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 2, 0, l, n) +=
-                            (A(0, 2) * C(0, 0, l, m, j_qpts, i_elems) +
-                             A(1, 2) * C(1, 0, l, m, j_qpts, i_elems) +
-                             A(2, 2) * C(2, 0, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 2, 1, l, n) +=
-                            (A(0, 2) * C(0, 1, l, m, j_qpts, i_elems) +
-                             A(1, 2) * C(1, 1, l, m, j_qpts, i_elems) +
-                             A(2, 2) * C(2, 1, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                        D(i_elems, j_qpts, 2, 2, l, n) +=
-                            (A(0, 2) * C(0, 2, l, m, j_qpts, i_elems) +
-                             A(1, 2) * C(1, 2, l, m, j_qpts, i_elems) +
-                             A(2, 2) * C(2, 2, l, m, j_qpts, i_elems)) *
-                            A(m, n);
-                    }
-                }
-            } // End of Dikln = adj(J)_{ji} C_{jklm} adj(J)_{mn} loop
-
-            // Unrolled part of the loops just so we wouldn't have so many nested ones.
-            for (int n = 0; n < dim_; n++) {
-                for (int l = 0; l < dim_; l++) {
-                    D(i_elems, j_qpts, l, n, 0, 0) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 0, 1) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 0, 2) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 1, 0) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 1, 1) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 1, 2) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 2, 0) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 2, 1) *= c_detJ;
-                    D(i_elems, j_qpts, l, n, 2, 2) *= c_detJ;
-                }
-            } // End of D_{ijkl} *= 1/det(J) * w_{qpt} loop
-        } // End of quadrature loop
-    }); // End of Elements loop
+    SetupGeometry(fes, false);
 }
 
 // Here we're applying the following action operation using the assembled "D" 2nd order
@@ -300,177 +167,87 @@ void ExaNLFIntegrator::AddMultPA(const mfem::Vector& /*x*/, mfem::Vector& y) con
     }); // End of nelems
 }
 
-// Here we're applying the following action operation using the assembled "D" 4th order
-// tensor found above:
-// y_{ik} = \nabla_{ij}\phi^T_{\epsilon} D_{jklm} \nabla_{mn}\phi_{\epsilon} x_{nl}
-void ExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) const {
-    CALI_CXX_MARK_SCOPE("enlfi_amPAG");
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
+namespace {
 
-    const int dim = 3;
-    const int DIM2 = 2;
-    const int DIM3 = 3;
-    const int DIM6 = 6;
-
-    std::array<RAJA::idx_t, DIM3> perm3{{2, 1, 0}};
-    std::array<RAJA::idx_t, DIM2> perm2{{1, 0}};
-    // Swapped over to row order since it makes sense in later applications...
-    // Should make C row order as well for PA operations
-    RAJA::View<const double, RAJA::Layout<DIM6>> D(
-        pa_dmat.Read(), nelems, nqpts, dim, dim, dim, dim);
-    // Our field variables that are inputs and outputs
-    RAJA::Layout<DIM3> layout_field = RAJA::make_permuted_layout({{nnodes, dim, nelems}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> X(x.Read(), layout_field);
-    RAJA::View<double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Y(y.ReadWrite(), layout_field);
-    // Transpose of the local gradient variable
-    RAJA::Layout<DIM3> layout_grads = RAJA::make_permuted_layout({{nnodes, dim, nqpts}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Gt(grad.Read(), layout_grads);
-
-    // View for our temporary 2d array
-    RAJA::Layout<DIM2> layout_adj = RAJA::make_permuted_layout({{dim, dim}}, perm2);
-    const int nqpts_ = nqpts;
-    const int dim_ = dim;
-    const int nnodes_ = nnodes;
+// -----------------------------------------------------------------------------
+// ApplyTangentPA
+//
+// y += K x (or K^T x) for the standard (non-B-bar) tangent stiffness
+//   K_e = sum_q w_q det(J_q) B_q^T C_q B_q
+// of every element, without forming K_e: one element per thread, the five quadrature point
+// steps of mechanics_integrators_kernels.hpp at each point.
+//
+// nqpts, nelems, nnodes: sizes; dshape: reference shape derivatives (nnodes, 3, nqpts);
+// jacobian: (3, 3, nqpts, nelems); tangent: (6, 6, nqpts, nelems); weights: nqpts values;
+// x, y: E-vectors (nnodes, 3, nelems). All first index fastest.
+// -----------------------------------------------------------------------------
+void ApplyTangentPA(const int nqpts,
+                    const int nelems,
+                    const int nnodes,
+                    const double* dshape,
+                    const double* jacobian,
+                    const double* tangent,
+                    const double* weights,
+                    const bool transpose,
+                    const double* x,
+                    double* y) {
     mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
-        for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            double T[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-            for (int i = 0; i < dim_; i++) {
-                for (int j = 0; j < dim_; j++) {
-                    for (int k = 0; k < nnodes_; k++) {
-                        T[0] += D(i_elems, j_qpts, 0, 0, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[1] += D(i_elems, j_qpts, 1, 0, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[2] += D(i_elems, j_qpts, 2, 0, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[3] += D(i_elems, j_qpts, 0, 1, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[4] += D(i_elems, j_qpts, 1, 1, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[5] += D(i_elems, j_qpts, 2, 1, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[6] += D(i_elems, j_qpts, 0, 2, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[7] += D(i_elems, j_qpts, 1, 2, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                        T[8] += D(i_elems, j_qpts, 2, 2, i, j) * Gt(k, j, j_qpts) *
-                                X(k, i, i_elems);
-                    }
-                }
-            } // End of doing tensor contraction of D_{jkmo}G_{op}X_{pm}
+        const double* x_e = x + 3 * nnodes * i_elems;
+        double* y_e = y + 3 * nnodes * i_elems;
+        for (int j_qpts = 0; j_qpts < nqpts; j_qpts++) {
+            const int qpt = j_qpts + nqpts * i_elems;
+            const double* dshape_q = dshape + 3 * nnodes * j_qpts;
 
-            RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0>> Tview(&T[0],
-                                                                                    layout_adj);
-            for (int k = 0; k < dim_; k++) {
-                for (int j = 0; j < dim_; j++) {
-                    for (int i = 0; i < nnodes_; i++) {
-                        Y(i, k, i_elems) += Gt(i, j, j_qpts) * Tview(j, k);
-                    }
-                }
-            } // End of the final action of Y_{ik} += Gt_{ij} T_{jk}
-        } // End of nQpts
-    }); // End of nelems
+            double adj[9];
+            const double detJ = exaconstit::kernel::Adjugate3D(jacobian + 9 * qpt, adj);
+
+            double grad_ref[3][3], vgrad[3][3], stress[3][3], stress_ref[3][3];
+            exaconstit::kernel::ReferenceGradient(nnodes, dshape_q, x_e, grad_ref);
+            exaconstit::kernel::ScaledVelocityGradient(grad_ref, adj, vgrad);
+            exaconstit::kernel::VoigtTangentAction(
+                tangent + 36 * qpt, vgrad, weights[j_qpts] / detJ, transpose, stress);
+            exaconstit::kernel::ReferenceStress(adj, stress, stress_ref);
+            exaconstit::kernel::AddReferenceGradientTranspose(nnodes, dshape_q, stress_ref, y_e);
+        }
+    });
 }
 
-// -----------------------------------------------------------------------------
-// ExaNLFIntegrator::AddMultTransposeGradPA
-//
-// Native PA kernel computing y += K^T * x where K = B^T D B is the standard
-// (non-BBar) tangent stiffness. Mirrors AddMultGradPA exactly except for the
-// contraction order against the assembled 4th-order tensor D.
-//
-// Algorithm per element, per quadrature point:
-//   1. Compute physical velocity gradient from input vector and shape function
-//      derivatives:
-//         Gx(i,k) = sum_a Gt(a,i,qpt) * X(a,k,elem)
-//      This is the same operation as the forward kernel since B is independent
-//      of the gradient transposition.
-//
-//   2. Apply the TRANSPOSED D tensor contraction:
-//         T(l,n) = sum_{i,k} D(i,k,n,l,qpt,elem) * Gx(i,k)
-//      whereas the forward kernel does
-//         T(i,k) = sum_{l,n} D(i,k,n,l,qpt,elem) * Gx(l,n)
-//      (D's last two indices are (component, gradient direction) of the trial
-//      field, while Gx is indexed (gradient direction, component))
-//      The difference is *which pair* of D's indices are summed against Gx.
-//      For symmetric C, D has major symmetry D(i,k,l,n) = D(l,n,i,k) and the
-//      two contractions agree; for non-symmetric C they disagree.
-//
-//   3. Apply test-function gradients (same operation as forward kernel):
-//         Y(a,n) += sum_l Gt(a,l,qpt) * T(l,n)
-//
-// All quadrature weights and Jacobian determinants are baked into D from the
-// AssembleGradPA step, so this kernel does not need to reapply them.
-// -----------------------------------------------------------------------------
+} // namespace
+
+// y += K x, see ApplyTangentPA. SetupGeometry (from AssembleGradPA) has checked that the
+// problem is 3D.
+void ExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) const {
+    CALI_CXX_MARK_SCOPE("enlfi_amPAG");
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    ApplyTangentPA(nqpts,
+                   nelems,
+                   nnodes,
+                   grad.Read(),
+                   jacobian.Read(),
+                   tangent->Read(),
+                   ir.GetWeights().Read(),
+                   false,
+                   x.Read(),
+                   y.ReadWrite());
+}
+
+// y += K^T x, see ApplyTangentPA. The transpose is needed by the trust-region dogleg solver,
+// whose Cauchy point uses the merit function gradient K^T r.
 void ExaNLFIntegrator::AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("enlfi_amTGPA");
-    MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
-
-    const int dim = 3;
-    const int DIM3 = 3;
-    const int DIM6 = 6;
-
-    std::array<RAJA::idx_t, DIM3> perm3{{2, 1, 0}};
-
-    // D tensor from AssembleGradPA: D(elem, qpt, i, k, l, n), row-major with elem slowest,
-    // the same view the forward kernel uses.
-    RAJA::View<const double, RAJA::Layout<DIM6>> D(
-        pa_dmat.Read(), nelems, nqpts, dim, dim, dim, dim);
-
-    // Field variables: input/output E-vectors
-    RAJA::Layout<DIM3> layout_field = RAJA::make_permuted_layout({{nnodes, dim, nelems}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> X(x.Read(), layout_field);
-    RAJA::View<double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Y(y.ReadWrite(), layout_field);
-
-    // Reference shape function derivatives: Gt(node, dim, qpt)
-    RAJA::Layout<DIM3> layout_grads = RAJA::make_permuted_layout({{nnodes, dim, nqpts}}, perm3);
-    RAJA::View<const double, RAJA::Layout<DIM3, RAJA::Index_type, 0>> Gt(grad.Read(), layout_grads);
-
-    const int nqpts_ = nqpts;
-    const int dim_ = dim;
-    const int nnodes_ = nnodes;
-
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
-        for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            // Step 1: Compute velocity gradient at this quadrature point
-            //   Gx(i, k) = sum_a Gt(a, i, qpt) * X(a, k, elem)
-            double Gx[3][3];
-            for (int ii = 0; ii < dim_; ii++) {
-                for (int kk = 0; kk < dim_; kk++) {
-                    Gx[ii][kk] = 0.0;
-                    for (int a = 0; a < nnodes_; a++) {
-                        Gx[ii][kk] += Gt(a, ii, j_qpts) * X(a, kk, i_elems);
-                    }
-                }
-            }
-
-            // Step 2: Apply TRANSPOSED D contraction
-            //   T(l, n) = sum_{i,k} D(i, k, n, l, qpt, elem) * Gx(i, k)
-            // Compare to forward kernel:
-            //   T(i, k) = sum_{l,n} D(i, k, n, l, qpt, elem) * Gx(l, n)
-            double T[3][3];
-            for (int ll = 0; ll < dim_; ll++) {
-                for (int nn = 0; nn < dim_; nn++) {
-                    T[ll][nn] = 0.0;
-                    for (int ii = 0; ii < dim_; ii++) {
-                        for (int kk = 0; kk < dim_; kk++) {
-                            T[ll][nn] += D(i_elems, j_qpts, ii, kk, nn, ll) * Gx[ii][kk];
-                        }
-                    }
-                }
-            }
-
-            // Step 3: Apply test-function gradients (same as forward kernel)
-            //   Y(a, n) += sum_l Gt(a, l, qpt) * T(l, n)
-            for (int nn = 0; nn < dim_; nn++) {
-                for (int ll = 0; ll < dim_; ll++) {
-                    for (int a = 0; a < nnodes_; a++) {
-                        Y(a, nn, i_elems) += Gt(a, ll, j_qpts) * T[ll][nn];
-                    }
-                }
-            }
-        } // End of nqpts
-    }); // End of nelems
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    ApplyTangentPA(nqpts,
+                   nelems,
+                   nnodes,
+                   grad.Read(),
+                   jacobian.Read(),
+                   tangent->Read(),
+                   ir.GetWeights().Read(),
+                   true,
+                   x.Read(),
+                   y.ReadWrite());
 }
 
 // This assembles the diagonal of our LHS which can be used as a preconditioner
@@ -570,12 +347,10 @@ void ExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
 // ICExaNLFIntegrator::AssembleGradPA
 //
 // Sets up geometric data and ensures element-averaged derivatives are ready.
-// The B-bar gradient PA does NOT pre-assemble a D tensor (unlike the base
-// class) because the volumetric correction couples element-constant data
-// (volume-averaged derivatives N̄) with per-quadrature-point data (C, adj(J))
-// in a way that does not fold cleanly into a single pre-assembled tensor.
-// Instead, AddMultGradPA / AddMultTransposeGradPA access C directly from the
-// quadrature function and apply the B-bar action on the fly in physical space.
+// As for the base class, no D tensor is pre-assembled: the volumetric correction
+// couples element-constant data (volume-averaged derivatives N̄) with
+// per-quadrature-point data (C, adj(J)), and AddMultGradPA /
+// AddMultTransposeGradPA apply the B-bar action on the fly in physical space.
 // -----------------------------------------------------------------------------
 void ICExaNLFIntegrator::AssembleGradPA(const mfem::Vector& /* x */,
                                         const mfem::FiniteElementSpace& fes) {
@@ -596,9 +371,9 @@ void ICExaNLFIntegrator::AssembleGradPA(const mfem::FiniteElementSpace& fes) {
         this->AssemblePA(fes);
     }
 
-    // The gradient PA kernels read the material tangent as a full 3x3x3x3 tensor per
+    // The B-bar gradient PA kernels read the material tangent as a full 3x3x3x3 tensor per
     // quadrature point, while the "tangent_stiffness" QF stores 6x6 Voigt matrices.
-    // Expand it into pa_mat the same way ExaNLFIntegrator::AssembleGradPA does.
+    // Expand it into pa_mat with TransformMatGradTo4D.
     const int ntensor = space_dims * space_dims * space_dims * space_dims * nqpts * nelems;
     if (pa_mat.Size() != ntensor) {
         pa_mat.SetSize(ntensor, mfem::Device::GetMemoryType());

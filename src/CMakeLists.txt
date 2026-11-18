@@ -13,6 +13,7 @@ set(EXACONSTIT_HEADERS
     boundary_conditions/BCData.hpp
     boundary_conditions/BCManager.hpp
     fem_operators/mechanics_integrators.hpp
+    fem_operators/mechanics_integrators_kernels.hpp
     fem_operators/mechanics_operator_ext.hpp
     fem_operators/mechanics_operator.hpp
     mfem_expt/partial_qspace.hpp

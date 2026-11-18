@@ -57,11 +57,8 @@ protected:
     /** @brief Gradient data vector for partial assembly operations */
     mfem::Vector grad;
 
-    /** @brief Partial assembly material data vector */
+    /** @brief Material tangent expanded to 81 components per point (B-bar PA kernels only) */
     mfem::Vector pa_mat;
-
-    /** @brief Partial assembly diagonal material data vector */
-    mfem::Vector pa_dmat;
 
     /** @brief Jacobian transformation data vector for geometric operations */
     mfem::Vector jacobian;
@@ -252,75 +249,33 @@ public:
                                      mfem::DenseMatrix& elmat) override;
 
     /**
-     * @brief Initialize partial assembly data structures for gradient (Jacobian) operations.
+     * @brief Set up partial assembly of the gradient (tangent stiffness).
      *
-     * @param x Solution vector for state-dependent assembly (unused in current implementation)
+     * @param x Solution vector (unused: the tangent comes from the material models)
      * @param fes Finite element space providing mesh and element information
      *
-     * Prepares geometric and material data structures needed for efficient partial
-     * assembly Jacobian operations. This method precomputes transformation data
-     * and material property layouts optimized for matrix-free operations.
-     *
-     * The gradient assembly setup includes:
-     * 1. Computing and storing shape function derivatives at quadrature points
-     * 2. Preparing 4D tensor layouts for material tangent operations
-     * 3. Setting up geometric factors for coordinate transformations
-     * 4. Organizing data for vectorized element-wise operations
-     *
-     * 4D tensor transformation:
-     * Applies the transformation: D_ijkm = (1/det(J)) * w_qpt * adj(J)^T_ij * C^tan_ijkl *
-     * adj(J)_lm where:
-     * - D is the transformed 4th order tensor for partial assembly
-     * - J is the Jacobian matrix from geometric factors
-     * - C^tan is the material tangent stiffness tensor
-     * - adj(J) is the adjugate of the Jacobian matrix
-     *
-     * Performance optimizations:
-     * - Precomputes shape function derivatives for all quadrature points
-     * - Uses RAJA views with optimized memory layouts for target architecture
-     * - Enables vectorization across elements and quadrature points
-     * - Supports both CPU and GPU execution
-     *
-     * @note Current implementation delegates to single-argument version
-     * @note Shape function derivatives cached for reuse in gradient operations
-     * @note 4D tensor layout optimized for specific hardware architectures
+     * @note Delegates to the single-argument version
      */
     virtual void AssembleGradPA(const mfem::Vector& /* x */,
                                 const mfem::FiniteElementSpace& fes) override;
     /**
-     * @brief Initialize partial assembly data structures for gradient operations.
+     * @brief Set up partial assembly of the gradient (tangent stiffness).
      *
      * @param fes Finite element space providing mesh and element information
      *
-     * Performs the core setup for partial assembly gradient operations by precomputing
-     * geometric factors and material data layouts. This method transforms material
-     * tangent data into optimized formats for efficient matrix-vector operations.
+     * The PA gradient stores no data of its own. AddMultGradPA() and AddMultTransposeGradPA()
+     * read, at each quadrature point:
+     * - the 6x6 material tangent of the "tangent_stiffness" quadrature function (36 values),
+     *   applied in Voigt form: the 4th order tangent has the minor symmetries
+     *   C_ijkl = C_jikl = C_ijlk, so its 81 components hold only 36 independent ones;
+     * - the Jacobian of the element map (9 values), from which the adjugate and det(J) are
+     *   recomputed on the fly;
+     * - the reference shape function derivatives, shared by all elements.
      *
-     * The setup process includes:
-     * 1. Computing spatial dimensions and element characteristics
-     * 2. Precomputing shape function derivatives at all quadrature points
-     * 3. Transforming material tangent tensors for partial assembly operations
-     * 4. Setting up memory layouts optimized for target hardware
+     * This method only makes sure the shape function derivatives and Jacobians are set up
+     * (see SetupGeometry()); AssemblePA(), which comes first in a Newton iteration, normally
+     * has done so already.
      *
-     * Shape function derivative computation:
-     * - Calculates ∂N/∂ξ derivatives for all quadrature points
-     * - Stores in device-compatible format for GPU execution
-     * - Organizes data for efficient vectorized operations
-     * - Reuses derivatives across multiple gradient assembly calls
-     *
-     * Material tensor transformation:
-     * - Applies geometric transformations to material tangent matrices
-     * - Incorporates quadrature weights and Jacobian determinants
-     * - Uses 4D tensor layouts optimized for partial assembly operations
-     * - Enables efficient matrix-vector products in AddMultGradPA()
-     *
-     * The method prepares data structures for:
-     * - Fast Jacobian-vector products via AddMultGradPA()
-     * - Diagonal assembly for preconditioning via AssembleGradDiagonalPA()
-     * - Memory-efficient operations without explicit matrix storage
-     *
-     * @note Must be called before AddMultGradPA() and diagonal assembly operations
-     * @note Material tangent data accessed from simulation state quadrature functions
      * @note Supports only 3D problems (1D and 2D abort with error message)
      */
     virtual void AssembleGradPA(const mfem::FiniteElementSpace& fes) override;
@@ -328,40 +283,18 @@ public:
     /**
      * @brief Apply partial assembly gradient (Jacobian) operation.
      *
-     * @param x Input vector for Jacobian-vector product
-     * @param y Output vector for accumulated result
+     * @param x Input E-vector
+     * @param y Output E-vector, accumulated
      *
-     * Performs the partial assembly Jacobian-vector product operation using
-     * precomputed geometric factors and transformed material tangent data.
-     * This operation computes the action of the tangent stiffness matrix
-     * without explicit matrix assembly, providing memory-efficient Newton-Raphson iterations.
+     * Computes y += K x, where K_e = sum_q w_q det(J_q) B_q^T C_q B_q is the tangent stiffness
+     * of each element, without forming K_e. At each quadrature point the reference gradient of
+     * x is mapped to the physical velocity gradient with adj(J), the 6x6 tangent is applied to
+     * its 6 strain components, and the resulting stress is mapped back and contracted with the
+     * shape function derivatives (the steps are listed in mechanics_integrators_kernels.hpp).
      *
-     * The operation computes: y += K * x, where K is the tangent stiffness matrix
-     * represented implicitly through partial assembly data structures.
+     * The method is called in every Krylov iteration of every Newton iteration.
      *
-     * Algorithm overview:
-     * 1. Uses precomputed shape function derivatives and material data
-     * 2. Performs element-wise matrix-vector operations
-     * 3. Applies geometric transformations on-the-fly
-     * 4. Accumulates contributions to global vector
-     *
-     * Memory efficiency features:
-     * - No explicit stiffness matrix storage required
-     * - Vectorized operations over elements and quadrature points
-     * - Device-compatible implementation for GPU acceleration
-     * - Minimal working memory requirements
-     *
-     * Performance characteristics:
-     * - Computational complexity: O(nelems × nqpts × ndof²)
-     * - Memory complexity: O(nelems × nqpts) for material data
-     * - Excellent parallel scaling for large problems
-     * - Cache-friendly memory access patterns
-     *
-     * The method is called repeatedly during Krylov solver iterations
-     * within Newton-Raphson steps, making performance optimization critical.
-     *
-     * @note Requires prior AssembleGradPA() call for data structure setup
-     * @note Input and output vectors must match finite element space dimensions
+     * @note Requires prior AssembleGradPA() call
      * @note Essential boundary conditions handled by calling operator
      */
     virtual void AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) const override;
@@ -369,29 +302,16 @@ public:
     /**
      * @brief Apply transposed gradient action via partial assembly.
      *
-     * @param x Input vector for transposed Jacobian-vector product
-     * @param y Output vector for accumulated result
+     * @param x Input E-vector
+     * @param y Output E-vector, accumulated
      *
-     * Native PA kernel computing y += K^T * x where K = B^T D B is the
-     * tangent stiffness operator. The only computational difference from
-     * AddMultGradPA is the contraction order with the assembled 4th-order
-     * tensor D:
+     * Computes y += K^T x. K_e^T = sum_q w_q det(J_q) B_q^T C_q^T B_q, so this is
+     * AddMultGradPA() with the transposed 6x6 tangent. For a symmetric tangent the two are
+     * identical; a crystal plasticity tangent need not be symmetric. The transpose is required
+     * for the trust-region dogleg solver Cauchy point computation, where the merit function
+     * gradient is g = J^T r, not J r.
      *
-     *   Forward (AddMultGradPA):
-     *     T(i,k) = D(i,k,l,n,qpt,elem) * Gx(l,n)   — contract last pair
-     *     Y(a,k) += Gt(a,i,qpt) * T(i,k)
-     *
-     *   Transpose (this method):
-     *     T(l,n) = D(i,k,l,n,qpt,elem) * Gx(i,k)   — contract first pair
-     *     Y(a,n) += Gt(a,l,qpt) * T(l,n)
-     *
-     * For symmetric material tangent C, the two operations are identical.
-     * For non-symmetric C (crystal plasticity), they differ. The transpose
-     * is required for trust-region dogleg solver Cauchy point computation
-     * where the merit function gradient is g = J^T * r, not J * r.
-     *
-     * @note GPU-compatible via mfem::forall
-     * @note Requires prior AssembleGradPA() call for the D tensor
+     * @note Requires prior AssembleGradPA() call
      */
     virtual void AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const override;
 
@@ -775,14 +695,12 @@ public:
      * Sets up the geometric data needed by AddMultGradPA() and
      * AddMultTransposeGradPA() for the B-bar tangent stiffness operator.
      *
-     * Unlike the base class AssembleGradPA() which pre-assembles a 4th-order
-     * tensor D, the B-bar version stores only the geometric data (Jacobians,
-     * reference shape function derivatives, and element-averaged derivatives)
-     * and applies the material tangent C on-the-fly inside the kernel. This
-     * is because the B-bar correction couples element-constant data (the
-     * volume-averaged derivatives) with quadrature-point-local data (C and
-     * adj(J)) in a way that doesn't fold cleanly into a single pre-assembled
-     * tensor.
+     * Like the base class AssembleGradPA(), the B-bar version stores only the
+     * geometric data (Jacobians, reference shape function derivatives, and
+     * element-averaged derivatives) and applies the material tangent C on the
+     * fly inside the kernel. The B-bar correction couples element-constant data
+     * (the volume-averaged derivatives) with quadrature-point-local data (C and
+     * adj(J)). The B-bar kernels read C expanded to its 81 components (pa_mat).
      *
      * Setup steps:
      *   1. Cache space_dims, nqpts, nnodes, nelems from the FES
