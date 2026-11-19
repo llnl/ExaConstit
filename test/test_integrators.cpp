@@ -22,8 +22,9 @@
  * the PA diagonal to agree with the legacy ones to a relative 1e-12. It then moves the mesh
  * again and repeats the checks with the same integrator, as happens between time steps.
  *
- * Meshes: hexahedra of order 1 and 2 (the auto mesh generator) and the tetrahedra of
- * test/data/cube_tet.mesh. The materials are placeholders (one UMAT region), never evaluated.
+ * Meshes: hexahedra of order 1 and 2 (the auto mesh generator) and tetrahedra of order 1 and
+ * 2 on test/data/cube_tet.mesh (the order 2 elements are curved, so their Jacobians also vary
+ * inside each element). The materials are placeholders (one UMAT region), never evaluated.
  *
  * Run on one MPI rank or more, with no arguments on the CPU, or with `--gpu` to run the kernels
  * on the GPU (GPU builds). CTest runs it on one rank.
@@ -213,12 +214,30 @@ void CheckKernels(ExaNLFIntegrator& integrator,
     mfem::Vector y(esize);
     y.UseDevice(true);
     mfem::Vector x_unused;
+    // The Add methods add into y: start from random values y0 and compare y - y0
+    mfem::Vector y0(esize);
+    {
+        std::uniform_real_distribution<double> dist(-1.0, 1.0);
+        double* h_y0 = y0.HostWrite();
+        for (int i = 0; i < esize; i++) {
+            h_y0[i] = dist(gen);
+        }
+    }
+    const auto added = [&](const mfem::Vector& y_ref, const auto& add, const char* what) {
+        y = y0;
+        add(y);
+        y -= y0;
+        EXPECT_LE(RelativeDifference(y_ref, y), 1e-12) << what;
+    };
 
     // Residual first, as in a Newton iteration
     integrator.AssemblePA(fes);
-    y = 0.0;
-    integrator.AddMultPA(x_unused, y);
-    EXPECT_LE(RelativeDifference(residual_ref, y), 1e-12) << "PA residual";
+    added(
+        residual_ref,
+        [&](mfem::Vector& v) {
+            integrator.AddMultPA(x_unused, v);
+        },
+        "PA residual");
 
     // EA: ea_data(j, i, e) holds row i and column j (MFEM's EA layout, trial index fastest)
     {
@@ -274,17 +293,24 @@ void CheckKernels(ExaNLFIntegrator& integrator,
         }
     }
 
-    y = 0.0;
-    integrator.AddMultGradPA(x, y);
-    EXPECT_LE(RelativeDifference(y_ref, y), 1e-12) << "PA action";
-
-    y = 0.0;
-    integrator.AddMultTransposeGradPA(x, y);
-    EXPECT_LE(RelativeDifference(y_ref_t, y), 1e-12) << "PA transpose action";
-
-    y = 0.0;
-    integrator.AssembleGradDiagonalPA(y);
-    EXPECT_LE(RelativeDifference(diag_ref, y), 1e-12) << "PA diagonal";
+    added(
+        y_ref,
+        [&](mfem::Vector& v) {
+            integrator.AddMultGradPA(x, v);
+        },
+        "PA action");
+    added(
+        y_ref_t,
+        [&](mfem::Vector& v) {
+            integrator.AddMultTransposeGradPA(x, v);
+        },
+        "PA transpose action");
+    added(
+        diag_ref,
+        [&](mfem::Vector& v) {
+            integrator.AssembleGradDiagonalPA(v);
+        },
+        "PA diagonal");
 }
 
 class IntegratorTest : public ::testing::TestWithParam<IntegratorCase> {};
@@ -324,9 +350,11 @@ INSTANTIATE_TEST_SUITE_P(Meshes,
                          ::testing::Values(IntegratorCase{"hex_p1", true, 1, false},
                                            IntegratorCase{"hex_p2", true, 2, false},
                                            IntegratorCase{"tet_p1", false, 1, false},
+                                           IntegratorCase{"tet_p2", false, 2, false},
                                            IntegratorCase{"hex_p1_bbar", true, 1, true},
                                            IntegratorCase{"hex_p2_bbar", true, 2, true},
-                                           IntegratorCase{"tet_p1_bbar", false, 1, true}),
+                                           IntegratorCase{"tet_p1_bbar", false, 1, true},
+                                           IntegratorCase{"tet_p2_bbar", false, 2, true}),
                          [](const ::testing::TestParamInfo<IntegratorCase>& info) {
                              return info.param.name;
                          });

@@ -12,28 +12,6 @@
 namespace {
 
 // -----------------------------------------------------------------------------
-// ColumnSlots
-//
-// Slots per direction of the per-column arrays of ApplyTangentPAHexKernel. On the device each
-// thread owns one column (qx, qy) of quadrature points and keeps the column's data in
-// registers: one slot. On the host the MFEM_FOREACH_THREAD loops visit all columns of an
-// element in turn, so the arrays hold all Q1D x Q1D columns (the column index last, so that the
-// compiler can vectorize the work across qx). The value is fixed per compilation pass: the
-// device pass of the CUDA / HIP compiler (__CUDA_ARCH__, __HIP_DEVICE_COMPILE__) builds the
-// kernel with 1, the host pass, used by the CPU backends, with Q1D. The same device / host
-// split as the register tensors of mfem/fem/kernels.hpp.
-// -----------------------------------------------------------------------------
-template <int Q1D>
-MFEM_HOST_DEVICE constexpr int ColumnSlots() {
-#if (defined(MFEM_USE_CUDA) && defined(__CUDA_ARCH__)) || \
-    (defined(MFEM_USE_HIP) && defined(__HIP_DEVICE_COMPILE__))
-    return 1;
-#else
-    return Q1D;
-#endif
-}
-
-// -----------------------------------------------------------------------------
 // ApplyTangentPAHexKernel
 //
 // y += K x (or K^T x), the action of ApplyTangentPA (mechanics_integrators_pa.cpp), for
@@ -66,9 +44,10 @@ MFEM_HOST_DEVICE constexpr int ColumnSlots() {
 // - MFEM_SYNC_THREAD waits until all threads of the block are there, needed before a thread
 //   reads what other threads wrote.
 // The z contraction, the pointwise step and the transposed z contraction only use the
-// thread's own column, kept in the per-column arrays t2, r2, p_sum (ColumnSlots). On the host the
-// macros become plain loops, so the kernel runs as ordinary nested loops over one element at a
-// time; the column arrays then hold all columns of the element.
+// thread's own column, kept in the per-column arrays t2, r2, p_sum, with
+// exaconstit::kernel::ThreadSlots slots per direction (one column per GPU thread). On the host
+// the macros become plain loops, so the kernel runs as ordinary nested loops over one element at
+// a time, and the column arrays hold all columns of the element.
 //
 // D1D: nodes per direction; Q1D: quadrature points per direction (the point index is
 // qx + Q1D (qy + Q1D qz), the order of mfem::IntegrationRule on the cube). b1d, g1d: B and G,
@@ -91,8 +70,20 @@ void ApplyTangentPAHexKernel(const int nelems,
     static_assert(D1D <= Q1D, "the D1D x D1D loops run on the Q1D x Q1D thread tile");
     constexpr int NNODES = D1D * D1D * D1D;
     constexpr int NQPTS = Q1D * Q1D * Q1D;
-    constexpr int NS = ColumnSlots<Q1D>();
+    constexpr int NS = exaconstit::kernel::ThreadSlots<Q1D>();
+    using exaconstit::kernel::ColumnMajorView;
+    const auto B1D = ColumnMajorView(b1d, Q1D, D1D);
+    const auto G1D = ColumnMajorView(g1d, Q1D, D1D);
+    const auto JAC = ColumnMajorView(jacobian, 9, NQPTS, nelems);
+    const auto TAN = ColumnMajorView(tangent, 36, NQPTS, nelems);
+    const auto WTS = ColumnMajorView(weights, NQPTS);
+    const auto XE = ColumnMajorView(x, NNODES, 3, nelems);
+    const auto NBAR = ColumnMajorView(nbar, NNODES, 3, nelems);
+    auto YE = ColumnMajorView(y, NNODES, 3, nelems);
     mfem::forall_2D_batch(nelems, Q1D, Q1D, NBZ, [=] MFEM_HOST_DEVICE(int i_elems) {
+        // NBAR is captured here, outside the if constexpr blocks that use it (nvcc does not
+        // allow an extended lambda to capture a variable there first)
+        (void)NBAR;
         // Element slot of the block
         const int tz = MFEM_THREAD_ID(z);
         MFEM_SHARED double B[Q1D][D1D];
@@ -111,16 +102,11 @@ void ApplyTangentPAHexKernel(const int nelems,
         auto& T2 = T2_s[tz];
         auto& R = R_s[tz];
 
-        const double* x_e = x + 3 * NNODES * i_elems;
-        double* y_e = y + 3 * NNODES * i_elems;
-        const double* tangent_e = tangent + 36 * NQPTS * i_elems;
-        const double* nbar_e = BBAR ? nbar + 3 * NNODES * i_elems : nullptr;
-
         if (tz == 0) {
             MFEM_FOREACH_THREAD(d, y, D1D) {
                 MFEM_FOREACH_THREAD(q, x, Q1D) {
-                    B[q][d] = b1d[q + Q1D * d];
-                    G[q][d] = g1d[q + Q1D * d];
+                    B[q][d] = B1D(q, d);
+                    G[q][d] = G1D(q, d);
                 }
             }
         }
@@ -131,9 +117,9 @@ void ApplyTangentPAHexKernel(const int nelems,
                     const int lex = ax + D1D * (ay + D1D * az);
                     const int a = dof_map ? dof_map[lex] : lex;
                     for (int c = 0; c < 3; c++) {
-                        X[c][az][ay][ax] = x_e[a + NNODES * c];
+                        X[c][az][ay][ax] = XE(a, c, i_elems);
                         if constexpr (BBAR) {
-                            tr_sum += nbar_e[a + NNODES * c] * X[c][az][ay][ax];
+                            tr_sum += NBAR(a, c, i_elems) * X[c][az][ay][ax];
                         }
                     }
                 }
@@ -218,8 +204,7 @@ void ApplyTangentPAHexKernel(const int nelems,
                     }
                     const int q = qx + Q1D * (qy + Q1D * qz);
                     double adj[9];
-                    const double detJ = exaconstit::kernel::Adjugate3D(
-                        jacobian + 9 * (q + NQPTS * i_elems), adj);
+                    const double detJ = exaconstit::kernel::Adjugate3D(&JAC(0, q, i_elems), adj);
                     double vgrad[3][3], stress[3][3], stress_ref[3][3];
                     exaconstit::kernel::ScaledVelocityGradient(grad_ref, adj, vgrad);
                     if constexpr (BBAR) {
@@ -227,7 +212,7 @@ void ApplyTangentPAHexKernel(const int nelems,
                                                                         &vgrad[0][0]);
                     }
                     exaconstit::kernel::VoigtTangentAction(
-                        tangent_e + 36 * q, vgrad, weights[q] / detJ, transpose, stress);
+                        &TAN(0, q, i_elems), vgrad, WTS(q) / detJ, transpose, stress);
                     if constexpr (BBAR) {
                         p_sum[sy][sx] += detJ * exaconstit::kernel::DeviatoricStress(stress);
                     }
@@ -301,9 +286,9 @@ void ApplyTangentPAHexKernel(const int nelems,
                                    B[qx][ax] * T1[c][1][az][ay][qx];
                         }
                         if constexpr (BBAR) {
-                            sum += p_bar * nbar_e[a + NNODES * c];
+                            sum += p_bar * NBAR(a, c, i_elems);
                         }
-                        y_e[a + NNODES * c] += sum;
+                        YE(a, c, i_elems) += sum;
                     }
                 }
             }

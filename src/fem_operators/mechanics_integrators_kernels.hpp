@@ -52,8 +52,61 @@
 #include "mfem/config/tconfig.hpp"
 #include "mfem/general/forall.hpp"
 
+#include "RAJA/RAJA.hpp"
+
+#include <array>
+#include <cstddef>
+
 namespace exaconstit {
 namespace kernel {
+
+/**
+ * @brief RAJA view of an array in the column-major layouts above (first index fastest).
+ *
+ * @tparam T entry type (const for read-only views)
+ * @tparam Sizes integer types of the extents
+ * @param data first entry
+ * @param sizes extent of each index, first index first
+ * @return a view with RAJA::Index_type offsets (64-bit, so large E-vectors and EA matrices
+ *         index safely), the first index the stride-one one
+ */
+template <typename T, typename... Sizes>
+RAJA::View<T, RAJA::Layout<sizeof...(Sizes), RAJA::Index_type, 0>> ColumnMajorView(T* data,
+                                                                                   Sizes... sizes) {
+    constexpr std::size_t rank = sizeof...(Sizes);
+    std::array<RAJA::idx_t, rank> perm;
+    for (std::size_t i = 0; i < rank; i++) {
+        perm[i] = static_cast<RAJA::idx_t>(rank - 1 - i);
+    }
+    return RAJA::View<T, RAJA::Layout<rank, RAJA::Index_type, 0>>(
+        data,
+        RAJA::make_permuted_layout(
+            std::array<RAJA::Index_type, rank>{{static_cast<RAJA::Index_type>(sizes)...}}, perm));
+}
+
+/**
+ * @brief Slots of a per-thread array in the block-batched kernels.
+ *
+ * @details In ApplyTangentPAHexKernel (mechanics_integrators_tensor.cpp) and
+ * ApplyTangentPABatchedKernel (mechanics_integrators_pa.cpp) each GPU thread owns one item of
+ * an element (a column of points, a node) and keeps its data in registers: one slot. On the
+ * host the MFEM_FOREACH_THREAD loops visit all N items of an element in turn, so the arrays
+ * hold all of them, with the item index last so that the compiler can vectorize the loops over
+ * the items. The value is fixed per compilation pass: the device pass of the CUDA / HIP
+ * compiler (__CUDA_ARCH__, __HIP_DEVICE_COMPILE__) gives 1, the host pass, used by the CPU
+ * backends, N. The same device / host split as the register tensors of mfem/fem/kernels.hpp.
+ *
+ * @tparam N number of items of an element (columns of points, nodes)
+ */
+template <int N>
+MFEM_HOST_DEVICE constexpr int ThreadSlots() {
+#if (defined(MFEM_USE_CUDA) && defined(__CUDA_ARCH__)) || \
+    (defined(MFEM_USE_HIP) && defined(__HIP_DEVICE_COMPILE__))
+    return 1;
+#else
+    return N;
+#endif
+}
 
 /**
  * @brief Voigt index of the symmetric pair (i, j): xx, yy, zz, yz, xz, xy = 0, ..., 5
@@ -127,16 +180,26 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void VoigtTangentAction(const double*
                               vgrad[1][2] + vgrad[2][1],
                               vgrad[0][2] + vgrad[2][0],
                               vgrad[0][1] + vgrad[1][0]};
-    // C(i, j) is tangent[i + 6 j]; C^T(i, j) is tangent[j + 6 i]
-    const int row_stride = transpose ? 6 : 1;
-    const int col_stride = transpose ? 1 : 6;
+    // C(i, j) is tangent[i + 6 j]; C^T(i, j) is tangent[j + 6 i]. One loop nest per case, so
+    // that the offsets are constants once the loops are unrolled (a runtime stride keeps the
+    // compiler from that); each s[i] sums over j in the same order in both
     double s[6];
-    for (int i = 0; i < 6; i++) {
-        double sum = 0.0;
-        for (int j = 0; j < 6; j++) {
-            sum += tangent[i * row_stride + j * col_stride] * strain[j];
+    if (transpose) {
+        for (int i = 0; i < 6; i++) {
+            double sum = 0.0;
+            for (int j = 0; j < 6; j++) {
+                sum += tangent[j + 6 * i] * strain[j];
+            }
+            s[i] = scale * sum;
         }
-        s[i] = scale * sum;
+    } else {
+        for (int i = 0; i < 6; i++) {
+            double sum = 0.0;
+            for (int j = 0; j < 6; j++) {
+                sum += tangent[i + 6 * j] * strain[j];
+            }
+            s[i] = scale * sum;
+        }
     }
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {

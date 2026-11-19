@@ -293,8 +293,9 @@ public:
      * shape function derivatives (the steps are listed in mechanics_integrators_kernels.hpp).
      *
      * Hexahedra of order 1 and 2 use the sum factorization kernel ApplyTangentPAHex
-     * (mechanics_integrators_tensor.cpp); all other elements the general kernel ApplyTangentPA
-     * (mechanics_integrators_pa.cpp). Both give the same result.
+     * (mechanics_integrators_tensor.cpp), tetrahedra of order 1 and 2 the batched kernel
+     * ApplyTangentPABatched, all other elements the general kernel ApplyTangentPA (both in
+     * mechanics_integrators_pa.cpp). They give the same result to rounding.
      *
      * The method is called in every Krylov iteration of every Newton iteration.
      *
@@ -462,7 +463,7 @@ public:
      * Element assembly process: K_e = sum_q w_q det(J_q) B^T C B is built one 3x3 block
      * (test node, trial node) at a time. Each thread takes one test node and a chunk of trial
      * nodes, accumulates their blocks over the quadrature points and writes them once (all
-     * trial nodes of a test node per thread on the host, one pair per thread on a GPU; see
+     * trial nodes of a test node per thread on the host, 9 per thread on a GPU; see
      * AssembleTangentEA in mechanics_integrators_ea.cpp).
      *
      * Memory layout:
@@ -732,7 +733,8 @@ public:
      *      Y(a,k) += [Σ_j dN(a,j) (σ'(j,k) - p' δ_jk) + N̄(a,k) p'] * w * detJ
      * These are the steps of the base class kernels with the B-bar terms switched on:
      * ApplyTangentPAHex (mechanics_integrators_tensor.cpp) for hexahedra of order 1 and 2,
-     * ApplyTangentPA (mechanics_integrators_pa.cpp) for all other elements.
+     * ApplyTangentPABatched for tetrahedra of order 1 and 2 and ApplyTangentPA for all other
+     * elements (both in mechanics_integrators_pa.cpp).
      *
      * @note GPU-compatible via mfem::forall
      * @note Requires prior AssembleGradPA() call

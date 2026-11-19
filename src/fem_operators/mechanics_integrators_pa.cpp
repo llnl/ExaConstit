@@ -57,56 +57,27 @@ void ExaNLFIntegrator::AssemblePA(const mfem::FiniteElementSpace& fes) {
 
     const int nqpts_ = nqpts;
     const int dim_ = dim;
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
+    // One thread per (element, point): D(m, k) = w_q sum_j adj(J)(m, j) sigma(j, k), the
+    // reference stress whose contraction with the reference shape derivatives AddMultPA adds to
+    // the residual
+    mfem::forall(nelems * nqpts_, [=] MFEM_HOST_DEVICE(int i_point) {
+        const int j_qpts = i_point % nqpts_;
+        const int i_elems = i_point / nqpts_;
         double adj[dim_ * dim_];
-        // So, we're going to say this view is constant however we're going to mutate the values
-        // only in that one scoped section for the quadrature points. adj is actually in row
-        // major memory order but if we set this to col. major than this view will act as the
-        // transpose of adj A which is what we want.
+        // adj is in row major memory order; this view (the RAJA default layout, last index
+        // fastest) reads it as A(m, k) = adj(J)(m, k)
         RAJA::View<const double, RAJA::Layout<DIM2>> A(&adj[0], dim_, dim_);
-        // RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0> > A(&adj[0],
-        // layout_adj);
-        for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            // adj(J) at this quadrature point
-            exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
-
-            D(0, 0, j_qpts, i_elems) = S(0, j_qpts, i_elems) * A(0, 0) +
-                                       S(5, j_qpts, i_elems) * A(0, 1) +
-                                       S(4, j_qpts, i_elems) * A(0, 2);
-            D(1, 0, j_qpts, i_elems) = S(0, j_qpts, i_elems) * A(1, 0) +
-                                       S(5, j_qpts, i_elems) * A(1, 1) +
-                                       S(4, j_qpts, i_elems) * A(1, 2);
-            D(2, 0, j_qpts, i_elems) = S(0, j_qpts, i_elems) * A(2, 0) +
-                                       S(5, j_qpts, i_elems) * A(2, 1) +
-                                       S(4, j_qpts, i_elems) * A(2, 2);
-
-            D(0, 1, j_qpts, i_elems) = S(5, j_qpts, i_elems) * A(0, 0) +
-                                       S(1, j_qpts, i_elems) * A(0, 1) +
-                                       S(3, j_qpts, i_elems) * A(0, 2);
-            D(1, 1, j_qpts, i_elems) = S(5, j_qpts, i_elems) * A(1, 0) +
-                                       S(1, j_qpts, i_elems) * A(1, 1) +
-                                       S(3, j_qpts, i_elems) * A(1, 2);
-            D(2, 1, j_qpts, i_elems) = S(5, j_qpts, i_elems) * A(2, 0) +
-                                       S(1, j_qpts, i_elems) * A(2, 1) +
-                                       S(3, j_qpts, i_elems) * A(2, 2);
-
-            D(0, 2, j_qpts, i_elems) = S(4, j_qpts, i_elems) * A(0, 0) +
-                                       S(3, j_qpts, i_elems) * A(0, 1) +
-                                       S(2, j_qpts, i_elems) * A(0, 2);
-            D(1, 2, j_qpts, i_elems) = S(4, j_qpts, i_elems) * A(1, 0) +
-                                       S(3, j_qpts, i_elems) * A(1, 1) +
-                                       S(2, j_qpts, i_elems) * A(1, 2);
-            D(2, 2, j_qpts, i_elems) = S(4, j_qpts, i_elems) * A(2, 0) +
-                                       S(3, j_qpts, i_elems) * A(2, 1) +
-                                       S(2, j_qpts, i_elems) * A(2, 2);
-        } // End of doing J_{ij}\sigma_{jk} / nqpts loop
-    }); // End of elements
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
-        for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            for (int i = 0; i < dim_; i++) {
-                for (int j = 0; j < dim_; j++) {
-                    D(j, i, j_qpts, i_elems) *= W[j_qpts];
-                }
+        exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
+        // sigma in Voigt order (xx, yy, zz, yz, xz, xy) as a full symmetric 3x3
+        const double sigma[3][3] = {
+            {S(0, j_qpts, i_elems), S(5, j_qpts, i_elems), S(4, j_qpts, i_elems)},
+            {S(5, j_qpts, i_elems), S(1, j_qpts, i_elems), S(3, j_qpts, i_elems)},
+            {S(4, j_qpts, i_elems), S(3, j_qpts, i_elems), S(2, j_qpts, i_elems)}};
+        for (int k = 0; k < dim_; k++) {
+            for (int m = 0; m < dim_; m++) {
+                D(m, k, j_qpts, i_elems) = W[j_qpts] *
+                                           (sigma[k][0] * A(m, 0) + sigma[k][1] * A(m, 1) +
+                                            sigma[k][2] * A(m, 2));
             }
         }
     });
@@ -155,17 +126,24 @@ void ExaNLFIntegrator::AddMultPA(const mfem::Vector& /*x*/, mfem::Vector& y) con
     const int nqpts_ = nqpts;
     const int dim_ = dim;
     const int nnodes_ = nnodes;
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
+    // One thread per (element, node): Y_{ik} += sum_q sum_j Gt_{ij}(q) D_{jk}(q), summed in
+    // registers and added to the output once
+    mfem::forall(nelems * nnodes_, [=] MFEM_HOST_DEVICE(int i_node) {
+        const int i = i_node % nnodes_;
+        const int i_elems = i_node / nnodes_;
+        double sum[3] = {0.0, 0.0, 0.0};
         for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
-            for (int k = 0; k < dim_; k++) {
-                for (int j = 0; j < dim_; j++) {
-                    for (int i = 0; i < nnodes_; i++) {
-                        Y(i, k, i_elems) += Gt(i, j, j_qpts) * D(j, k, j_qpts, i_elems);
-                    }
+            for (int j = 0; j < dim_; j++) {
+                const double gt = Gt(i, j, j_qpts);
+                for (int k = 0; k < dim_; k++) {
+                    sum[k] += gt * D(j, k, j_qpts, i_elems);
                 }
-            } // End of the final action of Y_{ik} += Gt_{ij} T_{jk}
-        } // End of nQpts
-    }); // End of nelems
+            }
+        }
+        for (int k = 0; k < dim_; k++) {
+            Y(i, k, i_elems) += sum[k];
+        }
+    });
 }
 
 namespace {
@@ -198,17 +176,23 @@ void ApplyTangentPA(const int nqpts,
                     const bool transpose,
                     const double* x,
                     double* y) {
+    const auto DS = exaconstit::kernel::ColumnMajorView(dshape, nnodes, 3, nqpts);
+    const auto J = exaconstit::kernel::ColumnMajorView(jacobian, 9, nqpts, nelems);
+    const auto T = exaconstit::kernel::ColumnMajorView(tangent, 36, nqpts, nelems);
+    const auto W = exaconstit::kernel::ColumnMajorView(weights, nqpts);
+    const auto X = exaconstit::kernel::ColumnMajorView(x, nnodes, 3, nelems);
+    const auto NB = exaconstit::kernel::ColumnMajorView(nbar, nnodes, 3, nelems);
+    auto Y = exaconstit::kernel::ColumnMajorView(y, nnodes, 3, nelems);
     mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
-        const double* x_e = x + 3 * nnodes * i_elems;
-        double* y_e = y + 3 * nnodes * i_elems;
-        const double* nbar_e = nbar ? nbar + 3 * nnodes * i_elems : nullptr;
+        const double* x_e = &X(0, 0, i_elems);
+        double* y_e = &Y(0, 0, i_elems);
+        const double* nbar_e = nbar ? &NB(0, 0, i_elems) : nullptr;
         const double tr_bar = nbar_e ? exaconstit::kernel::BBarTrace(nnodes, nbar_e, x_e) : 0.0;
         for (int j_qpts = 0; j_qpts < nqpts; j_qpts++) {
-            const int qpt = j_qpts + nqpts * i_elems;
-            const double* dshape_q = dshape + 3 * nnodes * j_qpts;
+            const double* dshape_q = &DS(0, 0, j_qpts);
 
             double adj[9];
-            const double detJ = exaconstit::kernel::Adjugate3D(jacobian + 9 * qpt, adj);
+            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, j_qpts, i_elems), adj);
 
             double grad_ref[3][3], vgrad[3][3], stress[3][3], stress_ref[3][3];
             exaconstit::kernel::ReferenceGradient(nnodes, dshape_q, x_e, grad_ref);
@@ -218,7 +202,7 @@ void ApplyTangentPA(const int nqpts,
                 exaconstit::kernel::BBarCorrectVelocityGradient(detJ * tr_bar, &vgrad[0][0]);
             }
             exaconstit::kernel::VoigtTangentAction(
-                tangent + 36 * qpt, vgrad, weights[j_qpts] / detJ, transpose, stress);
+                &T(0, j_qpts, i_elems), vgrad, W(j_qpts) / detJ, transpose, stress);
             const double pressure = nbar_e ? exaconstit::kernel::DeviatoricStress(stress) : 0.0;
             exaconstit::kernel::ReferenceStress(adj, stress, stress_ref);
             exaconstit::kernel::AddReferenceGradientTranspose(nnodes, dshape_q, stress_ref, y_e);
@@ -233,12 +217,177 @@ void ApplyTangentPA(const int nqpts,
 }
 
 // -----------------------------------------------------------------------------
+// ApplyTangentPABatchedKernel
+//
+// y += K x (or K^T x), the action of ApplyTangentPA for elements without tensor structure
+// (simplices), NBE elements per thread block and one thread per (element, quadrature point):
+// - the block loads the reference shape derivatives (the same for every element) and each
+//   element's input values into shared memory;
+// - each point's thread runs the quadrature point steps of ApplyTangentPA and writes its
+//   reference stress (and with B-bar its det(J) p) to shared memory;
+// - each element's threads then sum the points' contributions per node a (one node per
+//   thread, all three components) and add them to y once, instead of once per point.
+// MFEM_FOREACH_THREAD, MFEM_SHARED and MFEM_SYNC_THREAD as in ApplyTangentPAHexKernel
+// (mechanics_integrators_tensor.cpp); on the host the kernel runs as plain loops over one
+// element at a time; the per-node sums use exaconstit::kernel::ThreadSlots (all nodes of the
+// element on the host, the node index last, so that the host loops vectorize across nodes).
+// The steps at each point are those of ApplyTangentPA; the sums over the points (each output
+// entry in point order) and the B-bar pressure term (summed over the points, then multiplied
+// by Nbar) are grouped differently, so the result agrees with ApplyTangentPA to rounding.
+//
+// NNODES, NQPTS: element nodes and points; layouts as in ApplyTangentPA.
+// -----------------------------------------------------------------------------
+template <int NNODES, int NQPTS, int NBE, bool BBAR>
+void ApplyTangentPABatchedKernel(const int nelems,
+                                 const double* dshape,
+                                 const double* jacobian,
+                                 const double* tangent,
+                                 const double* weights,
+                                 const double* nbar,
+                                 const bool transpose,
+                                 const double* x,
+                                 double* y) {
+    static_assert(NNODES <= NQPTS, "the output sums take one node per thread of an element");
+    constexpr int NDOFS = 3 * NNODES;
+    const auto DS = exaconstit::kernel::ColumnMajorView(dshape, NNODES, 3, NQPTS);
+    const auto J = exaconstit::kernel::ColumnMajorView(jacobian, 9, NQPTS, nelems);
+    const auto T = exaconstit::kernel::ColumnMajorView(tangent, 36, NQPTS, nelems);
+    const auto W = exaconstit::kernel::ColumnMajorView(weights, NQPTS);
+    const auto X = exaconstit::kernel::ColumnMajorView(x, NNODES, 3, nelems);
+    const auto NB = exaconstit::kernel::ColumnMajorView(nbar, NNODES, 3, nelems);
+    auto Y = exaconstit::kernel::ColumnMajorView(y, NNODES, 3, nelems);
+    mfem::forall_2D_batch(nelems, NQPTS, 1, NBE, [=] MFEM_HOST_DEVICE(int i_elems) {
+        // Element slot of the block
+        const int tz = MFEM_THREAD_ID(z);
+        // NB is captured here, outside the if constexpr blocks that use it (nvcc does not allow
+        // an extended lambda to capture a variable there first)
+        (void)NB;
+        MFEM_SHARED double dshape_s[NQPTS][3][NNODES];
+        MFEM_SHARED double x_s[NBE][3][NNODES];
+        MFEM_SHARED double stress_ref_s[NBE][NQPTS][3][3];
+        MFEM_SHARED double pressure_s[NBE][BBAR ? NQPTS : 1];
+        MFEM_SHARED double tr_bar_s[NBE];
+        if (tz == 0) {
+            MFEM_FOREACH_THREAD(q, x, NQPTS) {
+                for (int k = 0; k < 3; k++) {
+                    for (int a = 0; a < NNODES; a++) {
+                        dshape_s[q][k][a] = DS(a, k, q);
+                    }
+                }
+            }
+        }
+        MFEM_FOREACH_THREAD(i, x, NDOFS) {
+            x_s[tz][i / NNODES][i % NNODES] = X(i % NNODES, i / NNODES, i_elems);
+        }
+        MFEM_SYNC_THREAD;
+        if constexpr (BBAR) {
+            // the element average of the divergence, once per element
+            MFEM_FOREACH_THREAD(i, x, 1) {
+                tr_bar_s[tz] = exaconstit::kernel::BBarTrace(
+                    NNODES, &NB(0, 0, i_elems), &x_s[tz][0][0]);
+            }
+            MFEM_SYNC_THREAD;
+        }
+
+        MFEM_FOREACH_THREAD(q, x, NQPTS) {
+            double adj[9];
+            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, q, i_elems), adj);
+            double grad_ref[3][3], vgrad[3][3], stress[3][3];
+            exaconstit::kernel::ReferenceGradient(
+                NNODES, &dshape_s[q][0][0], &x_s[tz][0][0], grad_ref);
+            exaconstit::kernel::ScaledVelocityGradient(grad_ref, adj, vgrad);
+            if constexpr (BBAR) {
+                // vgrad is det(J) L, so the average trace is scaled the same way
+                exaconstit::kernel::BBarCorrectVelocityGradient(detJ * tr_bar_s[tz], &vgrad[0][0]);
+            }
+            exaconstit::kernel::VoigtTangentAction(
+                &T(0, q, i_elems), vgrad, W(q) / detJ, transpose, stress);
+            if constexpr (BBAR) {
+                pressure_s[tz][q] = detJ * exaconstit::kernel::DeviatoricStress(stress);
+            }
+            exaconstit::kernel::ReferenceStress(adj, stress, stress_ref_s[tz][q]);
+        }
+        MFEM_SYNC_THREAD;
+
+        // y_e(a, c) += sum_q sum_k dN_a/dxi_k stress_ref_q(k, c), and with B-bar
+        // sum_q det(J) p_q Nbar(a, c) (stress = w C : Lbar, so p already holds w). One node per
+        // thread with its three components in registers; on the host the node loop is the
+        // innermost one, so the sums over the points vectorize across the nodes
+        constexpr int NS = exaconstit::kernel::ThreadSlots<NNODES>();
+        double y_sum[3][NS];
+        MFEM_FOREACH_THREAD(a, x, NNODES) {
+            const int s = NS == 1 ? 0 : a;
+            for (int c = 0; c < 3; c++) {
+                y_sum[c][s] = 0.0;
+            }
+        }
+        for (int q = 0; q < NQPTS; q++) {
+            for (int k = 0; k < 3; k++) {
+                const double* stress_ref_k = stress_ref_s[tz][q][k];
+                MFEM_FOREACH_THREAD(a, x, NNODES) {
+                    const int s = NS == 1 ? 0 : a;
+                    const double dshape_a = dshape_s[q][k][a];
+                    for (int c = 0; c < 3; c++) {
+                        y_sum[c][s] += dshape_a * stress_ref_k[c];
+                    }
+                }
+            }
+        }
+        double pressure = 0.0;
+        if constexpr (BBAR) {
+            for (int q = 0; q < NQPTS; q++) {
+                pressure += pressure_s[tz][q];
+            }
+        }
+        MFEM_FOREACH_THREAD(a, x, NNODES) {
+            const int s = NS == 1 ? 0 : a;
+            for (int c = 0; c < 3; c++) {
+                double sum = y_sum[c][s];
+                if constexpr (BBAR) {
+                    sum += pressure * NB(a, c, i_elems);
+                }
+                Y(a, c, i_elems) += sum;
+            }
+        }
+    });
+}
+
+// ApplyTangentPABatchedKernel for the simplices of ExaConstit's rules (2p + 1): linear
+// tetrahedra (4 nodes, 8 points) and quadratic ones (10 nodes, 14 points). The number of
+// elements per block keeps the block near 128 threads. Returns false for other elements.
+bool ApplyTangentPABatched(const int nqpts,
+                           const int nelems,
+                           const int nnodes,
+                           const double* dshape,
+                           const double* jacobian,
+                           const double* tangent,
+                           const double* weights,
+                           const double* nbar,
+                           const bool transpose,
+                           const double* x,
+                           double* y) {
+    const auto run = [&](auto kernel) {
+        kernel(nelems, dshape, jacobian, tangent, weights, nbar, transpose, x, y);
+        return true;
+    };
+    if (nnodes == 4 && nqpts == 8) {
+        return nbar ? run(ApplyTangentPABatchedKernel<4, 8, 16, true>)
+                    : run(ApplyTangentPABatchedKernel<4, 8, 16, false>);
+    }
+    if (nnodes == 10 && nqpts == 14) {
+        return nbar ? run(ApplyTangentPABatchedKernel<10, 14, 8, true>)
+                    : run(ApplyTangentPABatchedKernel<10, 14, 8, false>);
+    }
+    return false;
+}
+
+// -----------------------------------------------------------------------------
 // ApplyTangent
 //
 // y += K x (or K^T x), with or without B-bar (nbar as in ApplyTangentPA): the sum factorization
 // kernel ApplyTangentPAHex (mechanics_integrators_tensor.cpp) for hexahedra of order 1 and 2,
-// ApplyTangentPA otherwise. el is the typical element of the space, ir the rule of the
-// tangent quadrature function.
+// ApplyTangentPABatched for tetrahedra of order 1 and 2, ApplyTangentPA otherwise. el is the
+// typical element of the space, ir the rule of the tangent quadrature function.
 // -----------------------------------------------------------------------------
 void ApplyTangent(const mfem::FiniteElement& el,
                   const mfem::IntegrationRule& ir,
@@ -253,6 +402,20 @@ void ApplyTangent(const mfem::FiniteElement& el,
                   double* y) {
     if (exaconstit::kernel::ApplyTangentPAHex(
             el, ir, nelems, jacobian, tangent, nbar, transpose, x, y)) {
+        return;
+    }
+    if (el.GetGeomType() == mfem::Geometry::TETRAHEDRON &&
+        ApplyTangentPABatched(ir.GetNPoints(),
+                              nelems,
+                              nnodes,
+                              dshape,
+                              jacobian,
+                              tangent,
+                              ir.GetWeights().Read(),
+                              nbar,
+                              transpose,
+                              x,
+                              y)) {
         return;
     }
     ApplyTangentPA(ir.GetNPoints(),
@@ -332,26 +495,31 @@ void AssembleTangentDiagonal(const int nqpts,
                              const double* weights,
                              const double* nbar,
                              double* diag) {
+    const auto DS = exaconstit::kernel::ColumnMajorView(dshape, nnodes, 3, nqpts);
+    const auto J = exaconstit::kernel::ColumnMajorView(jacobian, 9, nqpts, nelems);
+    const auto T = exaconstit::kernel::ColumnMajorView(tangent, 36, nqpts, nelems);
+    const auto W = exaconstit::kernel::ColumnMajorView(weights, nqpts);
+    const auto NB = exaconstit::kernel::ColumnMajorView(nbar, nnodes, 3, nelems);
+    auto DIAG = exaconstit::kernel::ColumnMajorView(diag, nnodes, 3, nelems);
     mfem::forall(nelems * nnodes, [=] MFEM_HOST_DEVICE(int idx) {
         const int a = idx % nnodes;
         const int i_elems = idx / nnodes;
-        const double* nbar_e = nbar ? nbar + 3 * nnodes * i_elems : nullptr;
+        const double* nbar_e = nbar ? &NB(0, 0, i_elems) : nullptr;
         double block[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
         for (int j_qpts = 0; j_qpts < nqpts; j_qpts++) {
-            const int qpt = j_qpts + nqpts * i_elems;
-            const double* dshape_q = dshape + 3 * nnodes * j_qpts;
+            const double* dshape_q = &DS(0, 0, j_qpts);
             double adj[9];
-            const double detJ = exaconstit::kernel::Adjugate3D(jacobian + 9 * qpt, adj);
+            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, j_qpts, i_elems), adj);
             double grad_a[3], shift_a[3];
             exaconstit::kernel::ScaledShapeGradient(nnodes, a, dshape_q, adj, grad_a);
             exaconstit::kernel::BBarShift(nnodes, a, nbar_e, detJ, grad_a, shift_a);
             double node_tangent[3][6];
             exaconstit::kernel::TestNodeTangent(
-                tangent + 36 * qpt, grad_a, shift_a, weights[j_qpts] / detJ, node_tangent);
+                &T(0, j_qpts, i_elems), grad_a, shift_a, W(j_qpts) / detJ, node_tangent);
             exaconstit::kernel::AddTangentBlock(node_tangent, grad_a, shift_a, block);
         }
         for (int c = 0; c < 3; c++) {
-            diag[a + nnodes * (c + 3 * i_elems)] += block[c][c];
+            DIAG(a, c, i_elems) += block[c][c];
         }
     });
 }
@@ -539,54 +707,52 @@ void ICExaNLFIntegrator::AddMultPA(const mfem::Vector& /*x*/, mfem::Vector& y) c
     const int dim_ = dim;
     const int nnodes_ = nnodes;
 
-    // This loop we'll want to parallelize the rest are all serial for now.
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i_elems) {
+    // One thread per (element, node): the node's three residual entries are summed over the
+    // points in registers and added to the output once
+    mfem::forall(nelems * nnodes_, [=] MFEM_HOST_DEVICE(int i_node) {
+        const int knds = i_node % nnodes_;
+        const int i_elems = i_node / nnodes_;
         double adj[dim_ * dim_];
-        double c_detJ;
-        double idetJ;
-        // So, we're going to say this view is constant however we're going to mutate the values
-        // only in that one scoped section for the quadrature points.
         RAJA::View<const double, RAJA::Layout<DIM2, RAJA::Index_type, 0>> A(&adj[0], layout_adj);
+        double y_sum[3] = {0.0, 0.0, 0.0};
         for (int j_qpts = 0; j_qpts < nqpts_; j_qpts++) {
             // adj(J) and det(J) at this quadrature point
             const double detJ = exaconstit::kernel::Adjugate3D(&J(0, 0, j_qpts, i_elems), adj);
-            idetJ = 1.0 / detJ;
-            c_detJ = detJ * W[j_qpts];
-            for (int knds = 0; knds < nnodes_; knds++) {
-                const double bx = idetJ *
-                                  (Gt(knds, 0, j_qpts) * A(0, 0) + Gt(knds, 1, j_qpts) * A(0, 1) +
-                                   Gt(knds, 2, j_qpts) * A(0, 2));
+            const double idetJ = 1.0 / detJ;
+            const double c_detJ = detJ * W[j_qpts];
+            const double bx = idetJ *
+                              (Gt(knds, 0, j_qpts) * A(0, 0) + Gt(knds, 1, j_qpts) * A(0, 1) +
+                               Gt(knds, 2, j_qpts) * A(0, 2));
 
-                const double by = idetJ *
-                                  (Gt(knds, 0, j_qpts) * A(1, 0) + Gt(knds, 1, j_qpts) * A(1, 1) +
-                                   Gt(knds, 2, j_qpts) * A(1, 2));
+            const double by = idetJ *
+                              (Gt(knds, 0, j_qpts) * A(1, 0) + Gt(knds, 1, j_qpts) * A(1, 1) +
+                               Gt(knds, 2, j_qpts) * A(1, 2));
 
-                const double bz = idetJ *
-                                  (Gt(knds, 0, j_qpts) * A(2, 0) + Gt(knds, 1, j_qpts) * A(2, 1) +
-                                   Gt(knds, 2, j_qpts) * A(2, 2));
+            const double bz = idetJ *
+                              (Gt(knds, 0, j_qpts) * A(2, 0) + Gt(knds, 1, j_qpts) * A(2, 1) +
+                               Gt(knds, 2, j_qpts) * A(2, 2));
 
-                const double b4 = i3 * (elem_deriv_shapes_view(knds, 0, i_elems) - bx);
-                const double b5 = b4 + bx;
-                const double b6 = i3 * (elem_deriv_shapes_view(knds, 1, i_elems) - by);
-                const double b7 = b6 + by;
-                const double b8 = i3 * (elem_deriv_shapes_view(knds, 2, i_elems) - bz);
-                const double b9 = b8 + bz;
+            const double b4 = i3 * (elem_deriv_shapes_view(knds, 0, i_elems) - bx);
+            const double b5 = b4 + bx;
+            const double b6 = i3 * (elem_deriv_shapes_view(knds, 1, i_elems) - by);
+            const double b7 = b6 + by;
+            const double b8 = i3 * (elem_deriv_shapes_view(knds, 2, i_elems) - bz);
+            const double b9 = b8 + bz;
 
-                Y(knds, 0, i_elems) += c_detJ *
-                                       (b4 * S(1, j_qpts, i_elems) + b4 * S(2, j_qpts, i_elems) +
-                                        b5 * S(0, j_qpts, i_elems) + by * S(5, j_qpts, i_elems) +
-                                        bz * S(4, j_qpts, i_elems));
+            y_sum[0] += c_detJ * (b4 * S(1, j_qpts, i_elems) + b4 * S(2, j_qpts, i_elems) +
+                                  b5 * S(0, j_qpts, i_elems) + by * S(5, j_qpts, i_elems) +
+                                  bz * S(4, j_qpts, i_elems));
 
-                Y(knds, 1, i_elems) += c_detJ *
-                                       (b6 * S(0, j_qpts, i_elems) + b6 * S(2, j_qpts, i_elems) +
-                                        b7 * S(1, j_qpts, i_elems) + bx * S(5, j_qpts, i_elems) +
-                                        bz * S(3, j_qpts, i_elems));
+            y_sum[1] += c_detJ * (b6 * S(0, j_qpts, i_elems) + b6 * S(2, j_qpts, i_elems) +
+                                  b7 * S(1, j_qpts, i_elems) + bx * S(5, j_qpts, i_elems) +
+                                  bz * S(3, j_qpts, i_elems));
 
-                Y(knds, 2, i_elems) += c_detJ *
-                                       (b8 * S(0, j_qpts, i_elems) + b8 * S(1, j_qpts, i_elems) +
-                                        b9 * S(2, j_qpts, i_elems) + bx * S(4, j_qpts, i_elems) +
-                                        by * S(3, j_qpts, i_elems));
-            } // End of nnodes
-        } // End of nQpts
-    }); // End of nelems
+            y_sum[2] += c_detJ * (b8 * S(0, j_qpts, i_elems) + b8 * S(1, j_qpts, i_elems) +
+                                  b9 * S(2, j_qpts, i_elems) + bx * S(4, j_qpts, i_elems) +
+                                  by * S(3, j_qpts, i_elems));
+        }
+        for (int k = 0; k < dim_; k++) {
+            Y(knds, k, i_elems) += y_sum[k];
+        }
+    });
 }

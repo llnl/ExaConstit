@@ -33,8 +33,8 @@ namespace {
 // and point, AddTangentBlock per pair), then writes them once:
 // - on the host, TRIAL_CHUNK covers all trial nodes, so the test node's work is shared by
 //   all of them;
-// - on a GPU, TRIAL_CHUNK = 1 (one thread per pair) gives enough threads and keeps the
-//   block in registers.
+// - on a GPU, TRIAL_CHUNK = 9 shares the test node's work between 9 blocks and still gives
+//   enough threads (see AssembleTangentEA).
 //
 // The block's entry (test component c, trial component d) is row i = a + nnodes c and column
 // j = b + nnodes d of K_e. MFEM's EA kernels (EAGradient::Mult, FillJAndData) read
@@ -56,12 +56,19 @@ void AssembleTangentEAChunks(const int nqpts,
                              double* ea_data) {
     const int ndofs = 3 * nnodes;
     const int nchunks = (nnodes + TRIAL_CHUNK - 1) / TRIAL_CHUNK;
+    const auto DS = exaconstit::kernel::ColumnMajorView(dshape, nnodes, 3, nqpts);
+    const auto J = exaconstit::kernel::ColumnMajorView(jacobian, 9, nqpts, nelems);
+    const auto T = exaconstit::kernel::ColumnMajorView(tangent, 36, nqpts, nelems);
+    const auto W = exaconstit::kernel::ColumnMajorView(weights, nqpts);
+    const auto NB = exaconstit::kernel::ColumnMajorView(nbar, nnodes, 3, nelems);
+    // K_e(i, j) at ea_data(j, i, e), see above
+    auto EA = exaconstit::kernel::ColumnMajorView(ea_data, ndofs, ndofs, nelems);
     mfem::forall(nelems * nnodes * nchunks, [=] MFEM_HOST_DEVICE(int idx) {
         const int b_begin = (idx % nchunks) * TRIAL_CHUNK;
         const int a = (idx / nchunks) % nnodes;
         const int i_elems = idx / (nchunks * nnodes);
         const int nb = (nnodes - b_begin < TRIAL_CHUNK) ? nnodes - b_begin : TRIAL_CHUNK;
-        const double* nbar_e = nbar ? nbar + 3 * nnodes * i_elems : nullptr;
+        const double* nbar_e = nbar ? &NB(0, 0, i_elems) : nullptr;
 
         double blocks[TRIAL_CHUNK][3][3];
         for (int ib = 0; ib < nb; ib++) {
@@ -72,16 +79,15 @@ void AssembleTangentEAChunks(const int nqpts,
             }
         }
         for (int j_qpts = 0; j_qpts < nqpts; j_qpts++) {
-            const int qpt = j_qpts + nqpts * i_elems;
-            const double* dshape_q = dshape + ndofs * j_qpts;
+            const double* dshape_q = &DS(0, 0, j_qpts);
             double adj[9];
-            const double detJ = exaconstit::kernel::Adjugate3D(jacobian + 9 * qpt, adj);
+            const double detJ = exaconstit::kernel::Adjugate3D(&J(0, j_qpts, i_elems), adj);
             double grad_a[3], shift_a[3];
             exaconstit::kernel::ScaledShapeGradient(nnodes, a, dshape_q, adj, grad_a);
             exaconstit::kernel::BBarShift(nnodes, a, nbar_e, detJ, grad_a, shift_a);
             double node_tangent[3][6];
             exaconstit::kernel::TestNodeTangent(
-                tangent + 36 * qpt, grad_a, shift_a, weights[j_qpts] / detJ, node_tangent);
+                &T(0, j_qpts, i_elems), grad_a, shift_a, W(j_qpts) / detJ, node_tangent);
             for (int ib = 0; ib < nb; ib++) {
                 double grad_b[3], shift_b[3];
                 exaconstit::kernel::ScaledShapeGradient(
@@ -90,12 +96,11 @@ void AssembleTangentEAChunks(const int nqpts,
                 exaconstit::kernel::AddTangentBlock(node_tangent, grad_b, shift_b, blocks[ib]);
             }
         }
-        double* ea_e = ea_data + static_cast<std::ptrdiff_t>(ndofs) * ndofs * i_elems;
         for (int ib = 0; ib < nb; ib++) {
             const int b = b_begin + ib;
             for (int c = 0; c < 3; c++) {
                 for (int d = 0; d < 3; d++) {
-                    ea_e[(b + nnodes * d) + ndofs * (a + nnodes * c)] += blocks[ib][c][d];
+                    EA(b + nnodes * d, a + nnodes * c, i_elems) += blocks[ib][c][d];
                 }
             }
         }
@@ -103,8 +108,11 @@ void AssembleTangentEAChunks(const int nqpts,
 }
 
 // AssembleTangentEAChunks with the trial chunk of the backend. GPU backends (and MFEM's debug
-// device): one thread per node pair. CPU and OpenMP: 27 trial nodes per thread, all those of a
-// hexahedron of order 2 or lower (larger elements are split into several chunks).
+// device): 9 trial nodes per thread. A thread computes the test node's TestNodeTangent once per
+// point for all of its trial nodes, so larger chunks repeat that work less often; 9 keeps the
+// blocks in registers and still leaves several threads per test node. CPU and OpenMP: 27 trial
+// nodes per thread, all those of a hexahedron of order 2 or lower (larger elements are split
+// into several chunks).
 void AssembleTangentEA(const int nqpts,
                        const int nelems,
                        const int nnodes,
@@ -115,7 +123,7 @@ void AssembleTangentEA(const int nqpts,
                        const double* nbar,
                        double* ea_data) {
     if (mfem::Device::Allows(mfem::Backend::DEVICE_MASK)) {
-        AssembleTangentEAChunks<1>(
+        AssembleTangentEAChunks<9>(
             nqpts, nelems, nnodes, dshape, jacobian, tangent, weights, nbar, ea_data);
     } else {
         AssembleTangentEAChunks<27>(
