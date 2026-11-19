@@ -235,16 +235,16 @@ void ApplyTangentPA(const int nqpts,
 // entry in point order) and the B-bar pressure term (summed over the points, then multiplied
 // by Nbar) are grouped differently, so the result agrees with ApplyTangentPA to rounding.
 //
-// NNODES, NQPTS: element nodes and points; layouts as in ApplyTangentPA.
+// NNODES, NQPTS: element nodes and points; TRANSPOSE: apply K^T (C^T at each point) instead of
+// K; layouts as in ApplyTangentPA.
 // -----------------------------------------------------------------------------
-template <int NNODES, int NQPTS, int NBE, bool BBAR>
+template <int NNODES, int NQPTS, int NBE, bool BBAR, bool TRANSPOSE>
 void ApplyTangentPABatchedKernel(const int nelems,
                                  const double* dshape,
                                  const double* jacobian,
                                  const double* tangent,
                                  const double* weights,
                                  const double* nbar,
-                                 const bool transpose,
                                  const exaconstit::kernel::ElementIO io) {
     static_assert(NNODES <= NQPTS, "the output sums take one node per thread of an element");
     constexpr int NDOFS = 3 * NNODES;
@@ -297,8 +297,8 @@ void ApplyTangentPABatchedKernel(const int nelems,
                 // vgrad is det(J) L, so the average trace is scaled the same way
                 exaconstit::kernel::BBarCorrectVelocityGradient(detJ * tr_bar_s[tz], &vgrad[0][0]);
             }
-            exaconstit::kernel::VoigtTangentAction(
-                &T(0, q, i_elems), vgrad, W(q) / detJ, transpose, stress);
+            exaconstit::kernel::VoigtTangentAction<TRANSPOSE>(
+                &T(0, q, i_elems), vgrad, W(q) / detJ, stress);
             if constexpr (BBAR) {
                 pressure_s[tz][q] = detJ * exaconstit::kernel::DeviatoricStress(stress);
             }
@@ -362,17 +362,31 @@ bool ApplyTangentPABatched(const int nqpts,
                            const double* nbar,
                            const bool transpose,
                            const exaconstit::kernel::ElementIO& io) {
+    // B-bar and the transpose are template parameters, so that the kernels have no such
+    // branches in their loops (on the host those keep the compiler from vectorizing them)
     const auto run = [&](auto kernel) {
-        kernel(nelems, dshape, jacobian, tangent, weights, nbar, transpose, io);
+        kernel(nelems, dshape, jacobian, tangent, weights, nbar, io);
         return true;
     };
     if (nnodes == 4 && nqpts == 8) {
-        return nbar ? run(ApplyTangentPABatchedKernel<4, 8, 16, true>)
-                    : run(ApplyTangentPABatchedKernel<4, 8, 16, false>);
+        if (nbar && transpose) {
+            return run(ApplyTangentPABatchedKernel<4, 8, 16, true, true>);
+        } else if (nbar) {
+            return run(ApplyTangentPABatchedKernel<4, 8, 16, true, false>);
+        } else if (transpose) {
+            return run(ApplyTangentPABatchedKernel<4, 8, 16, false, true>);
+        }
+        return run(ApplyTangentPABatchedKernel<4, 8, 16, false, false>);
     }
     if (nnodes == 10 && nqpts == 14) {
-        return nbar ? run(ApplyTangentPABatchedKernel<10, 14, 8, true>)
-                    : run(ApplyTangentPABatchedKernel<10, 14, 8, false>);
+        if (nbar && transpose) {
+            return run(ApplyTangentPABatchedKernel<10, 14, 8, true, true>);
+        } else if (nbar) {
+            return run(ApplyTangentPABatchedKernel<10, 14, 8, true, false>);
+        } else if (transpose) {
+            return run(ApplyTangentPABatchedKernel<10, 14, 8, false, true>);
+        }
+        return run(ApplyTangentPABatchedKernel<10, 14, 8, false, false>);
     }
     return false;
 }

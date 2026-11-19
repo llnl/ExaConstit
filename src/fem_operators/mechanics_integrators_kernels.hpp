@@ -214,23 +214,26 @@ ScaledVelocityGradient(const double grad_ref[3][3], const double* adj, double vg
 }
 
 /**
- * @brief Apply the 6x6 Voigt tangent at one quadrature point to a velocity gradient.
+ * @brief Apply the 6x6 Voigt tangent (or its transpose) at one quadrature point to a velocity
+ * gradient.
  *
+ * @tparam TRANSPOSE apply C^T instead of C
  * @param tangent tangent at the point (tangent_stiffness layout)
  * @param vgrad velocity gradient (any scaling, e.g. from ScaledVelocityGradient)
  * @param scale factor applied to the result
- * @param transpose apply C^T instead of C
  * @param[out] stress the symmetric 3x3 matrix scale * C : vgrad
  *
  * @details The strain components are e = (L_xx, L_yy, L_zz, L_yz + L_zy, L_xz + L_zx,
  * L_xy + L_yx) and s = scale * C e: 36 multiplications instead of the 81 of the full tensor.
  * s holds the stress tensor components (no factor 2 on the shear terms), so stress(i, j) =
- * s[VoigtIndex(i, j)].
+ * s[VoigtIndex(i, j)]. TRANSPOSE is a template parameter so that the offsets are constants once
+ * the loops are unrolled (GPUs) and the kernels' loops over points have no branch (so that the
+ * compiler can vectorize them on the host).
  */
+template <bool TRANSPOSE>
 MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void VoigtTangentAction(const double* tangent,
                                                                    const double vgrad[3][3],
                                                                    const double scale,
-                                                                   const bool transpose,
                                                                    double stress[3][3]) {
     const double strain[6] = {vgrad[0][0],
                               vgrad[1][1],
@@ -238,31 +241,38 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void VoigtTangentAction(const double*
                               vgrad[1][2] + vgrad[2][1],
                               vgrad[0][2] + vgrad[2][0],
                               vgrad[0][1] + vgrad[1][0]};
-    // C(i, j) is tangent[i + 6 j]; C^T(i, j) is tangent[j + 6 i]. One loop nest per case, so
-    // that the offsets are constants once the loops are unrolled (a runtime stride keeps the
-    // compiler from that); each s[i] sums over j in the same order in both
+    // C(i, j) is tangent[i + 6 j]; C^T(i, j) is tangent[j + 6 i]
     double s[6];
-    if (transpose) {
-        for (int i = 0; i < 6; i++) {
-            double sum = 0.0;
-            for (int j = 0; j < 6; j++) {
-                sum += tangent[j + 6 * i] * strain[j];
-            }
-            s[i] = scale * sum;
+    for (int i = 0; i < 6; i++) {
+        double sum = 0.0;
+        for (int j = 0; j < 6; j++) {
+            sum += tangent[TRANSPOSE ? j + 6 * i : i + 6 * j] * strain[j];
         }
-    } else {
-        for (int i = 0; i < 6; i++) {
-            double sum = 0.0;
-            for (int j = 0; j < 6; j++) {
-                sum += tangent[i + 6 * j] * strain[j];
-            }
-            s[i] = scale * sum;
-        }
+        s[i] = scale * sum;
     }
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
             stress[i][j] = s[VoigtIndex(i, j)];
         }
+    }
+}
+
+/**
+ * @brief VoigtTangentAction with the transpose chosen at run time (for the general kernels).
+ *
+ * @param transpose apply C^T instead of C
+ *
+ * @details The other parameters are as in VoigtTangentAction<TRANSPOSE>.
+ */
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void VoigtTangentAction(const double* tangent,
+                                                                   const double vgrad[3][3],
+                                                                   const double scale,
+                                                                   const bool transpose,
+                                                                   double stress[3][3]) {
+    if (transpose) {
+        VoigtTangentAction<true>(tangent, vgrad, scale, stress);
+    } else {
+        VoigtTangentAction<false>(tangent, vgrad, scale, stress);
     }
 }
 

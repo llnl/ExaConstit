@@ -53,9 +53,10 @@ namespace {
 // qx + Q1D (qy + Q1D qz), the order of mfem::IntegrationRule on the cube). b1d, g1d: B and G,
 // (Q1D, D1D) first index fastest (mfem::DofToQuad::TENSOR). dof_map: element node of each
 // lexicographic node a = ax + D1D (ay + D1D az), nullptr if they are the same. nbar: as in
-// ApplyTangentPA, used only with BBAR. Other layouts: see mechanics_integrators_kernels.hpp.
+// ApplyTangentPA, used only with BBAR. TRANSPOSE: apply K^T (C^T at each point) instead of K.
+// Other layouts: see mechanics_integrators_kernels.hpp.
 // -----------------------------------------------------------------------------
-template <int D1D, int Q1D, int NBZ, bool BBAR>
+template <int D1D, int Q1D, int NBZ, bool BBAR, bool TRANSPOSE>
 void ApplyTangentPAHexKernel(const int nelems,
                              const double* b1d,
                              const double* g1d,
@@ -64,7 +65,6 @@ void ApplyTangentPAHexKernel(const int nelems,
                              const double* tangent,
                              const double* weights,
                              const double* nbar,
-                             const bool transpose,
                              const exaconstit::kernel::ElementIO io) {
     static_assert(D1D <= Q1D, "the D1D x D1D loops run on the Q1D x Q1D thread tile");
     constexpr int NNODES = D1D * D1D * D1D;
@@ -208,8 +208,8 @@ void ApplyTangentPAHexKernel(const int nelems,
                         exaconstit::kernel::BBarCorrectVelocityGradient(detJ * tr_bar,
                                                                         &vgrad[0][0]);
                     }
-                    exaconstit::kernel::VoigtTangentAction(
-                        &TAN(0, q, i_elems), vgrad, WTS(q) / detJ, transpose, stress);
+                    exaconstit::kernel::VoigtTangentAction<TRANSPOSE>(
+                        &TAN(0, q, i_elems), vgrad, WTS(q) / detJ, stress);
                     if constexpr (BBAR) {
                         p_sum[sy][sx] += detJ * exaconstit::kernel::DeviatoricStress(stress);
                     }
@@ -294,9 +294,9 @@ void ApplyTangentPAHexKernel(const int nelems,
 }
 
 // ApplyTangentPAHexKernel for one order, with D1D = Q1D (the order 2p + 1 rule has p + 1
-// points per direction). B-bar or not is a template parameter, so that the standard kernel has
-// no B-bar branches in its loops: on the host such branches keep the compiler from vectorizing
-// the pointwise step across qx.
+// points per direction). B-bar or not and the transpose are template parameters, so that the
+// kernels have no such branches in their loops: on the host they keep the compiler from
+// vectorizing the pointwise step across qx.
 template <int D1D, int NBZ>
 void ApplyTangentPAHexOrder(const int nelems,
                             const mfem::DofToQuad& maps,
@@ -307,28 +307,17 @@ void ApplyTangentPAHexOrder(const int nelems,
                             const double* nbar,
                             const bool transpose,
                             const exaconstit::kernel::ElementIO& io) {
-    if (nbar) {
-        ApplyTangentPAHexKernel<D1D, D1D, NBZ, true>(nelems,
-                                                     maps.B.Read(),
-                                                     maps.G.Read(),
-                                                     dof_map,
-                                                     jacobian,
-                                                     tangent,
-                                                     weights,
-                                                     nbar,
-                                                     transpose,
-                                                     io);
+    const auto run = [&](auto kernel) {
+        kernel(nelems, maps.B.Read(), maps.G.Read(), dof_map, jacobian, tangent, weights, nbar, io);
+    };
+    if (nbar && transpose) {
+        run(ApplyTangentPAHexKernel<D1D, D1D, NBZ, true, true>);
+    } else if (nbar) {
+        run(ApplyTangentPAHexKernel<D1D, D1D, NBZ, true, false>);
+    } else if (transpose) {
+        run(ApplyTangentPAHexKernel<D1D, D1D, NBZ, false, true>);
     } else {
-        ApplyTangentPAHexKernel<D1D, D1D, NBZ, false>(nelems,
-                                                      maps.B.Read(),
-                                                      maps.G.Read(),
-                                                      dof_map,
-                                                      jacobian,
-                                                      tangent,
-                                                      weights,
-                                                      nullptr,
-                                                      transpose,
-                                                      io);
+        run(ApplyTangentPAHexKernel<D1D, D1D, NBZ, false, false>);
     }
 }
 
