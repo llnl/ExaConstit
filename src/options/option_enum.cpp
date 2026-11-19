@@ -128,6 +128,7 @@ NonlinearSolverType string_to_nonlinear_solver_type(const std::string& str) {
 PreconditionerType string_to_preconditioner_type(const std::string& str) {
     static const std::map<std::string, PreconditionerType> mapping = {
         {"JACOBI", PreconditionerType::JACOBI},
+        {"BLOCK_JACOBI", PreconditionerType::BLOCK_JACOBI},
         {"AMG", PreconditionerType::AMG},
         {"ILU", PreconditionerType::ILU},
         {"L1GS", PreconditionerType::L1GS},

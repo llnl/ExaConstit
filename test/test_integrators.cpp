@@ -311,6 +311,118 @@ void CheckKernels(ExaNLFIntegrator& integrator,
             integrator.AssembleGradDiagonalPA(v);
         },
         "PA diagonal");
+
+    // PA through the element restriction (MultGradPARestricted, the fused gather/scatter) on
+    // L-vectors, against R^T (AddMultGradPA) R
+    {
+        const auto* er = dynamic_cast<const mfem::ElementRestriction*>(
+            fes.GetElementRestriction(mfem::ElementDofOrdering::NATIVE));
+        ASSERT_NE(er, nullptr);
+        mfem::Vector x_l(fes.GetVSize()), xe(esize), ye(esize), y_ref_l(fes.GetVSize()),
+            y_l(fes.GetVSize());
+        x_l.UseDevice(true);
+        xe.UseDevice(true);
+        ye.UseDevice(true);
+        y_ref_l.UseDevice(true);
+        y_l.UseDevice(true);
+        {
+            std::uniform_real_distribution<double> dist(-1.0, 1.0);
+            double* h_x = x_l.HostWrite();
+            for (int i = 0; i < x_l.Size(); i++) {
+                h_x[i] = dist(gen);
+            }
+        }
+        // host backends only (GPU / OpenMP: false, MFEM's E-vector path is used)
+        const bool host = !mfem::Device::Allows(mfem::Backend::DEVICE_MASK |
+                                                mfem::Backend::OMP_MASK);
+        for (const bool transpose : {false, true}) {
+            er->Mult(x_l, xe);
+            ye = 0.0;
+            if (transpose) {
+                integrator.AddMultTransposeGradPA(xe, ye);
+            } else {
+                integrator.AddMultGradPA(xe, ye);
+            }
+            er->MultTranspose(ye, y_ref_l);
+            y_l = 1.0e30; // overwritten
+            EXPECT_EQ(integrator.MultGradPARestricted(*er, x_l, ye, y_l, transpose), host);
+            if (!host) {
+                continue;
+            }
+            // bitwise: same products, same summation order as R^T
+            EXPECT_EQ(RelativeDifference(y_ref_l, y_l), 0.0)
+                << (transpose ? "restricted PA transpose action" : "restricted PA action");
+        }
+    }
+
+    // Node blocks for the block Jacobi preconditioner (AssembleGradNodeBlocks): three shifted
+    // diagonals of each element's 3x3 node blocks, against the legacy element matrices; shift 0
+    // is the PA diagonal
+    {
+        const int nn = ndofs / 3;
+        mfem::Vector blocks(3 * esize);
+        blocks.UseDevice(true);
+        blocks = 0.0;
+        integrator.AssembleGradNodeBlocks(blocks);
+        mfem::Vector blocks_ref(3 * esize);
+        const double* h_legacy = legacy.HostRead();
+        double* h_ref = blocks_ref.HostWrite();
+        for (int e = 0; e < nelems; e++) {
+            const double* k_e = h_legacy + ndofs * ndofs * e;
+            for (int sft = 0; sft < 3; sft++) {
+                for (int c = 0; c < 3; c++) {
+                    for (int a = 0; a < nn; a++) {
+                        const int row = a + nn * c;
+                        const int col = a + nn * ((c + sft) % 3);
+                        h_ref[sft * esize + row + ndofs * e] = k_e[row + ndofs * col];
+                    }
+                }
+            }
+        }
+        EXPECT_LE(RelativeDifference(blocks_ref, blocks), 1e-12) << "node blocks";
+        mfem::Vector shift0(blocks, 0, esize), diag0(esize);
+        diag0.UseDevice(true);
+        diag0 = 0.0;
+        integrator.AssembleGradDiagonalPA(diag0);
+        EXPECT_EQ(RelativeDifference(diag0, shift0), 0.0) << "node blocks shift 0 vs diagonal";
+    }
+
+    // EA gradient through the node-block matrix (NonlinearForm::UseNodeBlockGradient) against
+    // the element-wise EA gradient: Mult, MultTranspose and the diagonal on L-vectors
+    {
+        mfem::Vector x_l(fes.GetVSize()), y_ea(fes.GetVSize()), y_nb(fes.GetVSize());
+        x_l.UseDevice(true);
+        y_ea.UseDevice(true);
+        y_nb.UseDevice(true);
+        {
+            std::uniform_real_distribution<double> dist(-1.0, 1.0);
+            double* h_x = x_l.HostWrite();
+            for (int i = 0; i < x_l.Size(); i++) {
+                h_x[i] = dist(gen);
+            }
+        }
+        mfem::NonlinearForm form_ea(&fes), form_nb(&fes);
+        for (mfem::NonlinearForm* form : {&form_ea, &form_nb}) {
+            form->UseExternalIntegrators();
+            form->AddDomainIntegrator(&integrator);
+            form->SetAssemblyLevel(mfem::AssemblyLevel::ELEMENT, mfem::ElementDofOrdering::NATIVE);
+        }
+        form_nb.UseNodeBlockGradient();
+        form_ea.Setup();
+        form_nb.Setup();
+        mfem::Operator& grad_ea = form_ea.GetGradient(x_l);
+        mfem::Operator& grad_nb = form_nb.GetGradient(x_l);
+        grad_ea.Mult(x_l, y_ea);
+        grad_nb.Mult(x_l, y_nb);
+        EXPECT_LE(RelativeDifference(y_ea, y_nb), 1e-13) << "node-block EA action";
+        grad_ea.MultTranspose(x_l, y_ea);
+        grad_nb.MultTranspose(x_l, y_nb);
+        EXPECT_LE(RelativeDifference(y_ea, y_nb), 1e-13) << "node-block EA transpose action";
+        grad_ea.AssembleDiagonal(y_ea);
+        grad_nb.AssembleDiagonal(y_nb);
+        // both add each diagonal entry's element contributions in element order
+        EXPECT_EQ(RelativeDifference(y_ea, y_nb), 0.0) << "node-block EA diagonal";
+    }
 }
 
 class IntegratorTest : public ::testing::TestWithParam<IntegratorCase> {};

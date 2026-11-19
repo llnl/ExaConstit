@@ -637,6 +637,16 @@ grain_file = "grains.txt"
     #        last digits of the results, change from run to run
     # false = results are the same from run to run
     ea_atomic_sums = false
+
+    # ===== EA Node Blocks (EA assembly only) =====
+    # true = after the element matrices are built (once per Newton iteration), the copies that
+    #        neighbouring elements hold of each node pair's 3x3 block are summed into one block
+    #        of a sparse matrix of the local DOFs, and the linear solver applies that matrix:
+    #        the same operator, read with fewer bytes and without the element gather/scatter
+    #        (most useful for tetrahedra). Results agree with false to rounding and are the
+    #        same from run to run
+    # false = the linear solver applies the element matrices one by one
+    ea_node_blocks = false
     
     # ===== Execution Model =====
     # Where to run computations:
@@ -684,9 +694,11 @@ grain_file = "grains.txt"
         # Preconditioner to accelerate convergence:
         # With multi-material systems you might find better convergence
         # properties by testing out different preconditioners
-        # EA/PA will automatically run with JACOBI as the full matrix is
-        # not constructed
+        # EA/PA run with JACOBI or BLOCK_JACOBI (others fall back to JACOBI) as the full
+        # matrix is not constructed
         # - "JACOBI" = diagonal scaling (simple/fast, works everywhere but slow convergence)
+        # - "BLOCK_JACOBI" = EA/PA only: inverts each node's 3x3 block of the tangent (the
+        #   coupling of the node's three displacement components), cheap to set up, GPU ready
         # - "AMG" = Algebraic MultiGrid (fewer iterations but expensive setup, can fail on some problems)
         # - "ILU" = Incomplete factorization (good middle-ground, useful for multi-material systems)
         # - "L1GS" = advanced smoother (can help with multi-material systems with contrasting properties)

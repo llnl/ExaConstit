@@ -146,6 +146,9 @@ SolverOptions SolverOptions::from_toml(const toml::value& toml_input) {
         options.assembly = string_to_assembly_type(toml::find<std::string>(toml_input, "assembly"));
     }
 
+    if (toml_input.contains("ea_node_blocks")) {
+        options.ea_node_blocks = toml::find<bool>(toml_input, "ea_node_blocks");
+    }
     if (toml_input.contains("ea_atomic_sums")) {
         options.ea_atomic_sums = toml::find<bool>(toml_input, "ea_atomic_sums");
     }
@@ -344,6 +347,13 @@ bool SolverOptions::validate() {
         return false;
     }
 
+    if (ea_node_blocks && assembly != AssemblyType::EA) {
+        WARNING_0_OPT("ea_node_blocks only applies to `EA` assembly: it is ignored");
+    }
+    if (ea_node_blocks && ea_atomic_sums && assembly == AssemblyType::EA) {
+        WARNING_0_OPT("ea_atomic_sums has no effect with ea_node_blocks: the node-block matrix "
+                      "is applied without element sums");
+    }
     if (ea_atomic_sums && (assembly != AssemblyType::EA || rtmodel != RTModel::GPU)) {
         WARNING_0_OPT("ea_atomic_sums only applies to `EA` assembly with the `GPU` rtmodel: "
                       "it is ignored");
@@ -354,20 +364,29 @@ bool SolverOptions::validate() {
     const bool gpu_hypre_prec = (assembly == AssemblyType::FULL) &&
                                 (linear_solver.preconditioner == PreconditionerType::AMG ||
                                  linear_solver.preconditioner == PreconditionerType::CHEBYSHEV);
+    const bool own_prec = (assembly != AssemblyType::FULL) &&
+                          (linear_solver.preconditioner == PreconditionerType::JACOBI ||
+                           linear_solver.preconditioner == PreconditionerType::BLOCK_JACOBI);
     if (rtmodel == RTModel::GPU && linear_solver.preconditioner != PreconditionerType::JACOBI &&
-        !gpu_hypre_prec) {
+        !gpu_hypre_prec && !own_prec) {
         WARNING_0_OPT("Solver table did not provide a valid preconditioner option when "
-                      "using GPU rtmodel: only `JACOBI`, or `AMG` and `CHEBYSHEV` with `FULL` "
-                      "assembly, can be used with `GPU` rtmodels");
+                      "using GPU rtmodel: only `JACOBI`, `BLOCK_JACOBI` with `EA` or `PA` "
+                      "assembly, or `AMG` and `CHEBYSHEV` with `FULL` assembly, can be used "
+                      "with `GPU` rtmodels");
         WARNING_0_OPT("Updating the preconditioner value for you to `JACOBI`");
         linear_solver.preconditioner = PreconditionerType::JACOBI;
     }
 
-    if (assembly != AssemblyType::FULL &&
-        linear_solver.preconditioner != PreconditionerType::JACOBI) {
+    if (assembly == AssemblyType::FULL &&
+        linear_solver.preconditioner == PreconditionerType::BLOCK_JACOBI) {
+        WARNING_0_OPT("`BLOCK_JACOBI` is only available with `EA` or `PA` assembly: updating "
+                      "the preconditioner value for you to `JACOBI`");
+        linear_solver.preconditioner = PreconditionerType::JACOBI;
+    }
+    if (assembly != AssemblyType::FULL && !own_prec) {
         WARNING_0_OPT("Solver table did not provide a valid preconditioner option when "
-                      "using either `EA` or `PA` assembly: `JACOBI` preconditioner is the only one "
-                      "that can be used with those assembly options");
+                      "using either `EA` or `PA` assembly: `JACOBI` and `BLOCK_JACOBI` are the "
+                      "only preconditioners that can be used with those assembly options");
         WARNING_0_OPT("This can be a result of using legacy decks which did not have this "
                       "field and if so just ignore this warning.");
         WARNING_0_OPT("Updating the preconditioner value for you to `JACOBI`");

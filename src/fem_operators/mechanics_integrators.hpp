@@ -75,6 +75,24 @@ protected:
     /** @brief Typical finite element of the space, set by SetupGeometry() (not owned) */
     const mfem::FiniteElement* m_typical_fe = nullptr;
 
+    /** @brief Scalar dofs of the space (L-vector size / 3), set by SetupGeometry() */
+    int m_ndofs = 0;
+
+    /** @brief Whether the space's L-vectors are ordered by vector dimension, set by SetupGeometry()
+     */
+    bool m_byvdim = false;
+
+    /**
+     * @brief Element-averaged shape gradients of the B-bar integrator, nullptr for this one
+     *
+     * @details Lets the kernels shared by both integrators (MultGradPARestricted,
+     * AssembleGradNodeBlocks) pick up the B-bar terms; ICExaNLFIntegrator returns its
+     * elem_deriv_shapes.
+     */
+    virtual const double* BBarShapeGradients() const {
+        return nullptr;
+    }
+
     /**
      * @brief Set up the element and geometry data that the PA and EA kernels read
      *
@@ -321,6 +339,42 @@ public:
      */
     virtual void AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const override;
 
+    /**
+     * @brief Gradient action (or its transpose) through the element restriction.
+     *
+     * @param er element restriction of the space (NATIVE ordering)
+     * @param x Input L-vector
+     * @param ye E-vector scratch from MFEM (not used)
+     * @param y Output L-vector, overwritten: y = R^T K_e R x (K_e^T with transpose)
+     * @param transpose apply the transpose
+     * @return false, without doing anything, for elements without a fused kernel (anything but
+     *         hexahedra and tetrahedra of order 1 and 2) and with GPU and OpenMP backends; MFEM
+     *         then uses AddMultGradPA between its gather and scatter
+     *
+     * @details Host backends only: the same result, bit for bit, as AddMultGradPA between
+     * ElementRestriction::Mult and MultTranspose, without the E-vectors (see
+     * ApplyTangentRestricted in mechanics_integrators_pa.cpp). Also used by the B-bar
+     * integrator (BBarShapeGradients).
+     */
+    virtual bool MultGradPARestricted(const mfem::ElementRestriction& er,
+                                      const mfem::Vector& x,
+                                      mfem::Vector& ye,
+                                      mfem::Vector& y,
+                                      bool transpose) const override;
+
+    /**
+     * @brief Add the 3x3 node blocks of every element's tangent stiffness, as shifted diagonals.
+     *
+     * @param blocks three E-vectors one after the other (size 3 * 3 * nnodes * nelems):
+     *        blocks(a, c, e, s) += K_e(a, a)(c, (c + s) mod 3), K_e(a, a) the block of element
+     *        node a (B-bar K̄_e for the B-bar integrator)
+     *
+     * @details For the block Jacobi preconditioner: the element restriction's transpose and
+     * the parallel prolongation's transpose sum them into the node blocks of the global
+     * tangent. Needs the geometry of AssembleGradPA or AssembleGradEA.
+     */
+    void AssembleGradNodeBlocks(mfem::Vector& blocks) const;
+
     using mfem::NonlinearFormIntegrator::AssemblePA;
     /**
      * @brief Initialize partial assembly data structures for residual operations.
@@ -538,6 +592,12 @@ class ICExaNLFIntegrator : public ExaNLFIntegrator {
 private:
     /** @brief Element-averaged shape function derivatives for B-bar computation */
     mfem::Vector elem_deriv_shapes;
+
+protected:
+    /** @brief The element-averaged shape gradients (set up by AssemblePA) */
+    const double* BBarShapeGradients() const override {
+        return elem_deriv_shapes.Read();
+    }
 
 public:
     /**

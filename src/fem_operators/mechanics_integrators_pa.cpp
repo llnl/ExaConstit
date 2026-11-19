@@ -245,17 +245,14 @@ void ApplyTangentPABatchedKernel(const int nelems,
                                  const double* weights,
                                  const double* nbar,
                                  const bool transpose,
-                                 const double* x,
-                                 double* y) {
+                                 const exaconstit::kernel::ElementIO io) {
     static_assert(NNODES <= NQPTS, "the output sums take one node per thread of an element");
     constexpr int NDOFS = 3 * NNODES;
     const auto DS = exaconstit::kernel::ColumnMajorView(dshape, NNODES, 3, NQPTS);
     const auto J = exaconstit::kernel::ColumnMajorView(jacobian, 9, NQPTS, nelems);
     const auto T = exaconstit::kernel::ColumnMajorView(tangent, 36, NQPTS, nelems);
     const auto W = exaconstit::kernel::ColumnMajorView(weights, NQPTS);
-    const auto X = exaconstit::kernel::ColumnMajorView(x, NNODES, 3, nelems);
     const auto NB = exaconstit::kernel::ColumnMajorView(nbar, NNODES, 3, nelems);
-    auto Y = exaconstit::kernel::ColumnMajorView(y, NNODES, 3, nelems);
     mfem::forall_2D_batch(nelems, NQPTS, 1, NBE, [=] MFEM_HOST_DEVICE(int i_elems) {
         // Element slot of the block
         const int tz = MFEM_THREAD_ID(z);
@@ -277,7 +274,7 @@ void ApplyTangentPABatchedKernel(const int nelems,
             }
         }
         MFEM_FOREACH_THREAD(i, x, NDOFS) {
-            x_s[tz][i / NNODES][i % NNODES] = X(i % NNODES, i / NNODES, i_elems);
+            x_s[tz][i / NNODES][i % NNODES] = io.Input(i % NNODES, i / NNODES, i_elems);
         }
         MFEM_SYNC_THREAD;
         if constexpr (BBAR) {
@@ -346,7 +343,7 @@ void ApplyTangentPABatchedKernel(const int nelems,
                 if constexpr (BBAR) {
                     sum += pressure * NB(a, c, i_elems);
                 }
-                Y(a, c, i_elems) += sum;
+                io.Output(a, c, i_elems, sum);
             }
         }
     });
@@ -364,10 +361,9 @@ bool ApplyTangentPABatched(const int nqpts,
                            const double* weights,
                            const double* nbar,
                            const bool transpose,
-                           const double* x,
-                           double* y) {
+                           const exaconstit::kernel::ElementIO& io) {
     const auto run = [&](auto kernel) {
-        kernel(nelems, dshape, jacobian, tangent, weights, nbar, transpose, x, y);
+        kernel(nelems, dshape, jacobian, tangent, weights, nbar, transpose, io);
         return true;
     };
     if (nnodes == 4 && nqpts == 8) {
@@ -382,12 +378,68 @@ bool ApplyTangentPABatched(const int nqpts,
 }
 
 // -----------------------------------------------------------------------------
+// ApplyTangentElements
+//
+// The element kernels with their own input/output (ElementIO): the sum factorization kernel
+// ApplyTangentPAHex (mechanics_integrators_tensor.cpp) for hexahedra of order 1 and 2 and
+// ApplyTangentPABatched for tetrahedra of order 1 and 2. Returns false for other elements.
+// el is the typical element of the space, ir the rule of the tangent quadrature function.
+// -----------------------------------------------------------------------------
+bool ApplyTangentElements(const mfem::FiniteElement& el,
+                          const mfem::IntegrationRule& ir,
+                          const int nelems,
+                          const int nnodes,
+                          const double* dshape,
+                          const double* jacobian,
+                          const double* tangent,
+                          const double* nbar,
+                          const bool transpose,
+                          const exaconstit::kernel::ElementIO& io) {
+    if (exaconstit::kernel::ApplyTangentPAHex(
+            el, ir, nelems, jacobian, tangent, nbar, transpose, io)) {
+        return true;
+    }
+    return el.GetGeomType() == mfem::Geometry::TETRAHEDRON &&
+           ApplyTangentPABatched(ir.GetNPoints(),
+                                 nelems,
+                                 nnodes,
+                                 dshape,
+                                 jacobian,
+                                 tangent,
+                                 ir.GetWeights().Read(),
+                                 nbar,
+                                 transpose,
+                                 io);
+}
+
+// ElementIO with all views set (unused ones on null data); mode as given
+exaconstit::kernel::ElementIO MakeElementIO(const exaconstit::kernel::ElementIO::Mode mode,
+                                            const int nnodes,
+                                            const int nelems,
+                                            const int ndofs,
+                                            const bool byvdim,
+                                            const int* gather_map,
+                                            const double* x_e,
+                                            double* y_e,
+                                            const double* x_l,
+                                            double* y_l) {
+    using exaconstit::kernel::ColumnMajorView;
+    const int rows = byvdim ? 3 : ndofs;
+    const int cols = byvdim ? ndofs : 3;
+    return exaconstit::kernel::ElementIO{mode,
+                                         ColumnMajorView(x_e, nnodes, 3, nelems),
+                                         ColumnMajorView(y_e, nnodes, 3, nelems),
+                                         ColumnMajorView(x_l, rows, cols),
+                                         ColumnMajorView(y_l, rows, cols),
+                                         ColumnMajorView(gather_map, nnodes, nelems),
+                                         byvdim};
+}
+
+// -----------------------------------------------------------------------------
 // ApplyTangent
 //
-// y += K x (or K^T x), with or without B-bar (nbar as in ApplyTangentPA): the sum factorization
-// kernel ApplyTangentPAHex (mechanics_integrators_tensor.cpp) for hexahedra of order 1 and 2,
-// ApplyTangentPABatched for tetrahedra of order 1 and 2, ApplyTangentPA otherwise. el is the
-// typical element of the space, ir the rule of the tangent quadrature function.
+// y += K x (or K^T x) on E-vectors, with or without B-bar (nbar as in ApplyTangentPA): the
+// kernels of ApplyTangentElements, ApplyTangentPA for other elements.
 // -----------------------------------------------------------------------------
 void ApplyTangent(const mfem::FiniteElement& el,
                   const mfem::IntegrationRule& ir,
@@ -400,22 +452,18 @@ void ApplyTangent(const mfem::FiniteElement& el,
                   const bool transpose,
                   const double* x,
                   double* y) {
-    if (exaconstit::kernel::ApplyTangentPAHex(
-            el, ir, nelems, jacobian, tangent, nbar, transpose, x, y)) {
-        return;
-    }
-    if (el.GetGeomType() == mfem::Geometry::TETRAHEDRON &&
-        ApplyTangentPABatched(ir.GetNPoints(),
-                              nelems,
-                              nnodes,
-                              dshape,
-                              jacobian,
-                              tangent,
-                              ir.GetWeights().Read(),
-                              nbar,
-                              transpose,
-                              x,
-                              y)) {
+    const auto io = MakeElementIO(exaconstit::kernel::ElementIO::Mode::EVECTOR,
+                                  nnodes,
+                                  nelems,
+                                  0,
+                                  false,
+                                  nullptr,
+                                  x,
+                                  y,
+                                  nullptr,
+                                  nullptr);
+    if (ApplyTangentElements(
+            el, ir, nelems, nnodes, dshape, jacobian, tangent, nbar, transpose, io)) {
         return;
     }
     ApplyTangentPA(ir.GetNPoints(),
@@ -429,6 +477,57 @@ void ApplyTangent(const mfem::FiniteElement& el,
                    transpose,
                    x,
                    y);
+}
+
+// -----------------------------------------------------------------------------
+// ApplyTangentRestricted
+//
+// y = R^T K R x (or with K^T) on L-vectors through the element restriction er, on the host:
+// the kernels gather their input through the restriction's gather map and, one element after
+// the other, add their output straight into y in element order, so every entry of y gets the
+// same sum as from ElementRestriction::MultTranspose; the E-vector gather, the zeroing of the
+// output E-vector and the scatter of the PA path are not needed. Returns false, without doing
+// anything, for elements without such a kernel (see ApplyTangentElements) and with GPU and
+// OpenMP backends, where the elements do not run in order: there the gather inside the
+// kernels costs more than MFEM's separate gather, so MFEM's E-vector path is used.
+// -----------------------------------------------------------------------------
+bool ApplyTangentRestricted(const mfem::FiniteElement& el,
+                            const mfem::IntegrationRule& ir,
+                            const mfem::ElementRestriction& er,
+                            const int nelems,
+                            const int nnodes,
+                            const int ndofs,
+                            const bool byvdim,
+                            const double* dshape,
+                            const double* jacobian,
+                            const double* tangent,
+                            const double* nbar,
+                            const bool transpose,
+                            const mfem::Vector& x,
+                            mfem::Vector& y) {
+    const bool supported = exaconstit::kernel::ApplyTangentPAHexSupports(el, ir) ||
+                           (el.GetGeomType() == mfem::Geometry::TETRAHEDRON &&
+                            ((nnodes == 4 && ir.GetNPoints() == 8) ||
+                             (nnodes == 10 && ir.GetNPoints() == 14)));
+    if (!supported || mfem::Device::Allows(mfem::Backend::DEVICE_MASK | mfem::Backend::OMP_MASK)) {
+        return false;
+    }
+    y.UseDevice(true);
+    y = 0.0;
+    const auto io = MakeElementIO(exaconstit::kernel::ElementIO::Mode::GATHER_SCATTER,
+                                  nnodes,
+                                  nelems,
+                                  ndofs,
+                                  byvdim,
+                                  er.GatherMap().Read(),
+                                  nullptr,
+                                  nullptr,
+                                  x.Read(),
+                                  y.ReadWrite());
+    MFEM_VERIFY(ApplyTangentElements(
+                    el, ir, nelems, nnodes, dshape, jacobian, tangent, nbar, transpose, io),
+                "no restricted kernel for this element");
+    return true;
 }
 
 } // namespace
@@ -452,6 +551,38 @@ void ExaNLFIntegrator::AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) con
                  false,
                  x.Read(),
                  y.ReadWrite());
+}
+
+// y = R^T K R x (or K^T) through the element restriction, see ApplyTangentRestricted; shared by
+// the B-bar integrator through BBarShapeGradients.
+bool ExaNLFIntegrator::MultGradPARestricted(const mfem::ElementRestriction& er,
+                                            const mfem::Vector& x,
+                                            mfem::Vector& /* ye */,
+                                            mfem::Vector& y,
+                                            bool transpose) const {
+    CALI_CXX_MARK_SCOPE("enlfi_mgPAR");
+    // host backends only, see ApplyTangentRestricted
+    if (mfem::Device::Allows(mfem::Backend::DEVICE_MASK | mfem::Backend::OMP_MASK)) {
+        return false;
+    }
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    MFEM_ASSERT(m_typical_fe != nullptr && ir.GetNPoints() == nqpts,
+                "AssembleGradPA must come first");
+    return ApplyTangentRestricted(*m_typical_fe,
+                                  ir,
+                                  er,
+                                  nelems,
+                                  nnodes,
+                                  m_ndofs,
+                                  m_byvdim,
+                                  grad.Read(),
+                                  jacobian.Read(),
+                                  tangent->Read(),
+                                  BBarShapeGradients(),
+                                  transpose,
+                                  x,
+                                  y);
 }
 
 // y += K^T x, see ApplyTangent. The transpose is needed by the trust-region dogleg solver,
@@ -480,11 +611,13 @@ namespace {
 // -----------------------------------------------------------------------------
 // AssembleTangentDiagonal
 //
-// diag += the diagonal of K_e = sum_q w_q det(J_q) B^T C B of every element (B̄ in place of B
-// when nbar is given, as in ApplyTangentPA): one thread per element node a, which builds the
-// diagonal block K_e(a, a) with the same TestNodeTangent / AddTangentBlock steps as
-// AssembleTangentEAChunks (mechanics_integrators_ea.cpp). Layouts: see
-// mechanics_integrators_kernels.hpp; diag is an E-vector.
+// The node blocks K_e(a, a) (3x3) of K_e = sum_q w_q det(J_q) B^T C B of every element (B̄ in
+// place of B when nbar is given, as in ApplyTangentPA): one thread per element node a, with the
+// same TestNodeTangent / AddTangentBlock steps as AssembleTangentEAChunks
+// (mechanics_integrators_ea.cpp). The block is added to nshifts E-vectors stored one after the
+// other, as shifted diagonals: out(a, c, e, s) += K_e(a, a)(c, (c + s) mod 3). With nshifts = 1
+// that is the diagonal of K_e; with 3 it is the whole block (for the block Jacobi
+// preconditioner). Layouts: see mechanics_integrators_kernels.hpp.
 // -----------------------------------------------------------------------------
 void AssembleTangentDiagonal(const int nqpts,
                              const int nelems,
@@ -494,13 +627,14 @@ void AssembleTangentDiagonal(const int nqpts,
                              const double* tangent,
                              const double* weights,
                              const double* nbar,
-                             double* diag) {
+                             const int nshifts,
+                             double* out) {
     const auto DS = exaconstit::kernel::ColumnMajorView(dshape, nnodes, 3, nqpts);
     const auto J = exaconstit::kernel::ColumnMajorView(jacobian, 9, nqpts, nelems);
     const auto T = exaconstit::kernel::ColumnMajorView(tangent, 36, nqpts, nelems);
     const auto W = exaconstit::kernel::ColumnMajorView(weights, nqpts);
     const auto NB = exaconstit::kernel::ColumnMajorView(nbar, nnodes, 3, nelems);
-    auto DIAG = exaconstit::kernel::ColumnMajorView(diag, nnodes, 3, nelems);
+    auto OUT = exaconstit::kernel::ColumnMajorView(out, nnodes, 3, nelems, nshifts);
     mfem::forall(nelems * nnodes, [=] MFEM_HOST_DEVICE(int idx) {
         const int a = idx % nnodes;
         const int i_elems = idx / nnodes;
@@ -518,8 +652,10 @@ void AssembleTangentDiagonal(const int nqpts,
                 &T(0, j_qpts, i_elems), grad_a, shift_a, W(j_qpts) / detJ, node_tangent);
             exaconstit::kernel::AddTangentBlock(node_tangent, grad_a, shift_a, block);
         }
-        for (int c = 0; c < 3; c++) {
-            DIAG(a, c, i_elems) += block[c][c];
+        for (int s = 0; s < nshifts; s++) {
+            for (int c = 0; c < 3; c++) {
+                OUT(a, c, i_elems, s) += block[c][(c + s) % 3];
+            }
         }
     });
 }
@@ -541,6 +677,7 @@ void ExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
                             tangent->Read(),
                             ir.GetWeights().Read(),
                             nullptr,
+                            1,
                             diag.ReadWrite());
 }
 
@@ -572,6 +709,26 @@ void ICExaNLFIntegrator::AssembleGradPA(const mfem::FiniteElementSpace& fes) {
     }
 }
 
+// The 3x3 node blocks of every element's tangent stiffness as three shifted diagonals (see
+// AssembleTangentDiagonal), for the block Jacobi preconditioner; shared by the B-bar integrator
+// through BBarShapeGradients.
+void ExaNLFIntegrator::AssembleGradNodeBlocks(mfem::Vector& blocks) const {
+    CALI_CXX_MARK_SCOPE("enlfi_AssembleGradNodeBlocks");
+    auto tangent = m_sim_state->GetQuadratureFunction("tangent_stiffness");
+    const mfem::IntegrationRule& ir = tangent->GetSpaceShared()->GetIntRule(0);
+    MFEM_ASSERT(blocks.Size() == 3 * 3 * nnodes * nelems, "blocks: three E-vectors");
+    AssembleTangentDiagonal(nqpts,
+                            nelems,
+                            nnodes,
+                            grad.Read(),
+                            jacobian.Read(),
+                            tangent->Read(),
+                            ir.GetWeights().Read(),
+                            BBarShapeGradients(),
+                            3,
+                            blocks.ReadWrite());
+}
+
 // This assembles the diagonal of our LHS which can be used as a preconditioner: the B-bar
 // diagonal of AssembleTangentDiagonal.
 void ICExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
@@ -588,6 +745,7 @@ void ICExaNLFIntegrator::AssembleGradDiagonalPA(mfem::Vector& diag) const {
                             tangent->Read(),
                             ir.GetWeights().Read(),
                             elem_deriv_shapes.Read(),
+                            1,
                             diag.ReadWrite());
 }
 

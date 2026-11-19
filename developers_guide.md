@@ -506,7 +506,8 @@ preconditioner = "JACOBI"   # Assembly-dependent options
 **Assembly-Dependent Availability:**
 
 For **PA/EA Assembly** (limited to):
-- **JACOBI**: Diagonal scaling, GPU-compatible (automatic selection)
+- **JACOBI**: Diagonal scaling, GPU-compatible (the default; other values fall back to it)
+- **BLOCK_JACOBI**: Inverse of each node's 3x3 block, GPU-compatible
 
 For **FULL Assembly** (all options available):
 - **JACOBI**: Diagonal scaling
@@ -522,6 +523,13 @@ For **FULL Assembly** (all options available):
 - **Assembly**: Works with PA, EA, and FULL
 - **GPU**: Fully GPU-compatible
 - **Use case**: Default for PA/EA assembly, baseline option
+
+**BLOCK_JACOBI** (Nodal 3x3 Block Jacobi, PA/EA only):
+- **Characteristics**: Inverts each node's 3x3 block of the tangent, so the coupling between a
+  node's three displacement components is kept; set up once per Newton iteration (one 3x3
+  inverse per node)
+- **GPU**: Fully GPU-compatible
+- **Use case**: When the components of a node are strongly coupled; otherwise close to JACOBI
 
 **AMG** (Algebraic Multigrid):
 - **Characteristics**: Fewer iterations but expensive setup, can fail on some problems
@@ -561,7 +569,7 @@ For **Multi-Material Systems**:
 - AMG may struggle with material interfaces
 
 **Performance Tips**:
-- PA/EA assembly automatically uses JACOBI
+- PA/EA assembly uses JACOBI or BLOCK_JACOBI
 - If JACOBI convergence is too slow with FULL assembly, try ILU → L1GS → CHEBYSHEV
 - AMG has high setup cost but fewer iterations
 - Multi-material systems often benefit from experimenting with different preconditioners

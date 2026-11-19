@@ -171,7 +171,35 @@ public:
      */
     void Setup(const mfem::Vector& diag);
 
+    /**
+     * @brief Switch to nodal block Jacobi: invert each node's 3x3 block of the operator.
+     *
+     * @param shifted the node blocks of the operator as three true-dof vectors one after the
+     *        other (size 3 ndofs): shifted(s ndofs + tdof(i, c)) = B_i(c, (c + s) mod 3), B_i
+     *        the 3x3 block of node i, tdof(i, c) its component c
+     * @param byvdim true-dof ordering of the space (tdof(i, c) = 3 i + c, else i + ndofs/3 c)
+     *
+     * @details Mult then applies y = damping B_i^-1 r node by node: the coupling between a
+     * node's three components, which the diagonal leaves out, is kept. Essential true dofs keep
+     * the identity: their row and column of B_i are replaced by those of the identity before
+     * the inversion. Setup() switches back to the diagonal. Cheap to set up (one 3x3 inverse
+     * per node) and runs on the device.
+     */
+    void SetupBlocks(const mfem::Vector& shifted, const bool byvdim);
+
 private:
+    /** @brief Whether Mult applies the 3x3 node block inverses (SetupBlocks) */
+    bool m_use_blocks = false;
+
+    /** @brief Node block inverses (SetupBlocks), entry (c, d) of node i at 9 i + c + 3 d */
+    mfem::Vector m_binv;
+
+    /** @brief True-dof ordering by vector dimension (SetupBlocks) */
+    bool m_blocks_byvdim = false;
+
+    /** @brief Essential true dofs marked 1 (SetupBlocks) */
+    mfem::Array<int> m_ess_mark;
+
     /** @brief Total number of degrees of freedom in the system */
     const int ndofs;
 

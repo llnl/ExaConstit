@@ -60,6 +60,16 @@ protected:
     /** @brief Diagonal vector for Jacobian preconditioning operations */
     mutable mfem::Vector diag;
 
+    /** @brief Use the nodal 3x3 block Jacobi preconditioner (preconditioner BLOCK_JACOBI) */
+    bool m_block_jacobi = false;
+
+    /** @brief Node blocks of the gradient as three shifted diagonals: element, local and
+     *  true-dof vectors (block Jacobi only) */
+    mutable mfem::Vector m_node_blocks_e, m_node_blocks_l, m_node_blocks_t;
+
+    /** @brief Recompute the PA / EA preconditioner (Jacobi or block Jacobi) for the gradient */
+    void UpdatePreconditioner() const;
+
     /** @brief Shape function derivatives at quadrature points for element operations */
     mutable mfem::Vector qpts_dshape;
 

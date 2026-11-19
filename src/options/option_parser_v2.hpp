@@ -108,12 +108,13 @@ enum class NonlinearSolverType {
  * @brief Enumeration for preconditioner types
  */
 enum class PreconditionerType {
-    JACOBI,    /**< Jacobi preconditioner */
-    AMG,       /**< Algebraic multigrid preconditioner (Full assembly only) */
-    ILU,       /**< Incomplete LU factorization preconditioner (Full assembly only) */
-    L1GS,      /**< l1-scaled block Gauss-Seidel/SSOR preconditioner (Full assembly only) */
-    CHEBYSHEV, /**< Chebyshev preconditioner (Full assembly only) */
-    NOTYPE     /**< Uninitialized or invalid preconditioner type */
+    JACOBI,       /**< Jacobi preconditioner */
+    BLOCK_JACOBI, /**< Nodal 3x3 block Jacobi preconditioner (PA and EA assembly only) */
+    AMG,          /**< Algebraic multigrid preconditioner (Full assembly only) */
+    ILU,          /**< Incomplete LU factorization preconditioner (Full assembly only) */
+    L1GS,         /**< l1-scaled block Gauss-Seidel/SSOR preconditioner (Full assembly only) */
+    CHEBYSHEV,    /**< Chebyshev preconditioner (Full assembly only) */
+    NOTYPE        /**< Uninitialized or invalid preconditioner type */
 };
 
 /**
@@ -985,6 +986,17 @@ struct SolverOptions {
      * run. When false the results are the same from run to run.
      */
     bool ea_atomic_sums = false;
+
+    /**
+     * @brief Apply the EA gradient through a node-block matrix summed from the element matrices
+     *
+     * Only used with `EA` assembly. After the element matrices are built (once per Newton
+     * iteration) the 3x3 blocks that elements sharing a node pair hold for that pair are
+     * summed into one block of a sparse matrix of the local DOFs, and every Krylov iteration
+     * applies that matrix: the same operator with fewer bytes to read and no element
+     * gather/scatter. Deterministic; results differ from the element-wise product by rounding.
+     */
+    bool ea_node_blocks = false;
 
     /**
      * @brief Runtime execution model for computations

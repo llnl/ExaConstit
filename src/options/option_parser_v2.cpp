@@ -873,7 +873,9 @@ void ExaOptions::print_solver_options() const {
         break;
     case AssemblyType::EA:
         std::cout << "Element assembly\n";
-        if (solvers.ea_atomic_sums && solvers.rtmodel == RTModel::GPU) {
+        if (solvers.ea_node_blocks) {
+            std::cout << "  Gradient: node-block matrix summed from the element matrices\n";
+        } else if (solvers.ea_atomic_sums && solvers.rtmodel == RTModel::GPU) {
             std::cout << "  Element sums: GPU atomics (not reproducible run to run)\n";
         }
         break;
@@ -936,6 +938,9 @@ void ExaOptions::print_solver_options() const {
     switch (solvers.linear_solver.preconditioner) {
     case PreconditionerType::JACOBI:
         std::cout << "Jacobi\n";
+        break;
+    case PreconditionerType::BLOCK_JACOBI:
+        std::cout << "Block Jacobi (3x3 node blocks)\n";
         break;
     case PreconditionerType::AMG:
         std::cout << "AMG\n";

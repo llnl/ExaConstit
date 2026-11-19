@@ -65,8 +65,7 @@ void ApplyTangentPAHexKernel(const int nelems,
                              const double* weights,
                              const double* nbar,
                              const bool transpose,
-                             const double* x,
-                             double* y) {
+                             const exaconstit::kernel::ElementIO io) {
     static_assert(D1D <= Q1D, "the D1D x D1D loops run on the Q1D x Q1D thread tile");
     constexpr int NNODES = D1D * D1D * D1D;
     constexpr int NQPTS = Q1D * Q1D * Q1D;
@@ -77,9 +76,7 @@ void ApplyTangentPAHexKernel(const int nelems,
     const auto JAC = ColumnMajorView(jacobian, 9, NQPTS, nelems);
     const auto TAN = ColumnMajorView(tangent, 36, NQPTS, nelems);
     const auto WTS = ColumnMajorView(weights, NQPTS);
-    const auto XE = ColumnMajorView(x, NNODES, 3, nelems);
     const auto NBAR = ColumnMajorView(nbar, NNODES, 3, nelems);
-    auto YE = ColumnMajorView(y, NNODES, 3, nelems);
     mfem::forall_2D_batch(nelems, Q1D, Q1D, NBZ, [=] MFEM_HOST_DEVICE(int i_elems) {
         // NBAR is captured here, outside the if constexpr blocks that use it (nvcc does not
         // allow an extended lambda to capture a variable there first)
@@ -117,7 +114,7 @@ void ApplyTangentPAHexKernel(const int nelems,
                     const int lex = ax + D1D * (ay + D1D * az);
                     const int a = dof_map ? dof_map[lex] : lex;
                     for (int c = 0; c < 3; c++) {
-                        X[c][az][ay][ax] = XE(a, c, i_elems);
+                        X[c][az][ay][ax] = io.Input(a, c, i_elems);
                         if constexpr (BBAR) {
                             tr_sum += NBAR(a, c, i_elems) * X[c][az][ay][ax];
                         }
@@ -288,7 +285,7 @@ void ApplyTangentPAHexKernel(const int nelems,
                         if constexpr (BBAR) {
                             sum += p_bar * NBAR(a, c, i_elems);
                         }
-                        YE(a, c, i_elems) += sum;
+                        io.Output(a, c, i_elems, sum);
                     }
                 }
             }
@@ -309,8 +306,7 @@ void ApplyTangentPAHexOrder(const int nelems,
                             const double* weights,
                             const double* nbar,
                             const bool transpose,
-                            const double* x,
-                            double* y) {
+                            const exaconstit::kernel::ElementIO& io) {
     if (nbar) {
         ApplyTangentPAHexKernel<D1D, D1D, NBZ, true>(nelems,
                                                      maps.B.Read(),
@@ -321,8 +317,7 @@ void ApplyTangentPAHexOrder(const int nelems,
                                                      weights,
                                                      nbar,
                                                      transpose,
-                                                     x,
-                                                     y);
+                                                     io);
     } else {
         ApplyTangentPAHexKernel<D1D, D1D, NBZ, false>(nelems,
                                                       maps.B.Read(),
@@ -333,8 +328,7 @@ void ApplyTangentPAHexOrder(const int nelems,
                                                       weights,
                                                       nullptr,
                                                       transpose,
-                                                      x,
-                                                      y);
+                                                      io);
     }
 }
 
@@ -343,6 +337,13 @@ void ApplyTangentPAHexOrder(const int nelems,
 namespace exaconstit {
 namespace kernel {
 
+bool ApplyTangentPAHexSupports(const mfem::FiniteElement& el, const mfem::IntegrationRule& ir) {
+    const int order = el.GetOrder();
+    return el.GetGeomType() == mfem::Geometry::CUBE &&
+           dynamic_cast<const mfem::TensorBasisElement*>(&el) != nullptr && order >= 1 &&
+           order <= 2 && ir.GetNPoints() == (order + 1) * (order + 1) * (order + 1);
+}
+
 bool ApplyTangentPAHex(const mfem::FiniteElement& el,
                        const mfem::IntegrationRule& ir,
                        const int nelems,
@@ -350,14 +351,12 @@ bool ApplyTangentPAHex(const mfem::FiniteElement& el,
                        const double* tangent,
                        const double* nbar,
                        const bool transpose,
-                       const double* x,
-                       double* y) {
-    const auto* tensor_el = dynamic_cast<const mfem::TensorBasisElement*>(&el);
-    const int order = el.GetOrder();
-    if (el.GetGeomType() != mfem::Geometry::CUBE || tensor_el == nullptr || order < 1 ||
-        order > 2 || ir.GetNPoints() != (order + 1) * (order + 1) * (order + 1)) {
+                       const ElementIO& io) {
+    if (!ApplyTangentPAHexSupports(el, ir)) {
         return false;
     }
+    const auto* tensor_el = dynamic_cast<const mfem::TensorBasisElement*>(&el);
+    const int order = el.GetOrder();
     const mfem::DofToQuad& maps = el.GetDofToQuad(ir, mfem::DofToQuad::TENSOR);
     const mfem::Array<int>& dof_map = tensor_el->GetDofMap();
     const int* d_dof_map = dof_map.Size() > 0 ? dof_map.Read() : nullptr;
@@ -365,10 +364,10 @@ bool ApplyTangentPAHex(const mfem::FiniteElement& el,
     // Elements per block: blocks of 2 x 2 x 8 = 32 and 3 x 3 x 7 = 63 threads
     if (order == 1) {
         ApplyTangentPAHexOrder<2, 8>(
-            nelems, maps, d_dof_map, jacobian, tangent, weights, nbar, transpose, x, y);
+            nelems, maps, d_dof_map, jacobian, tangent, weights, nbar, transpose, io);
     } else {
         ApplyTangentPAHexOrder<3, 7>(
-            nelems, maps, d_dof_map, jacobian, tangent, weights, nbar, transpose, x, y);
+            nelems, maps, d_dof_map, jacobian, tangent, weights, nbar, transpose, io);
     }
     return true;
 }

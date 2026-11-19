@@ -29,6 +29,8 @@ const mfem::IntegrationRule& ExaNLFIntegrator::SetupGeometry(const mfem::FiniteE
     nqpts = ir->GetNPoints();
     nnodes = el.GetDof();
     nelems = fes.GetNE();
+    m_ndofs = fes.GetNDofs();
+    m_byvdim = (fes.GetOrdering() == mfem::Ordering::byVDIM);
 
     MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
 

@@ -68,6 +68,7 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
     } else if (assembly == AssemblyType::EA) {
         h_form->SetAssemblyLevel(mfem::AssemblyLevel::ELEMENT, mfem::ElementDofOrdering::NATIVE);
         h_form->UseAtomicElementSums(options.solvers.ea_atomic_sums);
+        h_form->UseNodeBlockGradient(options.solvers.ea_node_blocks);
         diag.SetSize(loc_fe_space->GetTrueVSize(), mfem::Device::GetMemoryType());
         diag.UseDevice(true);
         diag = 1.0;
@@ -83,6 +84,18 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
     const mfem::ElementDofOrdering ordering = mfem::ElementDofOrdering::NATIVE;
     // const ElementDofOrdering ordering = ElementDofOrdering::LEXICOGRAPHIC;
     elem_restrict_lex = loc_fe_space->GetElementRestriction(ordering);
+
+    m_block_jacobi = (assembly != AssemblyType::FULL &&
+                      options.solvers.linear_solver.preconditioner ==
+                          PreconditionerType::BLOCK_JACOBI);
+    if (m_block_jacobi) {
+        m_node_blocks_e.SetSize(3 * elem_restrict_lex->Height(), mfem::Device::GetMemoryType());
+        m_node_blocks_l.SetSize(3 * P->Height(), mfem::Device::GetMemoryType());
+        m_node_blocks_t.SetSize(3 * P->Width(), mfem::Device::GetMemoryType());
+        m_node_blocks_e.UseDevice(true);
+        m_node_blocks_l.UseDevice(true);
+        m_node_blocks_t.UseDevice(true);
+    }
 
     el_x.SetSize(elem_restrict_lex->Height(), mfem::Device::GetMemoryType());
     el_x.UseDevice(true);
@@ -271,12 +284,41 @@ void NonlinearMechOperator::UpdateEndCoords(const mfem::Vector& vel) const {
     m_sim_state->UpdateNodalEndCoords();
 }
 
+// Recompute the PA / EA preconditioner (Jacobi or nodal block Jacobi) for the current gradient
+// (FULL uses hypre's preconditioners, prec_oper is not set then)
+void NonlinearMechOperator::UpdatePreconditioner() const {
+    if (prec_oper && m_block_jacobi) {
+        // The 3x3 node blocks of the new gradient: element blocks from the integrator, summed
+        // over the elements (element restriction transpose) and the ranks (prolongation
+        // transpose), as three shifted diagonals
+        const int esize = elem_restrict_lex->Height();
+        const int lsize = P->Height();
+        const int tsize = P->Width();
+        m_node_blocks_e = 0.0;
+        stress_integrator->AssembleGradNodeBlocks(m_node_blocks_e);
+        // block_e/l/t alias the device-valid m_node_blocks_* (never touched on the host), so
+        // the device writes through them are what SetupBlocks reads
+        for (int s = 0; s < 3; s++) {
+            mfem::Vector block_e(m_node_blocks_e, s * esize, esize);
+            mfem::Vector block_l(m_node_blocks_l, s * lsize, lsize);
+            mfem::Vector block_t(m_node_blocks_t, s * tsize, tsize);
+            elem_restrict_lex->MultTranspose(block_e, block_l);
+            P->MultTranspose(block_l, block_t);
+        }
+        prec_oper->SetupBlocks(m_node_blocks_t,
+                               m_sim_state->GetMeshParFiniteElementSpace()->GetOrdering() ==
+                                   mfem::Ordering::byVDIM);
+    } else if (prec_oper) {
+        jacobian->AssembleDiagonal(diag);
+        prec_oper->Setup(diag);
+    }
+}
+
 // Compute the Jacobian from the nonlinear form
 mfem::Operator& NonlinearMechOperator::GetGradient(const mfem::Vector& x) const {
     CALI_CXX_MARK_SCOPE("mechop_getgrad");
     jacobian = &h_form->GetGradient(x);
-    // Reset our preconditioner operator aka recompute the diagonal for our jacobi.
-    jacobian->AssembleDiagonal(diag);
+    UpdatePreconditioner();
     return *jacobian;
 }
 
@@ -302,6 +344,8 @@ mfem::Operator& NonlinearMechOperator::GetUpdateBCsAction(const mfem::Vector& k,
     h_form->SetEssentialTrueDofs(ess_tdof_list);
     h_form->Mult(k, resid);
     jacobian = &h_form->GetGradient(x);
+    // the BC update's linear solve uses the preconditioner too
+    UpdatePreconditioner();
     CALI_MARK_END("mechop_h_form_LocalGrad");
 
     {

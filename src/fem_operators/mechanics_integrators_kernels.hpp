@@ -109,6 +109,64 @@ MFEM_HOST_DEVICE constexpr int ThreadSlots() {
 }
 
 /**
+ * @brief Where a PA tangent kernel reads its element input and puts its element output.
+ *
+ * @details Two modes, chosen by the caller (ApplyTangent or ApplyTangentRestricted in
+ * mechanics_integrators_pa.cpp):
+ * - EVECTOR: the MFEM PA interface, input E-vector x_e(a, c, e), output y_e(a, c, e) += value;
+ * - GATHER_SCATTER (host backends only): input gathered from the L-vector through the element
+ *   restriction's gather map, output added into the L-vector; the elements run one after the
+ *   other, so each L-vector entry sums its element contributions in element order, as
+ *   ElementRestriction::MultTranspose does.
+ * Element node a of element e is L-vector dof gather_map(a, e) (negative values: -1 - dof,
+ * with a sign change). Each kernel reads every element input entry and writes every element
+ * output entry once.
+ */
+struct ElementIO {
+    enum class Mode { EVECTOR, GATHER_SCATTER };
+    using View2 = RAJA::View<const double, RAJA::Layout<2, RAJA::Index_type, 0>>;
+    using View3 = RAJA::View<const double, RAJA::Layout<3, RAJA::Index_type, 0>>;
+    using OutView2 = RAJA::View<double, RAJA::Layout<2, RAJA::Index_type, 0>>;
+    using OutView3 = RAJA::View<double, RAJA::Layout<3, RAJA::Index_type, 0>>;
+    using MapView = RAJA::View<const int, RAJA::Layout<2, RAJA::Index_type, 0>>;
+
+    Mode mode;
+    View3 x_e;          ///< EVECTOR input (nnodes, 3, nelems)
+    OutView3 y_e;       ///< EVECTOR output (nnodes, 3, nelems)
+    View2 x_l;          ///< GATHER_SCATTER input L-vector, (ndofs, 3) or (3, ndofs) when byvdim
+    OutView2 y_l;       ///< GATHER_SCATTER output L-vector, same layout as x_l
+    MapView gather_map; ///< (nnodes, nelems)
+    bool byvdim;        ///< L-vectors ordered by vector dimension
+
+    /// L-vector dof of node a of element e and its sign
+    MFEM_HOST_DEVICE inline int Dof(const int a, const int e, double& sign) const {
+        const int g = gather_map(a, e);
+        sign = (g >= 0) ? 1.0 : -1.0;
+        return (g >= 0) ? g : -1 - g;
+    }
+    /// Component c of the element input at node a of element e
+    MFEM_HOST_DEVICE inline double Input(const int a, const int c, const int e) const {
+        if (mode == Mode::EVECTOR) {
+            return x_e(a, c, e);
+        }
+        double sign;
+        const int l = Dof(a, e, sign);
+        return sign * (byvdim ? x_l(c, l) : x_l(l, c));
+    }
+    /// Put value, component c of the element output at node a of element e
+    MFEM_HOST_DEVICE inline void
+    Output(const int a, const int c, const int e, const double value) const {
+        if (mode == Mode::EVECTOR) {
+            y_e(a, c, e) += value;
+        } else {
+            double sign;
+            const int l = Dof(a, e, sign);
+            (byvdim ? y_l(c, l) : y_l(l, c)) += sign * value;
+        }
+    }
+};
+
+/**
  * @brief Voigt index of the symmetric pair (i, j): xx, yy, zz, yz, xz, xy = 0, ..., 5
  */
 MFEM_HOST_DEVICE constexpr int VoigtIndex(const int i, const int j) {
