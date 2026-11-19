@@ -29,14 +29,13 @@ void ReorderJacobians(const int nqpts, const int nelems, const double* geom_j, d
     RAJA::Layout<DIM4> layout_geom = RAJA::make_permuted_layout({{nqpts, dim, dim, nelems}}, perm4);
     RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> geom_j_view(geom_j,
                                                                                   layout_geom);
-    mfem::forall(nelems, [=] MFEM_HOST_DEVICE(int i) {
-        for (int j = 0; j < nqpts; j++) {
-            for (int k = 0; k < dim; k++) {
-                for (int l = 0; l < dim; l++) {
-                    J(l, k, j, i) = geom_j_view(j, l, k, i);
-                }
-            }
-        }
+    // One thread per output entry, in output order, so that the writes are contiguous
+    mfem::forall(nelems * nqpts * dim * dim, [=] MFEM_HOST_DEVICE(int idx) {
+        const int l = idx % dim;
+        const int k = (idx / dim) % dim;
+        const int j = (idx / (dim * dim)) % nqpts;
+        const int i = idx / (dim * dim * nqpts);
+        J(l, k, j, i) = geom_j_view(j, l, k, i);
     });
 }
 

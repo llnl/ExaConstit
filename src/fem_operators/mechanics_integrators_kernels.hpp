@@ -311,7 +311,8 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void BBarShift(const int nnodes,
  *
  * @param tangent tangent at the point (tangent_stiffness layout)
  * @param grad_a ScaledShapeGradient of the test node
- * @param shift_a BBarShift of the test node (zero for the standard integrator)
+ * @tparam BBAR false for the standard integrator: shift_a is not used
+ * @param shift_a BBarShift of the test node (used only with BBAR)
  * @param scale w / det(J) at the point
  * @param[out] node_tangent node_tangent[c][v] = scale * sum_u b_a,c[u] C_voigt(u, v), where
  *        b_a,c is the (det(J)-scaled) Voigt strain of a unit motion of the test node in
@@ -321,6 +322,7 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void BBarShift(const int nnodes,
  * @details With the trial node's strain b_b,d, the 3x3 block of K_e is
  * block[c][d] = sum_v node_tangent[c][v] b_b,d[v] (AddTangentBlock).
  */
+template <bool BBAR = true>
 MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void TestNodeTangent(const double* tangent,
                                                                 const double grad_a[3],
                                                                 const double shift_a[3],
@@ -329,10 +331,13 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void TestNodeTangent(const double* ta
     for (int c = 0; c < 3; c++) {
         for (int v = 0; v < 6; v++) {
             const double* column = tangent + 6 * v;
-            node_tangent[c][v] = scale * (grad_a[0] * column[VoigtIndex(c, 0)] +
-                                          grad_a[1] * column[VoigtIndex(c, 1)] +
-                                          grad_a[2] * column[VoigtIndex(c, 2)] +
-                                          shift_a[c] * (column[0] + column[1] + column[2]));
+            double sum = grad_a[0] * column[VoigtIndex(c, 0)] +
+                         grad_a[1] * column[VoigtIndex(c, 1)] +
+                         grad_a[2] * column[VoigtIndex(c, 2)];
+            if constexpr (BBAR) {
+                sum += shift_a[c] * (column[0] + column[1] + column[2]);
+            }
+            node_tangent[c][v] = scale * sum;
         }
     }
 }
@@ -343,11 +348,13 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void TestNodeTangent(const double* ta
  *
  * @param node_tangent TestNodeTangent of the test node at the point
  * @param grad_b ScaledShapeGradient of the trial node
- * @param shift_b BBarShift of the trial node (zero for the standard integrator)
+ * @tparam BBAR false for the standard integrator: shift_b is not used
+ * @param shift_b BBarShift of the trial node (used only with BBAR)
  * @param[in,out] block block[c][d] += sum_v node_tangent[c][v] b_b,d[v]: row (test node,
  *        component c), column (trial node, component d) of K_e, with b_b,d the strain of
  *        TestNodeTangent for the trial node
  */
+template <bool BBAR = true>
 MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void AddTangentBlock(const double node_tangent[3][6],
                                                                 const double grad_b[3],
                                                                 const double shift_b[3],
@@ -355,9 +362,13 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE void AddTangentBlock(const double nod
     for (int c = 0; c < 3; c++) {
         const double normal_sum = node_tangent[c][0] + node_tangent[c][1] + node_tangent[c][2];
         for (int d = 0; d < 3; d++) {
-            block[c][d] += node_tangent[c][VoigtIndex(d, 0)] * grad_b[0] +
-                           node_tangent[c][VoigtIndex(d, 1)] * grad_b[1] +
-                           node_tangent[c][VoigtIndex(d, 2)] * grad_b[2] + shift_b[d] * normal_sum;
+            double sum = node_tangent[c][VoigtIndex(d, 0)] * grad_b[0] +
+                         node_tangent[c][VoigtIndex(d, 1)] * grad_b[1] +
+                         node_tangent[c][VoigtIndex(d, 2)] * grad_b[2];
+            if constexpr (BBAR) {
+                sum += shift_b[d] * normal_sum;
+            }
+            block[c][d] += sum;
         }
     }
 }

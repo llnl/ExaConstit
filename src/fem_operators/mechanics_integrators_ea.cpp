@@ -42,9 +42,13 @@ namespace {
 // K^T, which matters because the material tangent is not symmetric. The thread index runs over
 // the trial chunks fastest, so neighboring GPU threads write neighboring entries.
 //
+// BBAR: nbar is given (B-bar) or not; as a template parameter the standard kernel skips the
+// B-bar shift terms, which are zero for it (the blocks are bitwise the same for finite
+// tangents).
+//
 // Layouts: see mechanics_integrators_kernels.hpp.
 // -----------------------------------------------------------------------------
-template <int TRIAL_CHUNK>
+template <int TRIAL_CHUNK, bool BBAR>
 void AssembleTangentEAChunks(const int nqpts,
                              const int nelems,
                              const int nnodes,
@@ -82,18 +86,24 @@ void AssembleTangentEAChunks(const int nqpts,
             const double* dshape_q = &DS(0, 0, j_qpts);
             double adj[9];
             const double detJ = exaconstit::kernel::Adjugate3D(&J(0, j_qpts, i_elems), adj);
-            double grad_a[3], shift_a[3];
+            double grad_a[3], shift_a[3] = {0.0, 0.0, 0.0};
             exaconstit::kernel::ScaledShapeGradient(nnodes, a, dshape_q, adj, grad_a);
-            exaconstit::kernel::BBarShift(nnodes, a, nbar_e, detJ, grad_a, shift_a);
+            if constexpr (BBAR) {
+                exaconstit::kernel::BBarShift(nnodes, a, nbar_e, detJ, grad_a, shift_a);
+            }
             double node_tangent[3][6];
-            exaconstit::kernel::TestNodeTangent(
+            exaconstit::kernel::TestNodeTangent<BBAR>(
                 &T(0, j_qpts, i_elems), grad_a, shift_a, W(j_qpts) / detJ, node_tangent);
             for (int ib = 0; ib < nb; ib++) {
-                double grad_b[3], shift_b[3];
+                double grad_b[3], shift_b[3] = {0.0, 0.0, 0.0};
                 exaconstit::kernel::ScaledShapeGradient(
                     nnodes, b_begin + ib, dshape_q, adj, grad_b);
-                exaconstit::kernel::BBarShift(nnodes, b_begin + ib, nbar_e, detJ, grad_b, shift_b);
-                exaconstit::kernel::AddTangentBlock(node_tangent, grad_b, shift_b, blocks[ib]);
+                if constexpr (BBAR) {
+                    exaconstit::kernel::BBarShift(
+                        nnodes, b_begin + ib, nbar_e, detJ, grad_b, shift_b);
+                }
+                exaconstit::kernel::AddTangentBlock<BBAR>(
+                    node_tangent, grad_b, shift_b, blocks[ib]);
             }
         }
         for (int ib = 0; ib < nb; ib++) {
@@ -122,12 +132,18 @@ void AssembleTangentEA(const int nqpts,
                        const double* weights,
                        const double* nbar,
                        double* ea_data) {
-    if (mfem::Device::Allows(mfem::Backend::DEVICE_MASK)) {
-        AssembleTangentEAChunks<9>(
-            nqpts, nelems, nnodes, dshape, jacobian, tangent, weights, nbar, ea_data);
+    const bool device = mfem::Device::Allows(mfem::Backend::DEVICE_MASK);
+    const auto run = [&](auto kernel) {
+        kernel(nqpts, nelems, nnodes, dshape, jacobian, tangent, weights, nbar, ea_data);
+    };
+    if (device && nbar) {
+        run(AssembleTangentEAChunks<9, true>);
+    } else if (device) {
+        run(AssembleTangentEAChunks<9, false>);
+    } else if (nbar) {
+        run(AssembleTangentEAChunks<27, true>);
     } else {
-        AssembleTangentEAChunks<27>(
-            nqpts, nelems, nnodes, dshape, jacobian, tangent, weights, nbar, ea_data);
+        run(AssembleTangentEAChunks<27, false>);
     }
 }
 
