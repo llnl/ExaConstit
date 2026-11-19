@@ -104,23 +104,25 @@ void MechOperatorJacobiSmoother::Mult(const mfem::Vector& x, mfem::Vector& y) co
     MFEM_ASSERT(x.Size() == ndofs, "invalid input vector");
     MFEM_ASSERT(y.Size() == ndofs, "invalid output vector");
 
-    if (iterative_mode && oper) {
-        oper->Mult(y, residual);         // r = A x
-        subtract(x, residual, residual); // r = b - A x
-    } else {
-        residual = x;
-        y.UseDevice(true);
-        y = 0.0;
+    // Iterative mode: y += M^-1 (x - A y). Otherwise y = M^-1 x in one pass (no copy of x and
+    // no zeroing of y first)
+    const bool iterative = iterative_mode && oper;
+    if (iterative) {
+        oper->Mult(y, residual);         // r = A y
+        subtract(x, residual, residual); // r = x - A y
     }
+    const mfem::Vector& r_vec = iterative ? residual : x;
+    y.UseDevice(true);
     if (m_use_blocks) {
         using exaconstit::kernel::ColumnMajorView;
         const int nnodes = ndofs / 3;
         const bool byvdim = m_blocks_byvdim;
         const auto binv = ColumnMajorView(m_binv.Read(), 3, 3, nnodes);
-        const auto r_nodes = ColumnMajorView(residual.Read(), nnodes, 3);
-        const auto r_vdim = ColumnMajorView(residual.Read(), 3, nnodes);
-        auto y_nodes = ColumnMajorView(y.ReadWrite(), nnodes, 3);
-        auto y_vdim = ColumnMajorView(y.ReadWrite(), 3, nnodes);
+        const auto r_nodes = ColumnMajorView(r_vec.Read(), nnodes, 3);
+        const auto r_vdim = ColumnMajorView(r_vec.Read(), 3, nnodes);
+        double* y_data = iterative ? y.ReadWrite() : y.Write();
+        auto y_nodes = ColumnMajorView(y_data, nnodes, 3);
+        auto y_vdim = ColumnMajorView(y_data, 3, nnodes);
         mfem::forall(nnodes, [=] MFEM_HOST_DEVICE(int i) {
             double r[3];
             for (int d = 0; d < 3; d++) {
@@ -128,15 +130,18 @@ void MechOperatorJacobiSmoother::Mult(const mfem::Vector& x, mfem::Vector& y) co
             }
             for (int c = 0; c < 3; c++) {
                 const double v = binv(c, 0, i) * r[0] + binv(c, 1, i) * r[1] + binv(c, 2, i) * r[2];
-                (byvdim ? y_vdim(c, i) : y_nodes(i, c)) += v;
+                double& y_c = byvdim ? y_vdim(c, i) : y_nodes(i, c);
+                y_c = iterative ? y_c + v : v;
             }
         });
         return;
     }
-    auto DI = dinv.Read();
-    auto R = residual.Read();
-    auto Y = y.ReadWrite();
+    using exaconstit::kernel::ColumnMajorView;
+    const auto dinv_view = ColumnMajorView(dinv.Read(), ndofs);
+    const auto r_view = ColumnMajorView(r_vec.Read(), ndofs);
+    auto y_view = ColumnMajorView(iterative ? y.ReadWrite() : y.Write(), ndofs);
     mfem::forall(ndofs, [=] MFEM_HOST_DEVICE(int i) {
-        Y[i] += DI[i] * R[i];
+        const double v = dinv_view(i) * r_view(i);
+        y_view(i) = iterative ? y_view(i) + v : v;
     });
 }

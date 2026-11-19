@@ -89,8 +89,10 @@ public:
      * The method supports both direct and iterative application modes.
      *
      * Application modes:
-     * - Direct mode (iterative_mode=false): y = dinv .* x
-     * - Iterative mode (iterative_mode=true): y += dinv .* (x - A*y)
+     * - Direct mode (iterative_mode=false): y = M^-1 x (dinv .* x, or the SetupBlocks node
+     *   blocks), written in one pass; earlier contents of y are ignored and y may alias x
+     * - Iterative mode (iterative_mode=true): y += M^-1 (x - A*y), M the diagonal or the 3x3
+     *   node blocks, with the residual work vector
      *
      * Direct mode application:
      * - Simple diagonal scaling of input vector
