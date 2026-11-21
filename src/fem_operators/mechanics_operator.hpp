@@ -60,14 +60,40 @@ protected:
     /** @brief Diagonal vector for Jacobian preconditioning operations */
     mutable mfem::Vector diag;
 
-    /** @brief Use the nodal 3x3 block Jacobi preconditioner (preconditioner BLOCK_JACOBI) */
+    /**
+     * @brief Whether the PA/EA preconditioner is the nodal 3x3 block Jacobi smoother
+     *
+     * @details Set by `[Solvers.Krylov] preconditioner = "BLOCK_JACOBI"` with EA or PA assembly.
+     */
     bool m_block_jacobi = false;
 
-    /** @brief Node blocks of the gradient as three shifted diagonals: element, local and
-     *  true-dof vectors (block Jacobi only) */
-    mutable mfem::Vector m_node_blocks_e, m_node_blocks_l, m_node_blocks_t;
+    /**
+     * @brief The 3x3 node blocks of the gradient as E-vectors (block Jacobi only)
+     *
+     * @details Three E-vectors one after another, one per shifted diagonal s = 0, 1, 2: entry
+     * (node a, component c) of shift s holds K_e(a c, a (c + s) mod 3), the coupling of
+     * component (c + s) mod 3 of node a to its component c. Shift 0 is the diagonal.
+     */
+    mutable mfem::Vector m_node_blocks_e;
 
-    /** @brief Recompute the PA / EA preconditioner (Jacobi or block Jacobi) for the gradient */
+    /** @brief m_node_blocks_e summed over the elements: three L-vectors (block Jacobi only) */
+    mutable mfem::Vector m_node_blocks_l;
+
+    /** @brief m_node_blocks_l summed over the ranks: three T-vectors (block Jacobi only) */
+    mutable mfem::Vector m_node_blocks_t;
+
+    /**
+     * @brief Recompute the PA/EA preconditioner for the current gradient
+     *
+     * @details Called after every gradient assembly (GetGradient() and GetUpdateBCsAction()).
+     * With Jacobi it assembles the diagonal of the gradient. With block Jacobi it needs the
+     * 3x3 block B_n of every node n of the assembled gradient (the coupling of n's three
+     * velocity components). The integrator returns each element's contribution as three
+     * shifted diagonals (ExaNLFIntegrator::AssembleGradNodeBlocks()), which are summed over the
+     * elements and the ranks like the diagonal and handed to
+     * MechOperatorJacobiSmoother::SetupBlocks(). With FULL assembly hypre's preconditioners are
+     * used and this does nothing.
+     */
     void UpdatePreconditioner() const;
 
     /** @brief Shape function derivatives at quadrature points for element operations */
@@ -91,7 +117,7 @@ protected:
     /** @brief Pointer to current Jacobian operator for Newton-Raphson iterations */
     mutable mfem::Operator* jacobian;
 
-    /** @brief Jacobi preconditioner for iterative linear solvers */
+    /** @brief Jacobi or block Jacobi preconditioner of EA/PA assembly (null with FULL) */
     mutable std::shared_ptr<MechOperatorJacobiSmoother> prec_oper;
 
     /** @brief Element restriction operator for local-to-global degree of freedom mapping */
@@ -148,7 +174,8 @@ public:
      *
      * The method:
      * 1. Calls the underlying MFEM nonlinear form Jacobian computation
-     * 2. Assembles the diagonal for preconditioner updates
+     * 2. Updates the PA/EA preconditioner (UpdatePreconditioner(): the diagonal for JACOBI,
+     *    the 3x3 node blocks for BLOCK_JACOBI; nothing with FULL assembly)
      * 3. Returns reference to the assembled operator for linear solver use
      *
      * The Jacobian includes contributions from:
@@ -160,7 +187,6 @@ public:
      * explicit matrix formation while maintaining operator functionality.
      *
      * @note The returned operator is suitable for use with MFEM's iterative solvers
-     * @note Diagonal assembly enables efficient Jacobi preconditioning
      */
     virtual mfem::Operator& GetGradient(const mfem::Vector& x) const override;
 

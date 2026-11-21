@@ -627,25 +627,20 @@ grain_file = "grains.txt"
     # - "FULL" = build complete matrix (most memory, best for CPU-only problems)
     # - "PA" = partial assembly (least memory, best for higher-order p-refinement elements)
     # - "EA" = element assembly (less memory, best for large problems run on GPUs)
-    # CPU works with all options. On the GPU, FULL needs hypre built with GPU support and
-    # the JACOBI, AMG or CHEBYSHEV preconditioner
+    # The CPU and OPENMP rtmodels work with all three. FULL also runs with the GPU rtmodel
+    # when hypre is built with GPU support (an error otherwise), with the JACOBI, AMG or
+    # CHEBYSHEV preconditioner
     assembly = "FULL"
 
-    # ===== GPU Element Sums (EA assembly on the GPU only) =====
-    # true = the linear solver's operator adds each element's contribution with GPU
-    #        atomic additions: a faster operator, but the order of the additions, and so the
-    #        last digits of the results, change from run to run
-    # false = results are the same from run to run
-    ea_atomic_sums = false
-
-    # ===== EA Node Blocks (EA assembly only) =====
-    # true = after the element matrices are built (once per Newton iteration), the copies that
-    #        neighbouring elements hold of each node pair's 3x3 block are summed into one block
-    #        of a sparse matrix of the local DOFs, and the linear solver applies that matrix:
-    #        the same operator, read with fewer bytes and without the element gather/scatter
-    #        (most useful for tetrahedra). Results agree with false to rounding and are the
-    #        same from run to run
-    # false = the linear solver applies the element matrices one by one
+    # ===== EA Node Blocks (EA assembly only; ignored with a warning otherwise) =====
+    # true = once per Newton iteration, after the element matrices are built, the element
+    #        matrices are added into one sparse matrix with a 3x3 block for each pair of
+    #        neighboring nodes, and each Krylov iteration multiplies by that matrix instead of
+    #        by every element matrix. It is the same operator: results agree with false up to
+    #        rounding and are the same from run to run. Each Krylov iteration is usually
+    #        cheaper, most of all for low-order elements, at the cost of storing the sparse
+    #        matrix as well as the element matrices
+    # false = each Krylov iteration multiplies by the element matrices one by one
     ea_node_blocks = false
     
     # ===== Execution Model =====
@@ -694,30 +689,35 @@ grain_file = "grains.txt"
         # Preconditioner to accelerate convergence:
         # With multi-material systems you might find better convergence
         # properties by testing out different preconditioners
-        # EA/PA run with JACOBI or BLOCK_JACOBI (others fall back to JACOBI) as the full
-        # matrix is not constructed
+        # Which ones can be used depends on the assembly and rtmodel; any other choice is
+        # replaced by JACOBI with a warning:
+        #   EA or PA (no global matrix is formed): JACOBI, BLOCK_JACOBI
+        #   FULL with CPU or OPENMP: JACOBI, AMG, ILU, L1GS, CHEBYSHEV
+        #   FULL with GPU: JACOBI, AMG, CHEBYSHEV
         # - "JACOBI" = diagonal scaling (simple/fast, works everywhere but slow convergence)
-        # - "BLOCK_JACOBI" = EA/PA only: inverts each node's 3x3 block of the tangent (the
-        #   coupling of the node's three displacement components), cheap to set up, GPU ready
+        # - "BLOCK_JACOBI" = inverts each node's 3x3 block of the tangent stiffness (the
+        #   coupling of the node's three velocity components); cheap to set up, runs on the GPU
         # - "AMG" = Algebraic MultiGrid (fewer iterations but expensive setup, can fail on some problems)
         # - "ILU" = Incomplete factorization (good middle-ground, useful for multi-material systems)
         # - "L1GS" = advanced smoother (can help with multi-material systems with contrasting properties)
         # - "CHEBYSHEV" = polynomial smoother (good for problems with multiple material scales)
-        # Try ILU / L1GS / CHEBYSHEV if JACOBI convergence is too slow
+        # With FULL, try ILU / L1GS / CHEBYSHEV if JACOBI convergence is too slow
         preconditioner = "JACOBI"
         
         # Output verbosity (0 = quiet, 1+ = show iterations)
         print_level = 0
 
-        # Adapt the tolerance of each linear solve to how far Newton is from converging
-        # (Eisenstat-Walker forcing terms). The first Newton iteration of a time step is
-        # solved to max_rel_tol; the later ones tighten with the Newton convergence, down
-        # to rel_tol, and are never solved tighter than needed to reach the Newton
-        # tolerance. Newton convergence is still checked on the true residual, so the
-        # converged solution does not change, but far fewer linear iterations are spent
-        # early in each time step. Used by the NR and NRLS solvers (not TRDOG).
+        # Adapt the relative tolerance of each linear solve to how far Newton is from
+        # converging (Eisenstat-Walker forcing terms). The first Newton iteration of a time
+        # step uses max_rel_tol; the later ones tighten as the Newton residual drops, down to
+        # rel_tol, but never tighter than needed to reach the Newton tolerance. Newton
+        # convergence is still checked on the true residual, so the solution meets the same
+        # Newton tolerance, but it differs from a run with adaptive_rel_tol = false within
+        # that tolerance. Used by the NR and NRLS nonlinear solvers; ignored, with a warning,
+        # by TRDOG
         adaptive_rel_tol = false
-        # Loosest relative tolerance when adaptive_rel_tol = true (must be >= rel_tol)
+        # Loosest relative tolerance when adaptive_rel_tol = true. Must be at least rel_tol
+        # and less than 1 (an error otherwise)
         max_rel_tol = 1e-4
     
     # ===== Nonlinear Solver Settings =====

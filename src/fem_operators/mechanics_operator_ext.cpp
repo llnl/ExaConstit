@@ -36,16 +36,17 @@ void MechOperatorJacobiSmoother::Setup(const mfem::Vector& diag) {
     });
 }
 
-void MechOperatorJacobiSmoother::SetupBlocks(const mfem::Vector& shifted, const bool byvdim) {
+void MechOperatorJacobiSmoother::SetupBlocks(const mfem::Vector& node_blocks, const bool by_vdim) {
     MFEM_VERIFY(ndofs % 3 == 0, "block Jacobi needs a 3D vector space");
     using exaconstit::kernel::ColumnMajorView;
     m_use_blocks = true;
-    m_blocks_byvdim = byvdim;
+    m_by_vdim = by_vdim;
     const int nnodes = ndofs / 3;
     const double delta = damping;
-    m_binv.SetSize(9 * nnodes, mfem::Device::GetMemoryType());
-    m_binv.UseDevice(true);
-    // Essential true dofs marked 1
+    m_block_inverses.SetSize(9 * nnodes, mfem::Device::GetMemoryType());
+    m_block_inverses.UseDevice(true);
+    // Mark the essential true dofs. They are rebuilt at every call, which is cheap next to the
+    // block inverses, so that a change of the essential dofs needs no extra bookkeeping.
     m_ess_mark.SetSize(ndofs);
     m_ess_mark.UseDevice(true);
     {
@@ -58,25 +59,26 @@ void MechOperatorJacobiSmoother::SetupBlocks(const mfem::Vector& shifted, const 
             mark(ess(i)) = 1;
         });
     }
-    // True-dof vectors as (node, component) with the space's ordering: (nnodes, 3) by nodes,
-    // (3, nnodes) by vdim; shifted holds three of them
-    const auto shifted_nodes = ColumnMajorView(shifted.Read(), nnodes, 3, 3);
-    const auto shifted_vdim = ColumnMajorView(shifted.Read(), 3, nnodes, 3);
+    // A true-dof vector seen as (node, component): (nnodes, 3) when ordered by nodes, (3, nnodes)
+    // when ordered by vdim. node_blocks holds three such vectors, so its views have the shift
+    // as their last index.
+    const auto blocks_nodes = ColumnMajorView(node_blocks.Read(), nnodes, 3, 3);
+    const auto blocks_vdim = ColumnMajorView(node_blocks.Read(), 3, nnodes, 3);
     const auto mark_nodes = ColumnMajorView(m_ess_mark.Read(), nnodes, 3);
     const auto mark_vdim = ColumnMajorView(m_ess_mark.Read(), 3, nnodes);
-    auto binv = ColumnMajorView(m_binv.Write(), 3, 3, nnodes);
+    auto block_inverses = ColumnMajorView(m_block_inverses.Write(), 3, 3, nnodes);
     mfem::forall(nnodes, [=] MFEM_HOST_DEVICE(int i) {
-        // B(c, d) is entry c of shifted diagonal (d - c) mod 3
+        // Entry (c, d) of the block is entry c of shifted diagonal (d - c) mod 3
         double b[3][3];
         for (int c = 0; c < 3; c++) {
             for (int d = 0; d < 3; d++) {
-                const int sft = (d - c + 3) % 3;
-                b[c][d] = byvdim ? shifted_vdim(c, i, sft) : shifted_nodes(i, c, sft);
+                const int shift = (d - c + 3) % 3;
+                b[c][d] = by_vdim ? blocks_vdim(c, i, shift) : blocks_nodes(i, c, shift);
             }
         }
         // Essential dofs: identity row and column
         for (int c = 0; c < 3; c++) {
-            if (byvdim ? mark_vdim(c, i) : mark_nodes(i, c)) {
+            if (by_vdim ? mark_vdim(c, i) : mark_nodes(i, c)) {
                 for (int d = 0; d < 3; d++) {
                     b[c][d] = 0.0;
                     b[d][c] = 0.0;
@@ -84,17 +86,18 @@ void MechOperatorJacobiSmoother::SetupBlocks(const mfem::Vector& shifted, const 
                 b[c][c] = 1.0;
             }
         }
-        // Inverse by the adjugate (adj[3 m + k] = adj(b)(m, k)), scaled by the damping
-        double bt[9], adj[9];
+        // B^-1 = adj(B) / det(B), scaled by the damping. Adjugate3D reads B column-major and
+        // returns det(B).
+        double b_column_major[9], adj[3][3];
         for (int c = 0; c < 3; c++) {
             for (int d = 0; d < 3; d++) {
-                bt[c + 3 * d] = b[c][d]; // column-major, as Adjugate3D reads it
+                b_column_major[c + 3 * d] = b[c][d];
             }
         }
-        const double scale = delta / exaconstit::kernel::Adjugate3D(bt, adj);
+        const double scale = delta / exaconstit::kernel::Adjugate3D(b_column_major, adj);
         for (int c = 0; c < 3; c++) {
             for (int d = 0; d < 3; d++) {
-                binv(c, d, i) = scale * adj[3 * c + d];
+                block_inverses(c, d, i) = scale * adj[c][d];
             }
         }
     });
@@ -103,9 +106,9 @@ void MechOperatorJacobiSmoother::SetupBlocks(const mfem::Vector& shifted, const 
 void MechOperatorJacobiSmoother::Mult(const mfem::Vector& x, mfem::Vector& y) const {
     MFEM_ASSERT(x.Size() == ndofs, "invalid input vector");
     MFEM_ASSERT(y.Size() == ndofs, "invalid output vector");
+    using exaconstit::kernel::ColumnMajorView;
 
-    // Iterative mode: y += M^-1 (x - A y). Otherwise y = M^-1 x in one pass (no copy of x and
-    // no zeroing of y first)
+    // Iterative mode: y += M^-1 (x - A y). Direct mode: y = M^-1 x.
     const bool iterative = iterative_mode && oper;
     if (iterative) {
         oper->Mult(y, residual);         // r = A y
@@ -114,10 +117,9 @@ void MechOperatorJacobiSmoother::Mult(const mfem::Vector& x, mfem::Vector& y) co
     const mfem::Vector& r_vec = iterative ? residual : x;
     y.UseDevice(true);
     if (m_use_blocks) {
-        using exaconstit::kernel::ColumnMajorView;
         const int nnodes = ndofs / 3;
-        const bool byvdim = m_blocks_byvdim;
-        const auto binv = ColumnMajorView(m_binv.Read(), 3, 3, nnodes);
+        const bool by_vdim = m_by_vdim;
+        const auto block_inverses = ColumnMajorView(m_block_inverses.Read(), 3, 3, nnodes);
         const auto r_nodes = ColumnMajorView(r_vec.Read(), nnodes, 3);
         const auto r_vdim = ColumnMajorView(r_vec.Read(), 3, nnodes);
         double* y_data = iterative ? y.ReadWrite() : y.Write();
@@ -126,22 +128,23 @@ void MechOperatorJacobiSmoother::Mult(const mfem::Vector& x, mfem::Vector& y) co
         mfem::forall(nnodes, [=] MFEM_HOST_DEVICE(int i) {
             double r[3];
             for (int d = 0; d < 3; d++) {
-                r[d] = byvdim ? r_vdim(d, i) : r_nodes(i, d);
+                r[d] = by_vdim ? r_vdim(d, i) : r_nodes(i, d);
             }
             for (int c = 0; c < 3; c++) {
-                const double v = binv(c, 0, i) * r[0] + binv(c, 1, i) * r[1] + binv(c, 2, i) * r[2];
-                double& y_c = byvdim ? y_vdim(c, i) : y_nodes(i, c);
-                y_c = iterative ? y_c + v : v;
+                const double correction = block_inverses(c, 0, i) * r[0] +
+                                          block_inverses(c, 1, i) * r[1] +
+                                          block_inverses(c, 2, i) * r[2];
+                double& y_c = by_vdim ? y_vdim(c, i) : y_nodes(i, c);
+                y_c = iterative ? y_c + correction : correction;
             }
         });
         return;
     }
-    using exaconstit::kernel::ColumnMajorView;
     const auto dinv_view = ColumnMajorView(dinv.Read(), ndofs);
     const auto r_view = ColumnMajorView(r_vec.Read(), ndofs);
     auto y_view = ColumnMajorView(iterative ? y.ReadWrite() : y.Write(), ndofs);
     mfem::forall(ndofs, [=] MFEM_HOST_DEVICE(int i) {
-        const double v = dinv_view(i) * r_view(i);
-        y_view(i) = iterative ? y_view(i) + v : v;
+        const double correction = dinv_view(i) * r_view(i);
+        y_view(i) = iterative ? y_view(i) + correction : correction;
     });
 }

@@ -3,6 +3,41 @@
 
 #include <iostream>
 
+#include "HYPRE_config.h"
+
+namespace {
+/**
+ * @brief Whether a preconditioner can be used with an assembly type and runtime model
+ *
+ * @param assembly Assembly type of the tangent stiffness
+ * @param rtmodel Runtime model
+ * @param preconditioner Preconditioner asked for
+ * @return true if the combination is supported
+ *
+ * @details The supported combinations are:
+ * - EA or PA, any rtmodel: JACOBI and BLOCK_JACOBI. No global matrix is formed, so ExaConstit
+ *   applies these itself (MechOperatorJacobiSmoother) from the diagonal or the 3x3 node blocks
+ *   of the tangent stiffness.
+ * - FULL with CPU or OPENMP: JACOBI, AMG, ILU, L1GS and CHEBYSHEV, all from hypre.
+ * - FULL with GPU: JACOBI, AMG and CHEBYSHEV, the hypre preconditioners used here that run on
+ *   GPUs (hypre's ILU and L1GS smoothers run on the CPU only).
+ */
+bool preconditioner_allowed(AssemblyType assembly,
+                            RTModel rtmodel,
+                            PreconditionerType preconditioner) {
+    if (assembly != AssemblyType::FULL) {
+        return preconditioner == PreconditionerType::JACOBI ||
+               preconditioner == PreconditionerType::BLOCK_JACOBI;
+    }
+    if (rtmodel == RTModel::GPU) {
+        return preconditioner == PreconditionerType::JACOBI ||
+               preconditioner == PreconditionerType::AMG ||
+               preconditioner == PreconditionerType::CHEBYSHEV;
+    }
+    return preconditioner != PreconditionerType::BLOCK_JACOBI;
+}
+} // namespace
+
 LinearSolverOptions LinearSolverOptions::from_toml(const toml::value& toml_input) {
     LinearSolverOptions options;
 
@@ -148,9 +183,6 @@ SolverOptions SolverOptions::from_toml(const toml::value& toml_input) {
 
     if (toml_input.contains("ea_node_blocks")) {
         options.ea_node_blocks = toml::find<bool>(toml_input, "ea_node_blocks");
-    }
-    if (toml_input.contains("ea_atomic_sums")) {
-        options.ea_atomic_sums = toml::find<bool>(toml_input, "ea_atomic_sums");
     }
 
     if (toml_input.contains("rtmodel")) {
@@ -347,50 +379,42 @@ bool SolverOptions::validate() {
         return false;
     }
 
+#if !defined(HYPRE_USING_GPU)
+    if (rtmodel == RTModel::GPU && assembly == AssemblyType::FULL) {
+        WARNING_0_OPT("Error: Solver table asked for `FULL` assembly with the `GPU` rtmodel, "
+                      "which needs hypre built with GPU support: use `EA` or `PA` assembly, or "
+                      "rebuild hypre and MFEM with GPU support");
+        return false;
+    }
+#endif
+
     if (ea_node_blocks && assembly != AssemblyType::EA) {
-        WARNING_0_OPT("ea_node_blocks only applies to `EA` assembly: it is ignored");
-    }
-    if (ea_node_blocks && ea_atomic_sums && assembly == AssemblyType::EA) {
-        WARNING_0_OPT("ea_atomic_sums has no effect with ea_node_blocks: the node-block matrix "
-                      "is applied without element sums");
-    }
-    if (ea_atomic_sums && (assembly != AssemblyType::EA || rtmodel != RTModel::GPU)) {
-        WARNING_0_OPT("ea_atomic_sums only applies to `EA` assembly with the `GPU` rtmodel: "
-                      "it is ignored");
+        WARNING_0_OPT("Solver table: ea_node_blocks only applies to `EA` assembly: it is ignored");
     }
 
-    // On the GPU, FULL assembly hands the matrix to hypre, whose GPU preconditioners are
-    // AMG, Chebyshev and l1-Jacobi. ILU and L1GS run on the CPU only.
-    const bool gpu_hypre_prec = (assembly == AssemblyType::FULL) &&
-                                (linear_solver.preconditioner == PreconditionerType::AMG ||
-                                 linear_solver.preconditioner == PreconditionerType::CHEBYSHEV);
-    const bool own_prec = (assembly != AssemblyType::FULL) &&
-                          (linear_solver.preconditioner == PreconditionerType::JACOBI ||
-                           linear_solver.preconditioner == PreconditionerType::BLOCK_JACOBI);
-    if (rtmodel == RTModel::GPU && linear_solver.preconditioner != PreconditionerType::JACOBI &&
-        !gpu_hypre_prec && !own_prec) {
-        WARNING_0_OPT("Solver table did not provide a valid preconditioner option when "
-                      "using GPU rtmodel: only `JACOBI`, `BLOCK_JACOBI` with `EA` or `PA` "
-                      "assembly, or `AMG` and `CHEBYSHEV` with `FULL` assembly, can be used "
-                      "with `GPU` rtmodels");
+    if (!preconditioner_allowed(assembly, rtmodel, linear_solver.preconditioner)) {
+        if (assembly != AssemblyType::FULL) {
+            WARNING_0_OPT("Solver table did not provide a valid preconditioner option when "
+                          "using either `EA` or `PA` assembly: `JACOBI` and `BLOCK_JACOBI` are "
+                          "the only preconditioners that can be used with those assembly options");
+            WARNING_0_OPT("This can be a result of using legacy decks which did not have this "
+                          "field and if so just ignore this warning.");
+        } else if (rtmodel == RTModel::GPU) {
+            WARNING_0_OPT("Solver table did not provide a valid preconditioner option when "
+                          "using `FULL` assembly with the `GPU` rtmodel: `JACOBI`, `AMG` and "
+                          "`CHEBYSHEV` are the only preconditioners that run on the GPU");
+        } else {
+            WARNING_0_OPT("Solver table did not provide a valid preconditioner option: "
+                          "`BLOCK_JACOBI` is only available with `EA` or `PA` assembly");
+        }
         WARNING_0_OPT("Updating the preconditioner value for you to `JACOBI`");
         linear_solver.preconditioner = PreconditionerType::JACOBI;
     }
 
-    if (assembly == AssemblyType::FULL &&
-        linear_solver.preconditioner == PreconditionerType::BLOCK_JACOBI) {
-        WARNING_0_OPT("`BLOCK_JACOBI` is only available with `EA` or `PA` assembly: updating "
-                      "the preconditioner value for you to `JACOBI`");
-        linear_solver.preconditioner = PreconditionerType::JACOBI;
-    }
-    if (assembly != AssemblyType::FULL && !own_prec) {
-        WARNING_0_OPT("Solver table did not provide a valid preconditioner option when "
-                      "using either `EA` or `PA` assembly: `JACOBI` and `BLOCK_JACOBI` are the "
-                      "only preconditioners that can be used with those assembly options");
-        WARNING_0_OPT("This can be a result of using legacy decks which did not have this "
-                      "field and if so just ignore this warning.");
-        WARNING_0_OPT("Updating the preconditioner value for you to `JACOBI`");
-        linear_solver.preconditioner = PreconditionerType::JACOBI;
+    if (nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG &&
+        linear_solver.adaptive_rel_tol) {
+        WARNING_0_OPT("Solver table: adaptive_rel_tol is not used by the `TRDOG` nonlinear "
+                      "solver: its linear solves use rel_tol");
     }
 
     // Implement validation logic

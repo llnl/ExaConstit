@@ -874,9 +874,7 @@ void ExaOptions::print_solver_options() const {
     case AssemblyType::EA:
         std::cout << "Element assembly\n";
         if (solvers.ea_node_blocks) {
-            std::cout << "  Gradient: node-block matrix summed from the element matrices\n";
-        } else if (solvers.ea_atomic_sums && solvers.rtmodel == RTModel::GPU) {
-            std::cout << "  Element sums: GPU atomics (not reproducible run to run)\n";
+            std::cout << "  EA node blocks (ea_node_blocks): on\n";
         }
         break;
     default:

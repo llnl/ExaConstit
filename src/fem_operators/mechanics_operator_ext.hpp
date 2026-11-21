@@ -6,25 +6,22 @@
 #include "mfem.hpp"
 
 /**
- * @brief L1-Jacobi smoothing preconditioner for mechanics finite element operators.
+ * @brief Jacobi and nodal block Jacobi preconditioner for mechanics finite element operators.
  *
- * MechOperatorJacobiSmoother implements an efficient Jacobi-type preconditioner specifically
- * designed for mechanics problems with essential boundary conditions. The preconditioner
- * uses diagonal scaling with damping to provide effective preconditioning for iterative
- * linear solvers in Newton-Raphson frameworks.
+ * MechOperatorJacobiSmoother is the preconditioner of the PA and EA assembly options, which form
+ * no global matrix. It works in one of two modes, chosen by the last setup call:
+ * - Jacobi (Setup()): M is the diagonal of the operator.
+ * - Nodal block Jacobi (SetupBlocks(), preconditioner BLOCK_JACOBI): M is the block diagonal
+ *   made of the 3x3 block of every node, the coupling of the node's three velocity
+ *   components, which the diagonal alone leaves out.
+ * Either way the preconditioner applies damping M^-1, which is cheap to set up and to apply
+ * and runs on the device.
  *
  * Key features for mechanics applications:
- * - L1-Jacobi scaling for improved convergence on mechanics problems
  * - Proper essential boundary condition handling with identity scaling
  * - Damping parameter for stability control and convergence tuning
  * - Device-compatible implementation for GPU acceleration
  * - Integration with partial and element assembly operators
- *
- * The L1-Jacobi approach:
- * - Uses L1 norm of matrix rows for diagonal approximation when full diagonal unavailable
- * - Provides more robust scaling than simple Jacobi for some problem types
- * - Incorporates damping for stability in challenging nonlinear problems
- * - Handles essential boundary conditions through identity preconditioning
  *
  * Essential boundary condition treatment:
  * - Essential DOFs receive identity preconditioning (scaling factor = damping)
@@ -88,21 +85,17 @@ public:
      * diagonal scaling with proper essential boundary condition handling.
      * The method supports both direct and iterative application modes.
      *
+     * Here M^-1 is the damped inverse of the diagonal (Setup()) or of the 3x3 node blocks
+     * (SetupBlocks()), see the class documentation.
+     *
      * Application modes:
-     * - Direct mode (iterative_mode=false): y = M^-1 x (dinv .* x, or the SetupBlocks node
-     *   blocks), written in one pass; earlier contents of y are ignored and y may alias x
-     * - Iterative mode (iterative_mode=true): y += M^-1 (x - A*y), M the diagonal or the 3x3
-     *   node blocks, with the residual work vector
+     * - Direct mode (iterative_mode=false): y = M^-1 x, written in one pass. Earlier contents
+     *   of y are ignored, and y may be the same vector as x: each entry of y (each node's three
+     *   entries, with node blocks) depends only on the same entries of x.
+     * - Iterative mode (iterative_mode=true): y += M^-1 (x - A y), with the operator A of
+     *   SetOperator(); suitable for stationary iterations and smoothing.
      *
-     * Direct mode application:
-     * - Simple diagonal scaling of input vector
-     * - Efficient for basic preconditioning in Krylov solvers
-     * - Cost: O(ndof) vector operations
-     *
-     * Iterative mode application:
-     * - Computes residual r = x - A*y using provided operator
-     * - Updates solution y += dinv .* r
-     * - Suitable for stationary iteration and smoothing applications
+     * Cost: O(ndof) in both modes, plus one product with A in iterative mode.
      *
      * Implementation features:
      * - Device-compatible vector operations for GPU execution
@@ -176,30 +169,38 @@ public:
     /**
      * @brief Switch to nodal block Jacobi: invert each node's 3x3 block of the operator.
      *
-     * @param shifted the node blocks of the operator as three true-dof vectors one after the
-     *        other (size 3 ndofs): shifted(s ndofs + tdof(i, c)) = B_i(c, (c + s) mod 3), B_i
-     *        the 3x3 block of node i, tdof(i, c) its component c
-     * @param byvdim true-dof ordering of the space (tdof(i, c) = 3 i + c, else i + ndofs/3 c)
+     * @param node_blocks The 3x3 block B_n of every node n, stored as three true-dof vectors
+     *        one after the other (size 3 ndofs). Vector s (s = 0, 1, 2) holds, at the true dof
+     *        of component c of node n, B_n(c, (c + s) mod 3); vector 0 is the diagonal. This
+     *        "shifted diagonal" layout lets each vector be summed over the elements and the
+     *        ranks exactly like the diagonal (NonlinearMechOperator::UpdatePreconditioner()).
+     * @param by_vdim True if the true dofs are ordered by vector dimension (component c of
+     *        node n at 3 n + c), false if ordered by nodes (at n + nnodes c)
      *
-     * @details Mult then applies y = damping B_i^-1 r node by node: the coupling between a
-     * node's three components, which the diagonal leaves out, is kept. Essential true dofs keep
-     * the identity: their row and column of B_i are replaced by those of the identity before
-     * the inversion. Setup() switches back to the diagonal. Cheap to set up (one 3x3 inverse
-     * per node) and runs on the device.
+     * @details Mult() then applies y = damping B_n^-1 x node by node. Essential true dofs keep
+     * the identity: their row and column of B_n are replaced by those of the identity before
+     * the inversion. A singular block is not guarded against. Setup() switches back to the
+     * diagonal. The setup is one 3x3 inverse per node and runs on the device.
      */
-    void SetupBlocks(const mfem::Vector& shifted, const bool byvdim);
+    void SetupBlocks(const mfem::Vector& node_blocks, const bool by_vdim);
 
 private:
-    /** @brief Whether Mult applies the 3x3 node block inverses (SetupBlocks) */
+    /** @brief Whether Mult() applies the 3x3 node block inverses (SetupBlocks()) */
     bool m_use_blocks = false;
 
-    /** @brief Node block inverses (SetupBlocks), entry (c, d) of node i at 9 i + c + 3 d */
-    mfem::Vector m_binv;
+    /**
+     * @brief The damped inverses of the 3x3 node blocks (SetupBlocks()), column-major: entry
+     * (c, d) of node n at 9 n + c + 3 d
+     */
+    mfem::Vector m_block_inverses;
 
-    /** @brief True-dof ordering by vector dimension (SetupBlocks) */
-    bool m_blocks_byvdim = false;
+    /** @brief Whether the true dofs are ordered by vector dimension (SetupBlocks()) */
+    bool m_by_vdim = false;
 
-    /** @brief Essential true dofs marked 1 (SetupBlocks) */
+    /**
+     * @brief 1 for essential true dofs, 0 otherwise; used to put identity rows and columns in
+     * the node blocks (SetupBlocks())
+     */
     mfem::Array<int> m_ess_mark;
 
     /** @brief Total number of degrees of freedom in the system */

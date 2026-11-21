@@ -98,6 +98,10 @@ ExaConstit requires a specific MFEM development branch with ExaConstit-specific 
 - **Repository**: https://github.com/rcarson3/mfem.git
 - **Branch**: `exaconstit-dev`
 - **Version Dependencies**:
+  - **Development (`new_perf_updates`)**: needs the MFEM fork's `new_perf_updates` branch (FULL
+    assembly of vector nonlinear forms, the node-block EA gradient and the PA gradient through
+    the element restriction); its hash will be listed here once it is merged into
+    `exaconstit-dev`
   - **v0.10.1**: Compatible with MFEM hash `74ded90191cacabfa294b974e7d69d11ea84d364` (MFEM v4.9.1 based)
   - **v0.10.0**: Compatible with MFEM hash `74ded90191cacabfa294b974e7d69d11ea84d364` (MFEM v4.9.1 based)
   - **v0.9.0**: Compatible with MFEM hashes `a6bb7b7c2717e991b52ad72460f212f7aec1173e`
@@ -427,7 +431,9 @@ assembly = "PA"
 - **Memory efficient**: No global matrix formation
 - **GPU optimized**: Ideal for GPU acceleration only for very high p-refinement
 - **Matrix-free**: Jacobian actions computed on-the-fly
-- **Preconditioning**: Currently limited to Jacobi preconditioning
+- **Sum factorization**: A dedicated kernel for hexahedra of order 1 and 2; other elements use
+  the general kernel
+- **Preconditioning**: JACOBI or BLOCK_JACOBI
 
 #### **Element Assembly (EA)**
 ```toml
@@ -438,7 +444,10 @@ assembly = "EA"
 - **Memory balanced**: minimal memory requirements for quadratic or fewer elements
 - **GPU compatible**: Supports GPU execution
 - **Flexibility**: Suitable for complex material models
-- **Preconditioning**: Currently limited to Jacobi preconditioning
+- **Preconditioning**: JACOBI or BLOCK_JACOBI
+- **Node blocks** (`ea_node_blocks = true`): once per Newton iteration the element matrices are
+  summed into a sparse matrix of 3x3 node blocks, which each Krylov iteration applies instead of
+  the element matrices; often faster for tetrahedra and for hexahedra of order 1
 
 
 #### **Full Assembly**
@@ -446,8 +455,10 @@ assembly = "EA"
 [Solvers]
 assembly = "FULL"
 ```
-- **Traditional**: Complete global matrix assembly
-- **Preconditioning**: Full preconditioner options available
+- **Traditional**: Complete global matrix assembly, from the same element matrices as EA
+  (MFEM assembles them into a `HypreParMatrix`)
+- **Preconditioning**: Full preconditioner options available on the CPU; on the GPU (hypre built
+  with GPU support) JACOBI, AMG and CHEBYSHEV
 - **Memory intensive**: Requires moderate memory for large problems due to sparse matrix formats
 - **CPU optimized**: Best initial set-up for investigating new material models
 
@@ -470,7 +481,7 @@ integ_model = "BBAR"
 - **Mixed formulation**: Deviatoric fully integrated and elemental averaged volume contribution 
 - **Near-incompressible**: Prevents volumetric locking
 - **Advanced**: Based on Hughes-Brezzi formulation (Equation 23)
-- **Limitation**: Not compatible with partial assembly
+- **All assembly types**: FULL, PA and EA
 
 ### **Linear Solver Options**
 
@@ -482,6 +493,12 @@ rel_tol = 1.0e-6
 abs_tol = 1.0e-10
 max_iter = 1000
 ```
+
+**Adaptive tolerance** (`adaptive_rel_tol = true`, with `max_rel_tol`): the NR and NRLS
+solvers loosen the relative tolerance of each linear solve while Newton is far from converged
+(Eisenstat-Walker forcing terms, `ExaNewtonSolver::UpdateLinearTolerance`), between `rel_tol`
+and `max_rel_tol`. The solution meets the same Newton tolerance but is not bitwise the same as
+with a fixed tolerance, so keep it off when comparing runs.
 
 **GMRES**: General minimal residual
 - **Nonsymmetric systems**: Handles general Jacobian matrices
@@ -526,7 +543,7 @@ For **FULL Assembly** (all options available):
 
 **BLOCK_JACOBI** (Nodal 3x3 Block Jacobi, PA/EA only):
 - **Characteristics**: Inverts each node's 3x3 block of the tangent, so the coupling between a
-  node's three displacement components is kept; set up once per Newton iteration (one 3x3
+  node's three velocity components is kept; set up once per Newton iteration (one 3x3
   inverse per node)
 - **GPU**: Fully GPU-compatible
 - **Use case**: When the components of a node are strongly coupled; otherwise close to JACOBI

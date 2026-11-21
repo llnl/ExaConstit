@@ -42,16 +42,21 @@ protected:
     std::shared_ptr<mfem::Solver> prec_mech;
 
     /** @brief Whether the linear solver tolerance adapts to the Newton convergence */
-    bool adaptive_lin_tol = false;
+    bool m_adaptive_rel_tol = false;
 
     /** @brief Tightest relative tolerance of the linear solves (the configured rel_tol) */
-    double lin_min_rel_tol = 0.0;
+    double m_min_rel_tol = 0.0;
 
-    /** @brief Loosest relative tolerance of the linear solves */
-    double lin_max_rel_tol = 0.0;
+    /** @brief Loosest relative tolerance of the linear solves (max_rel_tol) */
+    double m_max_rel_tol = 0.0;
 
-    /** @brief Forcing term of the previous Newton iteration */
-    mutable double lin_forcing = 0.0;
+    /**
+     * @brief Forcing term eta_k of the last Newton iteration k
+     *
+     * @details The linear solve of Newton iteration k stops once ||J_k dx + r_k|| <= eta_k ||r_k||,
+     * with J_k the tangent stiffness and r_k the residual at that iteration.
+     */
+    mutable double m_forcing = 0.0;
 
     /**
      * @brief Set the relative tolerance of the next linear solve
@@ -61,17 +66,30 @@ protected:
      * @param norm_prev Residual norm of the previous iteration
      * @param norm_max Residual norm at which the nonlinear solve has converged
      *
-     * @details Does nothing unless SetAdaptiveLinearTolerance() was called. The tolerance
-     * is the Eisenstat-Walker forcing term (choice 2, gamma = 0.9, alpha = 2):
-     * eta_k = gamma (||r_k|| / ||r_{k-1}||)^2, starting from the loosest tolerance and not
-     * tightened faster than gamma eta_{k-1}^2 while that is above 0.1. It is bounded by the
-     * loosest and tightest tolerances, and is never tighter than needed to bring the
-     * residual to norm_max (0.5 norm_max / ||r_k||). Newton convergence is still decided on
-     * the true residual, so the converged solution is unchanged; only the work spent in
-     * linear solves far from convergence is reduced.
+     * @details Does nothing unless SetAdaptiveLinearTolerance() was called. With r_k the
+     * residual of Newton iteration k (norm = ||r_k||, norm_prev = ||r_{k-1}||), the relative
+     * tolerance eta_k of its linear solve is the Eisenstat-Walker forcing term (choice 2 of
+     * the paper below, with gamma = 0.9 and alpha = 2):
+     *   eta_0 = max_rel_tol,
+     *   eta_k = gamma (||r_k|| / ||r_{k-1}||)^2 for k > 0,
+     * so the linear solves are loose while Newton converges slowly and tighten as it
+     * converges quadratically. Two safeguards follow:
+     * - The safeguard of the same paper: eta_k is not allowed to drop below gamma eta_{k-1}^2
+     *   while that is above 0.1, so that one lucky reduction of the residual does not tighten
+     *   the tolerance at once.
+     * - The safeguard of Kelley (book below): eta_k is not allowed to drop
+     *   below 0.5 norm_max / ||r_k||, since solving more accurately than that is not needed to
+     *   bring the residual below the Newton tolerance norm_max (it avoids oversolving in the
+     *   last Newton iterations).
+     * eta_k is then kept between the tightest (rel_tol) and loosest (max_rel_tol) tolerances.
+     * Newton convergence is still decided on the true residual, so the solution meets the
+     * same Newton tolerance; it differs from a run with a fixed linear tolerance within that
+     * tolerance.
      *
      * S. C. Eisenstat and H. F. Walker, "Choosing the forcing terms in an inexact Newton
-     * method", SIAM J. Sci. Comput. 17(1), 16-32 (1996).
+     * method", SIAM J. Sci. Comput. 17(1), 16-32 (1996), doi:10.1137/0917003.
+     * C. T. Kelley, "Iterative Methods for Linear and Nonlinear Equations", SIAM (1995),
+     * doi:10.1137/1.9781611970944.
      */
     void UpdateLinearTolerance(int it, double norm, double norm_prev, double norm_max) const;
 
@@ -215,13 +233,16 @@ public:
      * @param min_rel_tol Tightest relative tolerance of the linear solves
      * @param max_rel_tol Loosest relative tolerance of the linear solves
      *
-     * @details The linear solver set with SetSolver() must be an mfem::IterativeSolver.
-     * See UpdateLinearTolerance(). Used by the Newton-Raphson solvers (NR and NRLS).
+     * @details From then on, each Newton iteration sets the relative tolerance of its linear
+     * solve from the Newton convergence so far (UpdateLinearTolerance()), and the tolerance is
+     * set back to min_rel_tol when the nonlinear solve ends. The linear solver set with
+     * SetSolver() must be an mfem::IterativeSolver. Used by ExaNewtonSolver and
+     * ExaNewtonLSSolver; ExaTrustRegionSolver inherits this method but does not use it.
      */
     void SetAdaptiveLinearTolerance(double min_rel_tol, double max_rel_tol) {
-        adaptive_lin_tol = true;
-        lin_min_rel_tol = min_rel_tol;
-        lin_max_rel_tol = max_rel_tol;
+        m_adaptive_rel_tol = true;
+        m_min_rel_tol = min_rel_tol;
+        m_max_rel_tol = max_rel_tol;
     }
 
     /**
@@ -263,6 +284,10 @@ public:
      * **Adaptive Scaling**: The solver automatically reduces the scaling factor to 0.5
      * when the residual ratio exceeds 0.5, helping to stabilize convergence for
      * difficult nonlinear problems.
+     *
+     * **Adaptive Linear Tolerance**: After SetAdaptiveLinearTolerance(), the relative
+     * tolerance of each linear solve follows the Newton convergence (UpdateLinearTolerance()),
+     * and it is restored to the tightest value when the solve ends.
      *
      * **Performance Profiling**: Includes Caliper markers for detailed performance analysis
      * of Newton iterations and linear solver calls.
@@ -360,6 +385,9 @@ public:
      *    - If quadratic fit is invalid: ε = 1.0 (full Newton step)
      *    - If full step increases residual: ε = 0.05 (heavily damped step)
      *    - If algorithm fails completely: terminate with convergence failure
+     *
+     * **Adaptive Linear Tolerance**: As in ExaNewtonSolver::Mult(), after
+     * SetAdaptiveLinearTolerance().
      *
      * **Line Search Benefits**:
      * - Prevents divergence in highly nonlinear problems

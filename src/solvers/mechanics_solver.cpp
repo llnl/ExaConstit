@@ -114,36 +114,42 @@ void ExaNewtonSolver::UpdateLinearTolerance(int it,
                                             double norm,
                                             double norm_prev,
                                             double norm_max) const {
-    if (!adaptive_lin_tol) {
+    if (!m_adaptive_rel_tol) {
         return;
     }
+    // The prec_mech member holds the linear (Krylov) solver of the Newton steps.
     auto* krylov = dynamic_cast<mfem::IterativeSolver*>(prec_mech.get());
     MFEM_VERIFY(krylov != nullptr, "An adaptive linear tolerance needs an iterative linear solver");
-    const double gamma = 0.9;
+    // Eisenstat-Walker choice 2: eta_k = gamma (||r_k|| / ||r_{k-1}||)^alpha with alpha = 2
+    constexpr double gamma = 0.9;
+    // Their safeguard applies while gamma eta_{k-1}^2 is above this threshold
+    constexpr double safeguard_threshold = 0.1;
+    // Kelley's safeguard: no tighter than this fraction of norm_max / ||r_k||
+    constexpr double kelley_fraction = 0.5;
     if (it == 0) {
-        lin_forcing = lin_max_rel_tol;
+        m_forcing = m_max_rel_tol;
     } else {
         const double ratio = norm / norm_prev;
         double forcing = gamma * ratio * ratio;
-        // Do not tighten much faster than in the previous iteration
-        const double safeguard = gamma * lin_forcing * lin_forcing;
-        if (safeguard > 0.1) {
+        const double safeguard = gamma * m_forcing * m_forcing;
+        if (safeguard > safeguard_threshold) {
             forcing = std::max(forcing, safeguard);
         }
-        lin_forcing = std::min(forcing, lin_max_rel_tol);
+        m_forcing = std::min(forcing, m_max_rel_tol);
     }
-    // Never tighter than needed to reach the nonlinear tolerance
-    const double tol = std::max({lin_forcing, lin_min_rel_tol, 0.5 * norm_max / norm});
-    krylov->SetRelTol(std::min(tol, lin_max_rel_tol));
+    // Between the tightest and loosest tolerances, and never tighter than needed to bring the
+    // residual below norm_max; the loosest tolerance caps the Kelley bound too.
+    const double tol = std::max({m_forcing, m_min_rel_tol, kelley_fraction * norm_max / norm});
+    krylov->SetRelTol(std::min(tol, m_max_rel_tol));
 }
 
 void ExaNewtonSolver::RestoreLinearTolerance() const {
-    if (!adaptive_lin_tol) {
+    if (!m_adaptive_rel_tol) {
         return;
     }
     auto* krylov = dynamic_cast<mfem::IterativeSolver*>(prec_mech.get());
     if (krylov != nullptr) {
-        krylov->SetRelTol(lin_min_rel_tol);
+        krylov->SetRelTol(m_min_rel_tol);
     }
 }
 

@@ -51,13 +51,25 @@ protected:
     /** @brief Reference to simulation state for accessing mesh, fields, and material data */
     std::shared_ptr<SimulationState> m_sim_state;
 
-    /** @brief Working vector for material data storage during assembly operations */
+    /**
+     * @brief Reference-frame stress of the residual, D(m, k, q, e) = w_q sum_j adj(J)(m, j)
+     * sigma(j, k), layout (3, 3, nqpts, nelems)
+     *
+     * @details Written by AssemblePA(), contracted with the reference shape derivatives by
+     * AddMultPA().
+     */
     mfem::Vector dmat;
 
-    /** @brief Gradient data vector for partial assembly operations */
+    /**
+     * @brief Reference shape function derivatives dN_a/dxi_k at the quadrature points, layout
+     * (nnodes, 3, nqpts), set once by SetupGeometry()
+     */
     mfem::Vector grad;
 
-    /** @brief Jacobian transformation data vector for geometric operations */
+    /**
+     * @brief Jacobians dx/dxi of the element map at the quadrature points, layout
+     * (3, 3, nqpts, nelems), copied from the mesh by SetupGeometry()
+     */
     mfem::Vector jacobian;
 
     /** @brief Spatial dimension of the finite element problem */
@@ -75,38 +87,58 @@ protected:
     /** @brief Typical finite element of the space, set by SetupGeometry() (not owned) */
     const mfem::FiniteElement* m_typical_fe = nullptr;
 
-    /** @brief Scalar dofs of the space (L-vector size / 3), set by SetupGeometry() */
+    /**
+     * @brief Scalar dofs (nodes) of the space: the L-vector size / 3, set by SetupGeometry()
+     *
+     * @details Not the element matrix size 3 nnodes, which the kernels call ndofs.
+     */
     int m_ndofs = 0;
 
-    /** @brief Whether the space's L-vectors are ordered by vector dimension, set by SetupGeometry()
+    /**
+     * @brief Whether the space's L-vectors are ordered by vector dimension (the 3 components of
+     * a node adjacent) rather than by nodes, set by SetupGeometry()
      */
-    bool m_byvdim = false;
+    bool m_by_vdim = false;
 
     /**
-     * @brief Element-averaged shape gradients of the B-bar integrator, nullptr for this one
+     * @brief Element-averaged physical shape gradients of the B-bar integrator, nullptr for
+     * this one
      *
-     * @details Lets the kernels shared by both integrators (MultGradPARestricted,
-     * AssembleGradNodeBlocks) pick up the B-bar terms; ICExaNLFIntegrator returns its
-     * elem_deriv_shapes.
+     * @details The gradient methods of this class (AddMultGradPA(), AddMultTransposeGradPA(),
+     * MultGradPARestricted(), AssembleGradDiagonalPA(), AssembleGradNodeBlocks() and
+     * AssembleEA()) pass the result to their kernels, which add the B-bar terms when it is not
+     * nullptr. ICExaNLFIntegrator returns its elem_deriv_shapes, dNbar_a/dx_k in the layout
+     * (nnodes, 3, nelems), so it shares those methods.
      */
     virtual const double* BBarShapeGradients() const {
         return nullptr;
     }
 
     /**
+     * @brief y += K x, or y += K^T x if @p transpose, on E-vectors
+     *
+     * @details Shared by AddMultGradPA() and AddMultTransposeGradPA(); see ApplyTangent in
+     * mechanics_integrators_pa.cpp.
+     */
+    void AddTangentAction(const mfem::Vector& x, mfem::Vector& y, bool transpose) const;
+
+    /**
      * @brief Set up the element and geometry data that the PA and EA kernels read
      *
      * @param fes Finite element space of the form
-     * @param update_jacobians Copy the Jacobians from the mesh even if they are set up already
+     * @param update_jacobians true: copy the Jacobians from the (possibly moved) mesh; false:
+     *        copy them only if they are not set up yet. The residual assembly (AssemblePA)
+     *        runs first in every Newton iteration and passes true, so that the kernels see the
+     *        current mesh; the gradient methods pass false.
      * @return The integration rule of the kernels, of order 2p + 1 (the rule of the
      *         quadrature space the material data lives on)
      *
-     * Sets space_dims, nqpts, nnodes and nelems, fills grad with the reference shape function
-     * derivatives at the quadrature points (once: they do not change), and copies the mesh
-     * Jacobians into jacobian, in the (dim, dim, qpt, elem) layout with the first index fastest
-     * that the kernels and exaconstit::kernel::Adjugate3D use. The residual assembly
-     * (AssemblePA) runs first in every Newton iteration and passes update_jacobians = true, so
-     * that the kernels see the current mesh; the gradient kernels pass false.
+     * @details Sets space_dims, nqpts, nnodes, nelems, m_typical_fe, m_ndofs and m_by_vdim,
+     * fills grad with the reference shape function derivatives at the quadrature points (once:
+     * they do not change), and copies the mesh Jacobians into jacobian, in the
+     * (dim, dim, qpt, elem) layout with the first index fastest that the kernels and
+     * exaconstit::kernel::Adjugate3D use. The cached data is keyed on its size only, which
+     * assumes one element type per space.
      */
     const mfem::IntegrationRule& SetupGeometry(const mfem::FiniteElementSpace& fes,
                                                bool update_jacobians);
@@ -305,10 +337,13 @@ public:
      * @param y Output E-vector, accumulated
      *
      * Computes y += K x, where K_e = sum_q w_q det(J_q) B_q^T C_q B_q is the tangent stiffness
-     * of each element, without forming K_e. At each quadrature point the reference gradient of
-     * x is mapped to the physical velocity gradient with adj(J), the 6x6 tangent is applied to
-     * its 6 strain components, and the resulting stress is mapped back and contracted with the
-     * shape function derivatives (the steps are listed in mechanics_integrators_kernels.hpp).
+     * of each element, without forming K_e: B_q maps the 3 nnodes element velocities to the 6
+     * Voigt components of the symmetric velocity gradient at point q, and C_q is the 6x6
+     * material tangent there. At each quadrature point the reference gradient of x is mapped to
+     * the physical velocity gradient with adj(J), the 6x6 tangent is applied to its 6 strain
+     * components, and the resulting stress is mapped back and contracted with the shape
+     * function derivatives. The derivation of these steps is in
+     * mechanics_integrators_kernels.hpp.
      *
      * Hexahedra of order 1 and 2 use the sum factorization kernel ApplyTangentPAHex
      * (mechanics_integrators_tensor.cpp), tetrahedra of order 1 and 2 the batched kernel
@@ -329,32 +364,33 @@ public:
      * @param y Output E-vector, accumulated
      *
      * Computes y += K^T x. K_e^T = sum_q w_q det(J_q) B_q^T C_q^T B_q, so this is
-     * AddMultGradPA() with the transposed 6x6 tangent. For a symmetric tangent the two are
-     * identical; a crystal plasticity tangent need not be symmetric. It uses the same kernels as
-     * AddMultGradPA(). The transpose is required
-     * for the trust-region dogleg solver Cauchy point computation, where the merit function
-     * gradient is g = J^T r, not J r.
+     * AddMultGradPA() with the transposed 6x6 tangent, through the same kernels. For a
+     * symmetric tangent the two are identical; a crystal plasticity tangent need not be
+     * symmetric. The transpose is required for the trust-region dogleg solver Cauchy point
+     * computation, where the merit function gradient is g = J^T r, not J r.
      *
      * @note Requires prior AssembleGradPA() call
      */
     virtual void AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const override;
 
     /**
-     * @brief Gradient action (or its transpose) through the element restriction.
+     * @brief Apply the tangent stiffness (or its transpose) directly to an L-vector.
      *
-     * @param er element restriction of the space (NATIVE ordering)
+     * @param er Element restriction R of the space (NATIVE ordering), which maps an L-vector
+     *        (one value per local dof) to an E-vector (each element's nodal values)
      * @param x Input L-vector
-     * @param ye E-vector scratch from MFEM (not used)
-     * @param y Output L-vector, overwritten: y = R^T K_e R x (K_e^T with transpose)
-     * @param transpose apply the transpose
-     * @return false, without doing anything, for elements without a fused kernel (anything but
-     *         hexahedra and tetrahedra of order 1 and 2) and with GPU and OpenMP backends; MFEM
-     *         then uses AddMultGradPA between its gather and scatter
+     * @param ye E-vector work space from MFEM; not used
+     * @param y Output L-vector, overwritten: y = R^T K R x, with K the block diagonal of the
+     *        element matrices K_e (K_e^T with transpose)
+     * @param transpose Apply K^T
+     * @return true if computed; false, without doing anything, for elements without such a
+     *         kernel (anything but hexahedra and tetrahedra of order 1 and 2) and with GPU and
+     *         OpenMP backends, in which case MFEM applies R, AddMultGradPA() and R^T itself
      *
-     * @details Host backends only: the same result, bit for bit, as AddMultGradPA between
-     * ElementRestriction::Mult and MultTranspose, without the E-vectors (see
-     * ApplyTangentRestricted in mechanics_integrators_pa.cpp). Also used by the B-bar
-     * integrator (BBarShapeGradients).
+     * @details On the host the kernels read each element's input from x through R's gather map
+     * and add each element's output into y in element order: the same sums, in the same order,
+     * as ElementRestriction::MultTranspose, without the two temporary E-vectors (see
+     * ApplyTangentRestricted in mechanics_integrators_pa.cpp).
      */
     virtual bool MultGradPARestricted(const mfem::ElementRestriction& er,
                                       const mfem::Vector& x,
@@ -365,13 +401,19 @@ public:
     /**
      * @brief Add the 3x3 node blocks of every element's tangent stiffness, as shifted diagonals.
      *
-     * @param blocks three E-vectors one after the other (size 3 * 3 * nnodes * nelems):
-     *        blocks(a, c, e, s) += K_e(a, a)(c, (c + s) mod 3), K_e(a, a) the block of element
-     *        node a (B-bar K̄_e for the B-bar integrator)
+     * @param[in,out] blocks Three E-vectors one after the other (size 3 * 3 * nnodes * nelems),
+     *        added to: blocks(a, c, e, s) += K_e(a c, a (c + s) mod 3), where K_e(a c, b d) is the
+     *        entry of K_e in the row of node a, component c and the column of node b, component
+     *        d (the B-bar K_e for the B-bar integrator)
      *
-     * @details For the block Jacobi preconditioner: the element restriction's transpose and
-     * the parallel prolongation's transpose sum them into the node blocks of the global
-     * tangent. Needs the geometry of AssembleGradPA or AssembleGradEA.
+     * @details For the block Jacobi preconditioner. Each shifted diagonal s has the layout of
+     * an E-vector, so the element restriction transpose and the parallel prolongation
+     * transpose sum it over the elements and ranks exactly as they sum the diagonal; the result
+     * holds the 3x3 node blocks of the global tangent that
+     * MechOperatorJacobiSmoother::SetupBlocks() inverts.
+     *
+     * @note Called by NonlinearMechOperator::UpdatePreconditioner(), after AssembleGradPA() or
+     *       AssembleGradEA() has set up the geometry.
      */
     void AssembleGradNodeBlocks(mfem::Vector& blocks) const;
 
@@ -461,10 +503,12 @@ public:
      * The diagonal computation extracts entries: diag[i] = K[i,i] where K is
      * the tangent stiffness matrix represented through partial assembly data.
      *
-     * Algorithm: one thread per element node a builds the diagonal 3x3 block K_e(a, a) of
-     * each element's tangent stiffness over the quadrature points, with the same
-     * TestNodeTangent / AddTangentBlock steps as AssembleEA() (see
-     * mechanics_integrators_kernels.hpp), and adds its diagonal into the output E-vector.
+     * Algorithm: one thread per element node a builds the diagonal 3x3 block of node a of each
+     * element's tangent stiffness over the quadrature points,
+     * K_e(a c, a d) = sum_q (w_q / det(J_q)) b_a,c^T C_q b_a,d with the det(J)-scaled strains
+     * b_a,c of mechanics_integrators_kernels.hpp (the TestNodeTangent / AddTangentBlock steps
+     * of AssembleEA()), and adds its diagonal into the output E-vector. The B-bar integrator
+     * gets the B-bar diagonal through BBarShapeGradients().
      *
      * The diagonal approximation quality affects:
      * - Jacobi preconditioner effectiveness
@@ -509,6 +553,7 @@ public:
      *
      * @param fes Finite element space providing mesh and element information
      * @param emat Output vector for assembled element matrix data
+     * @param add Add the element matrices to emat (true) or overwrite emat (false)
      *
      * Computes and stores complete element stiffness matrices for all elements
      * in the mesh, providing an element assembly (EA) representation of the
@@ -516,9 +561,10 @@ public:
      *
      * Element assembly process: K_e = sum_q w_q det(J_q) B^T C B is built one 3x3 block
      * (test node, trial node) at a time. Each thread takes one test node and a chunk of trial
-     * nodes, accumulates their blocks over the quadrature points and writes them once (all
-     * trial nodes of a test node per thread on the host, 9 per thread on a GPU; see
-     * AssembleTangentEA in mechanics_integrators_ea.cpp).
+     * nodes, accumulates their blocks over the quadrature points and writes them once (up to
+     * 27 trial nodes per thread on the host, 9 on a GPU; see AssembleTangentEA in
+     * mechanics_integrators_ea.cpp). The B-bar integrator gets the B-bar K_e through
+     * BBarShapeGradients().
      *
      * Memory layout:
      * - Matrices stored element-by-element in contiguous memory
@@ -542,7 +588,9 @@ public:
      * @note Supports only 3D problems (1D and 2D problems abort with error)
      * @note Caliper profiling enabled for performance monitoring
      */
-    virtual void AssembleEA(const mfem::FiniteElementSpace& fes, mfem::Vector& emat) override;
+    virtual void AssembleEA(const mfem::FiniteElementSpace& fes,
+                            mfem::Vector& emat,
+                            const bool add = true) override;
 };
 
 /**
@@ -594,8 +642,15 @@ private:
     mfem::Vector elem_deriv_shapes;
 
 protected:
-    /** @brief The element-averaged shape gradients (set up by AssemblePA) */
+    /**
+     * @brief The element-averaged shape gradients elem_deriv_shapes, set up by AssemblePA()
+     *
+     * @details The base class's gradient methods use them to add the B-bar terms, see
+     * ExaNLFIntegrator::BBarShapeGradients().
+     */
     const double* BBarShapeGradients() const override {
+        MFEM_ASSERT(elem_deriv_shapes.Size() == nnodes * space_dims * nelems,
+                    "AssemblePA (or AssembleGradPA) must come first");
         return elem_deriv_shapes.Read();
     }
 
@@ -741,30 +796,14 @@ public:
                                      mfem::DenseMatrix& elmat) override;
 
     /**
-     * @brief Initialize partial assembly data structures for B-bar gradient operations.
+     * @brief Set up partial assembly of the B-bar gradient (tangent stiffness).
      *
      * @param fes Finite element space providing mesh and element information
      *
-     * Sets up the geometric data needed by AddMultGradPA() and
-     * AddMultTransposeGradPA() for the B-bar tangent stiffness operator.
-     *
-     * Like the base class AssembleGradPA(), the B-bar version stores only the
-     * geometric data (Jacobians, reference shape function derivatives, and
-     * element-averaged derivatives) and applies the material tangent C on the
-     * fly inside the kernel (the same kernels as the base class, given the
-     * element-averaged derivatives). The B-bar correction couples element-constant data
-     * (the volume-averaged derivatives) with quadrature-point-local data (C and adj(J)).
-     *
-     * Setup steps:
-     *   1. Cache space_dims, nqpts, nnodes, nelems from the FES
-     *   2. Get geometric factors (Jacobians at quadrature points) from the mesh
-     *   3. Compute and cache reference shape function derivatives Gt(a, k, qpt)
-     *   4. Ensure element-averaged derivatives N̄(a, k, elem) are available
-     *      (calling AssemblePA() if not yet computed)
-     *
-     * @note Must be called before AddMultGradPA() or AddMultTransposeGradPA()
-     * @note Material tangent C is accessed directly from the simulation state
-     *       quadrature function during the AddMult kernels
+     * Calls SetupGeometry() and, if the element-averaged derivatives N̄ are missing,
+     * AssemblePA(); stores nothing else. The gradient methods are the base class's (see
+     * ExaNLFIntegrator::BBarShapeGradients()): they apply the B-bar tangent
+     * K̄_e = sum_q w_q det(J_q) B̄^T C B̄ with the material tangent read at each point.
      */
     virtual void AssembleGradPA(const mfem::FiniteElementSpace& fes) override;
 
@@ -772,52 +811,7 @@ public:
     virtual void AssembleGradPA(const mfem::Vector& x,
                                 const mfem::FiniteElementSpace& fes) override;
 
-    /**
-     * @brief Apply partial-assembly B-bar tangent stiffness action.
-     *
-     * @param x Input E-vector (nodal velocities)
-     * @param y Output E-vector (accumulated)
-     *
-     * Computes y += K̄ * x where K̄ = ∫ B̄^T C B̄ dΩ is the B-bar tangent.
-     *
-     * Algorithm per element, per quadrature point:
-     *   1. Compute adj(J) and detJ from the cached Jacobian
-     *   2. Compute physical derivatives dN(a,j) on-the-fly from Gt and adj(J)
-     *   3. Compute physical velocity gradient L(i,j) = dN(a,j) V(a,i)
-     *   4. Compute B-bar trace correction Δtr = (tr_bar - tr(L)) / 3
-     *      where tr_bar = N̄(a,k) V(a,k) is element-constant (hoisted)
-     *   5. Modified velocity gradient L̄ = L + δ_ij * Δtr
-     *   6. Apply the 6x6 Voigt tangent: σ' = C : L̄
-     *   7. Pressure correction p' = (1/3) tr(σ')
-     *   8. Accumulate into Y: deviatoric force + B-bar pressure redirection
-     *      Y(a,k) += [Σ_j dN(a,j) (σ'(j,k) - p' δ_jk) + N̄(a,k) p'] * w * detJ
-     * These are the steps of the base class kernels with the B-bar terms switched on:
-     * ApplyTangentPAHex (mechanics_integrators_tensor.cpp) for hexahedra of order 1 and 2,
-     * ApplyTangentPABatched for tetrahedra of order 1 and 2 and ApplyTangentPA for all other
-     * elements (both in mechanics_integrators_pa.cpp).
-     *
-     * @note GPU-compatible via mfem::forall
-     * @note Requires prior AssembleGradPA() call
-     */
-    virtual void AddMultGradPA(const mfem::Vector& x, mfem::Vector& y) const override;
-
-    /**
-     * @brief Apply transposed B-bar tangent stiffness action.
-     *
-     * @param x Input E-vector
-     * @param y Output E-vector (accumulated)
-     *
-     * Computes y += K̄^T * x. Identical to AddMultGradPA except that the transposed 6x6
-     * tangent is applied in step 6.
-     *
-     * The B-bar geometry (N̄, dN, trace correction, pressure redirection)
-     * is identical for both directions because B̄ appears on both the
-     * trial and test sides of K̄ = B̄^T C B̄, and (B̄^T C B̄)^T = B̄^T C^T B̄.
-     *
-     * @note For symmetric C, this produces identical results to AddMultGradPA
-     */
-    virtual void AddMultTransposeGradPA(const mfem::Vector& x, mfem::Vector& y) const override;
-
+    using mfem::NonlinearFormIntegrator::AssemblePA;
     /**
      * @brief Initialize partial assembly data structures for B-bar residual operations.
      *
@@ -828,10 +822,10 @@ public:
      * incompressible material handling in matrix-free operations.
      *
      * B-bar partial assembly setup:
-     * 1. Calls base class AssemblePA() for standard geometric factors
-     * 2. Computes element-averaged shape function derivatives
-     * 3. Stores volume-averaged data for B-bar matrix construction
-     * 4. Prepares data structures for efficient B-bar operations
+     * 1. SetupGeometry(): the reference shape derivatives and the current Jacobians
+     * 2. The element-averaged shape function derivatives N̄ (ElementAveragedShapeGradients())
+     * The B-bar residual itself is computed from the stress by AddMultPA(), so no dmat is
+     * stored.
      *
      * Element averaging computation:
      * - Integrates shape function derivatives over each element
@@ -901,69 +895,19 @@ public:
      */
     virtual void AddMultPA(const mfem::Vector& /*x*/, mfem::Vector& y) const override;
     /**
-     * @brief Assemble diagonal entries for B-bar partial assembly preconditioning.
-     *
-     * @param diag Output vector for diagonal entries of the B-bar tangent stiffness matrix
-     *
-     * Computes diagonal entries of the B-bar tangent stiffness matrix using
-     * partial assembly techniques, providing diagonal approximations essential
-     * for Jacobi preconditioning in iterative linear solvers for incompressible
-     * material problems.
-     *
-     * Algorithm: the B-bar diagonal blocks K̄_e(a, a), one thread per element node, with the
-     * same TestNodeTangent / AddTangentBlock steps as the base class, whose strains get the
-     * B-bar shift (BBarShift in mechanics_integrators_kernels.hpp).
-     *
-     * @note Requires prior AssembleGradPA() call, so that the element-averaged derivatives N̄
-     *       are computed
-     * @note Diagonal entries reflect B-bar modifications for incompressible behavior
-     * @note Caliper profiling enabled for performance monitoring
-     */
-    virtual void AssembleGradDiagonalPA(mfem::Vector& diag) const override;
-
-    /**
-     * @brief Perform B-bar element assembly for gradient operations with solution vector.
-     *
-     * @param x Solution vector for state-dependent assembly (unused in current implementation)
-     * @param fes Finite element space providing mesh and element information
-     * @param ea_data Output vector for assembled element matrix data
-     *
-     * Performs B-bar element assembly for gradient operations, computing and storing
-     * complete B-bar element stiffness matrices in a format suitable for element
-     * assembly (EA) operations. This method delegates to the base element assembly
-     * routine while maintaining B-bar method consistency.
-     *
-     * B-bar element assembly characteristics:
-     * - Computes full B-bar element stiffness matrices
-     * - Stores matrices in contiguous device-compatible format
-     * - Enables exact B-bar matrix-vector products through explicit element matrices
-     * - Provides maximum memory efficiency for large incompressible problems
-     *
-     * The method serves as an interface for state-dependent B-bar element assembly
-     * while currently delegating to the stateless version for implementation.
-     * Future extensions could include solution-dependent B-bar modifications.
-     *
-     * @note Current implementation delegates to AssembleEA(fes, ea_data)
-     * @note Solution vector x currently unused but available for future B-bar extensions
-     * @note Element matrices include B-bar modifications for incompressible behavior
-     */
-    virtual void AssembleGradEA(const mfem::Vector& /* x */,
-                                const mfem::FiniteElementSpace& fes,
-                                mfem::Vector& ea_data) override;
-
-    /**
      * @brief Perform B-bar element assembly for gradient operations.
      *
      * @param fes Finite element space providing mesh and element information
      * @param emat Output vector for assembled B-bar element matrix data
+     * @param add Add the element matrices to emat (true) or overwrite emat (false)
      *
      * Computes and stores complete B-bar element stiffness matrices for all elements
      * in the mesh, providing an element assembly (EA) representation of the B-bar
      * tangent stiffness operator for memory-constrained incompressible material applications.
      *
-     * B-bar element assembly process: the base class kernel (AssembleTangentEAChunks in
-     * mechanics_integrators_ea.cpp) with the element-averaged derivatives N̄ computed by
-     * AssemblePA(): K̄_e = sum_q w_q det(J_q) B̄^T C B̄, where the strains of B̄ get the
+     * B-bar element assembly process: makes sure the element-averaged derivatives N̄ are
+     * computed (AssemblePA()), then runs the base class's AssembleEA(), which gets them through
+     * BBarShapeGradients(): K̄_e = sum_q w_q det(J_q) B̄^T C B̄, where the strains of B̄ get the
      * B-bar shift (BBarShift in mechanics_integrators_kernels.hpp).
      *
      * Memory layout: as for the base class, element by element, the trial (column) index
@@ -972,7 +916,9 @@ public:
      * @note Supports only 3D problems (1D and 2D problems abort with error)
      * @note Caliper profiling enabled for performance monitoring
      */
-    virtual void AssembleEA(const mfem::FiniteElementSpace& fes, mfem::Vector& emat) override;
+    virtual void AssembleEA(const mfem::FiniteElementSpace& fes,
+                            mfem::Vector& emat,
+                            const bool add = true) override;
 };
 
 // }

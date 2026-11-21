@@ -1,5 +1,14 @@
-// ExaNLFIntegrator and ICExaNLFIntegrator: element-by-element (legacy) assembly of the
-// residual vector and the tangent stiffness matrix.
+/**
+ * @file mechanics_integrators.cpp
+ * @brief ExaNLFIntegrator and ICExaNLFIntegrator: the element-by-element assembly of the
+ * residual vector and the tangent stiffness matrix, and the geometry setup of the PA and EA
+ * kernels
+ *
+ * @details The element-by-element routines (AssembleElementVector, AssembleElementGrad) are
+ * MFEM's LEGACY assembly path. FULL assembly builds its matrix from the EA kernels
+ * (mechanics_integrators_ea.cpp) instead; these routines remain the reference that
+ * test_integrators checks the PA and EA kernels against.
+ */
 
 #include "fem_operators/mechanics_integrators.hpp"
 
@@ -30,7 +39,7 @@ const mfem::IntegrationRule& ExaNLFIntegrator::SetupGeometry(const mfem::FiniteE
     nnodes = el.GetDof();
     nelems = fes.GetNE();
     m_ndofs = fes.GetNDofs();
-    m_byvdim = (fes.GetOrdering() == mfem::Ordering::byVDIM);
+    m_by_vdim = (fes.GetOrdering() == mfem::Ordering::byVDIM);
 
     MFEM_VERIFY_0(space_dims == 3, "Dimensions of 1 or 2 not supported.");
 

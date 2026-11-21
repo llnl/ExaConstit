@@ -426,4 +426,3 @@ inline void SetQFData(const int elem_id,
         data[elem_id * elem_offset + int_point_num * qf_offset + i] = qfdata[i];
     }
 }
-

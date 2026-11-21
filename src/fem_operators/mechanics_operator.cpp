@@ -60,24 +60,23 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
 
     if (assembly == AssemblyType::PA) {
         h_form->SetAssemblyLevel(mfem::AssemblyLevel::PARTIAL, mfem::ElementDofOrdering::NATIVE);
-        diag.SetSize(loc_fe_space->GetTrueVSize(), mfem::Device::GetMemoryType());
-        diag.UseDevice(true);
-        diag = 1.0;
-        prec_oper = std::make_shared<MechOperatorJacobiSmoother>(diag,
-                                                                 this->GetEssentialTrueDofs());
     } else if (assembly == AssemblyType::EA) {
         h_form->SetAssemblyLevel(mfem::AssemblyLevel::ELEMENT, mfem::ElementDofOrdering::NATIVE);
-        h_form->UseAtomicElementSums(options.solvers.ea_atomic_sums);
         h_form->UseNodeBlockGradient(options.solvers.ea_node_blocks);
+    } else if (assembly == AssemblyType::FULL) {
+        // FULL assembly does not call ExaNLFIntegrator::AssembleElementGrad: MFEM assembles the
+        // global matrix from the element matrices of AssembleGradEA (on the device when one is
+        // used) and hands it to hypre as a HypreParMatrix. The element-by-element routines of
+        // mechanics_integrators.cpp remain as the reference of test_integrators.
+        h_form->SetAssemblyLevel(mfem::AssemblyLevel::FULL, mfem::ElementDofOrdering::NATIVE);
+    }
+    if (assembly != AssemblyType::FULL) {
+        // No global matrix is formed, so the preconditioner is our own (block) Jacobi smoother.
         diag.SetSize(loc_fe_space->GetTrueVSize(), mfem::Device::GetMemoryType());
         diag.UseDevice(true);
         diag = 1.0;
         prec_oper = std::make_shared<MechOperatorJacobiSmoother>(diag,
                                                                  this->GetEssentialTrueDofs());
-    } else if (assembly == AssemblyType::FULL) {
-        // The global matrix is assembled from the element matrices of the EA kernels, on
-        // the device when one is used, and handed to hypre as a HypreParMatrix.
-        h_form->SetAssemblyLevel(mfem::AssemblyLevel::FULL, mfem::ElementDofOrdering::NATIVE);
     }
 
     // So, we're going to originally support non tensor-product type elements originally.
@@ -89,6 +88,8 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
                       options.solvers.linear_solver.preconditioner ==
                           PreconditionerType::BLOCK_JACOBI);
     if (m_block_jacobi) {
+        // One E-, L- and T-vector for each of the three shifted diagonals of the 3x3 node
+        // blocks, one after another (see UpdatePreconditioner()).
         m_node_blocks_e.SetSize(3 * elem_restrict_lex->Height(), mfem::Device::GetMemoryType());
         m_node_blocks_l.SetSize(3 * P->Height(), mfem::Device::GetMemoryType());
         m_node_blocks_t.SetSize(3 * P->Width(), mfem::Device::GetMemoryType());
@@ -284,24 +285,22 @@ void NonlinearMechOperator::UpdateEndCoords(const mfem::Vector& vel) const {
     m_sim_state->UpdateNodalEndCoords();
 }
 
-// Recompute the PA / EA preconditioner (Jacobi or nodal block Jacobi) for the current gradient
-// (FULL uses hypre's preconditioners, prec_oper is not set then)
 void NonlinearMechOperator::UpdatePreconditioner() const {
     if (prec_oper && m_block_jacobi) {
-        // The 3x3 node blocks of the new gradient: element blocks from the integrator, summed
-        // over the elements (element restriction transpose) and the ranks (prolongation
-        // transpose), as three shifted diagonals
         const int esize = elem_restrict_lex->Height();
         const int lsize = P->Height();
         const int tsize = P->Width();
         m_node_blocks_e = 0.0;
         stress_integrator->AssembleGradNodeBlocks(m_node_blocks_e);
-        // block_e/l/t alias the device-valid m_node_blocks_* (never touched on the host), so
-        // the device writes through them are what SetupBlocks reads
-        for (int s = 0; s < 3; s++) {
-            mfem::Vector block_e(m_node_blocks_e, s * esize, esize);
-            mfem::Vector block_l(m_node_blocks_l, s * lsize, lsize);
-            mfem::Vector block_t(m_node_blocks_t, s * tsize, tsize);
+        // Each shifted diagonal has the layout of an E-vector, so it is summed over the
+        // elements with the element restriction transpose and over the ranks with the
+        // prolongation transpose, as AssembleDiagonal() sums the diagonal. block_e/l/t are
+        // views into the thirds of m_node_blocks_*: they share their memory and host/device
+        // validity, so the device writes through them are what SetupBlocks() reads.
+        for (int shift = 0; shift < 3; shift++) {
+            mfem::Vector block_e(m_node_blocks_e, shift * esize, esize);
+            mfem::Vector block_l(m_node_blocks_l, shift * lsize, lsize);
+            mfem::Vector block_t(m_node_blocks_t, shift * tsize, tsize);
             elem_restrict_lex->MultTranspose(block_e, block_l);
             P->MultTranspose(block_l, block_t);
         }
@@ -344,7 +343,8 @@ mfem::Operator& NonlinearMechOperator::GetUpdateBCsAction(const mfem::Vector& k,
     h_form->SetEssentialTrueDofs(ess_tdof_list);
     h_form->Mult(k, resid);
     jacobian = &h_form->GetGradient(x);
-    // the BC update's linear solve uses the preconditioner too
+    // The linear solve of the boundary condition update uses the preconditioner too, so it
+    // must match this gradient.
     UpdatePreconditioner();
     CALI_MARK_END("mechop_h_form_LocalGrad");
 

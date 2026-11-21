@@ -29,17 +29,17 @@ void ReorderJacobians(const int nqpts, const int nelems, const double* geom_j, d
     RAJA::Layout<DIM4> layout_geom = RAJA::make_permuted_layout({{nqpts, dim, dim, nelems}}, perm4);
     RAJA::View<const double, RAJA::Layout<DIM4, RAJA::Index_type, 0>> geom_j_view(geom_j,
                                                                                   layout_geom);
-    // One thread per output entry, in output order, so that the writes are contiguous
+    // One thread per output entry, in output order, so that the writes are contiguous: entry
+    // (row, col) of the Jacobian at point j_qpts of element i_elems
     mfem::forall(nelems * nqpts * dim * dim, [=] MFEM_HOST_DEVICE(int idx) {
-        const int l = idx % dim;
-        const int k = (idx / dim) % dim;
-        const int j = (idx / (dim * dim)) % nqpts;
-        const int i = idx / (dim * dim * nqpts);
-        J(l, k, j, i) = geom_j_view(j, l, k, i);
+        const int row = idx % dim;
+        const int col = (idx / dim) % dim;
+        const int j_qpts = (idx / (dim * dim)) % nqpts;
+        const int i_elems = idx / (dim * dim * nqpts);
+        J(row, col, j_qpts, i_elems) = geom_j_view(j_qpts, row, col, i_elems);
     });
 }
 
-// Updated implementation in mechanics_kernels.cpp
 void GradCalc(const int nqpts,
               const int nelems,
               const int global_nelems,
@@ -51,12 +51,10 @@ void GradCalc(const int nqpts,
               const int* const local2global) {
     const int DIM4 = 4;
     const int DIM3 = 3;
-    const int DIM2 = 2;
     std::array<RAJA::idx_t, DIM4> perm4{{3, 2, 1, 0}};
     std::array<RAJA::idx_t, DIM3> perm3{{2, 1, 0}};
 
-    const int dim = 3;
-    const int space_dim2 = dim * dim;
+    constexpr int dim = 3;
 
     // Determine the size for input data views (global data)
     const int input_nelems = local2global ? global_nelems : nelems;
@@ -91,10 +89,10 @@ void GradCalc(const int nqpts,
         // Map local element index to global element index for input data access
         const int i_global_elem = local2global ? local2global[i_local_elem] : i_local_elem;
 
-        double adj[space_dim2];
+        double adj[dim][dim];
         const double inv_det = 1.0 / Adjugate3D(&J_input(0, 0, j_qpts, i_global_elem), adj);
-        RAJA::View<const double, RAJA::Layout<DIM2>> adj_view(&adj[0], dim, dim);
 
+        // grad_ref[q][s]: derivative of field component q along reference direction s
         double grad_ref[dim][dim];
         for (int q = 0; q < dim; q++) {
             for (int s = 0; s < dim; s++) {
@@ -109,7 +107,7 @@ void GradCalc(const int nqpts,
             for (int q = 0; q < dim; q++) {
                 double sum = 0.0;
                 for (int s = 0; s < dim; s++) {
-                    sum += grad_ref[q][s] * adj_view(s, t);
+                    sum += grad_ref[q][s] * adj[s][t];
                 }
                 field_grad_view(q, t, j_qpts, i_local_elem) += sum * inv_det;
             }

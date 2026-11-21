@@ -803,15 +803,21 @@ struct LinearSolverOptions {
     /**
      * @brief Adapt the relative tolerance of each linear solve to the Newton convergence
      *
-     * @details When true, the NR and NRLS nonlinear solvers loosen the linear solves far
-     * from convergence (Eisenstat-Walker forcing terms), between rel_tol (tightest) and
-     * max_rel_tol (loosest). The converged solution is decided on the true residual and
-     * does not change; the TRDOG solver ignores this option.
+     * @details When true, the NR and NRLS nonlinear solvers solve the linear systems less
+     * accurately far from Newton convergence (Eisenstat-Walker forcing terms, see
+     * ExaNewtonSolver::UpdateLinearTolerance()), with relative tolerances between rel_tol
+     * (tightest) and max_rel_tol (loosest). Newton convergence is still checked on the true
+     * residual, so the solution meets the same Newton tolerance as with false, but it is not
+     * the same solution: the two differ within that tolerance. The TRDOG solver ignores this
+     * option (SolverOptions::validate() warns).
      */
     bool adaptive_rel_tol = false;
 
     /**
      * @brief Loosest relative tolerance of the linear solves when adaptive_rel_tol is true
+     *
+     * @details Must be at least rel_tol and less than 1; validate() checks it when
+     * adaptive_rel_tol is true.
      */
     double max_rel_tol = 1e-4;
 
@@ -979,22 +985,17 @@ struct SolverOptions {
     AssemblyType assembly = AssemblyType::FULL;
 
     /**
-     * @brief Let the EA gradient add element products into its result with GPU atomics
+     * @brief Apply the EA tangent stiffness through a sparse matrix of 3x3 node blocks
      *
-     * Only used with `EA` assembly and the `GPU` rtmodel. The gradient action is faster, but
-     * the order of the additions, and so the rounding of the results, changes from run to
-     * run. When false the results are the same from run to run.
-     */
-    bool ea_atomic_sums = false;
-
-    /**
-     * @brief Apply the EA gradient through a node-block matrix summed from the element matrices
-     *
-     * Only used with `EA` assembly. After the element matrices are built (once per Newton
-     * iteration) the 3x3 blocks that elements sharing a node pair hold for that pair are
-     * summed into one block of a sparse matrix of the local DOFs, and every Krylov iteration
-     * applies that matrix: the same operator with fewer bytes to read and no element
-     * gather/scatter. Deterministic; results differ from the element-wise product by rounding.
+     * @details Only used with `EA` assembly (validate() warns otherwise). Every element matrix
+     * holds a 3x3 block for each pair of its nodes, coupling the three velocity components of
+     * one node to those of the other. Once per Newton iteration, after the element matrices are
+     * built, the blocks that all elements sharing a node pair hold for that pair are added into
+     * one block of a sparse matrix over this rank's nodes, and every Krylov iteration multiplies
+     * by that matrix instead of by each element matrix. It is the same operator: the results
+     * agree with false up to rounding, and each block is summed in a fixed order, so they are
+     * the same from run to run. The matrix is stored in addition to the element matrices; its
+     * sparsity is built once on the host (mfem::NonlinearForm::UseNodeBlockGradient()).
      */
     bool ea_node_blocks = false;
 

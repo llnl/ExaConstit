@@ -910,9 +910,8 @@ double ComputeVolAvgTensorFromPartial(const mfem::expt::PartialQuadratureFunctio
  *  - Reference shape derivatives:  dshape[a + nnodes (m + 3 q)] = d N_a / d xi_m at point q
  *  - Jacobians:                    jac[i + 3 (j + 3 (q + nqpts e))] = d x_i / d xi_j at
  *                                  point q of element e
- *  - Adjugate at one point:        adj[3 m + k] = adj(J)(m, k), row-major, so that
- *                                  J^-1 = adj(J) / det(J) and
- *                                  det(J) d N_a / d x_k = sum_m d N_a / d xi_m adj(J)(m, k)
+ *  - Adjugate at one point:        adj[m][k] = adj(J)(m, k), so that J^-1 = adj(J) / det(J)
+ *                                  and det(J) d N_a / d x_k = sum_m d N_a / d xi_m adj[m][k]
  * @{
  */
 
@@ -920,10 +919,10 @@ double ComputeVolAvgTensorFromPartial(const mfem::expt::PartialQuadratureFunctio
  * @brief Adjugate and determinant of a 3x3 Jacobian.
  *
  * @param jac Jacobian d x / d xi at one point, column-major 3x3 (jac[i + 3 j] = J(i, j))
- * @param[out] adj adj(J), row-major (adj[3 m + k] = adj(J)(m, k))
+ * @param[out] adj adj(J): adj[m][k] = adj(J)(m, k)
  * @return det(J)
  */
-MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE double Adjugate3D(const double* jac, double* adj) {
+MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE double Adjugate3D(const double* jac, double adj[3][3]) {
     const double J11 = jac[0]; // 0,0
     const double J21 = jac[1]; // 1,0
     const double J31 = jac[2]; // 2,0
@@ -936,15 +935,15 @@ MFEM_HOST_DEVICE inline MFEM_ALWAYS_INLINE double Adjugate3D(const double* jac, 
     const double det_j = J11 * (J22 * J33 - J32 * J23) -
                          /* */ J21 * (J12 * J33 - J32 * J13) +
                          /* */ J31 * (J12 * J23 - J22 * J13);
-    adj[0] = (J22 * J33) - (J23 * J32); // 0,0
-    adj[1] = (J32 * J13) - (J12 * J33); // 0,1
-    adj[2] = (J12 * J23) - (J22 * J13); // 0,2
-    adj[3] = (J31 * J23) - (J21 * J33); // 1,0
-    adj[4] = (J11 * J33) - (J13 * J31); // 1,1
-    adj[5] = (J21 * J13) - (J11 * J23); // 1,2
-    adj[6] = (J21 * J32) - (J31 * J22); // 2,0
-    adj[7] = (J31 * J12) - (J11 * J32); // 2,1
-    adj[8] = (J11 * J22) - (J12 * J21); // 2,2
+    adj[0][0] = (J22 * J33) - (J23 * J32);
+    adj[0][1] = (J32 * J13) - (J12 * J33);
+    adj[0][2] = (J12 * J23) - (J22 * J13);
+    adj[1][0] = (J31 * J23) - (J21 * J33);
+    adj[1][1] = (J11 * J33) - (J13 * J31);
+    adj[1][2] = (J21 * J13) - (J11 * J23);
+    adj[2][0] = (J21 * J32) - (J31 * J22);
+    adj[2][1] = (J31 * J12) - (J11 * J32);
+    adj[2][2] = (J11 * J22) - (J12 * J21);
     return det_j;
 }
 
@@ -1034,7 +1033,7 @@ MFEM_HOST_DEVICE inline void BBarAccumulateQpt(const int nnodes,
                                                const double weight,
                                                double* bbar_sum,
                                                double& volume) {
-    double adj[9];
+    double adj[3][3];
     const double det_j = Adjugate3D(jac, adj);
     for (int a = 0; a < nnodes; ++a) {
         const double dn0 = dshape[a];
@@ -1042,7 +1041,7 @@ MFEM_HOST_DEVICE inline void BBarAccumulateQpt(const int nnodes,
         const double dn2 = dshape[a + 2 * nnodes];
         for (int k = 0; k < 3; ++k) {
             bbar_sum[a + nnodes * k] += weight *
-                                        (dn0 * adj[k] + dn1 * adj[3 + k] + dn2 * adj[6 + k]);
+                                        (dn0 * adj[0][k] + dn1 * adj[1][k] + dn2 * adj[2][k]);
         }
     }
     volume += weight * det_j;

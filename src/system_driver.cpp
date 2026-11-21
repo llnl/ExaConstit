@@ -291,8 +291,8 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
     ess_bdr_func = std::make_unique<mfem::VectorFunctionRestrictedCoefficient>(
         space_dim, DirBdrFunc, ess_bdr["ess_vel"], ess_bdr_scale);
 
-    // Partial assembly we need to use a matrix free option instead for our preconditioner
-    // Everything else remains the same.
+    // With EA or PA assembly no global matrix is formed, so the preconditioner is ExaConstit's
+    // own Jacobi or block Jacobi smoother (NonlinearMechOperator::GetPAPreconditioner()).
     auto& linear_solvers = options.solvers.linear_solver;
     if (options.solvers.assembly != AssemblyType::FULL) {
         J_prec = mech_operator->GetPAPreconditioner();
@@ -398,13 +398,11 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
     newton_solver->SetRelTol(nonlinear_solver.rel_tol);
     newton_solver->SetAbsTol(nonlinear_solver.abs_tol);
     newton_solver->SetMaxIter(nonlinear_solver.iter);
-    if (linear_solvers.adaptive_rel_tol) {
-        if (nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG) {
-            mfem::out << "Note: adaptive_rel_tol is not used by the TRDOG nonlinear solver.\n";
-        } else {
-            newton_solver->SetAdaptiveLinearTolerance(linear_solvers.rel_tol,
-                                                      linear_solvers.max_rel_tol);
-        }
+    // The TRDOG solver does not use the adaptive tolerance (SolverOptions::validate warns).
+    if (linear_solvers.adaptive_rel_tol &&
+        nonlinear_solver.nl_solver != NonlinearSolverType::TRDOG) {
+        newton_solver->SetAdaptiveLinearTolerance(linear_solvers.rel_tol,
+                                                  linear_solvers.max_rel_tol);
     }
 }
 
