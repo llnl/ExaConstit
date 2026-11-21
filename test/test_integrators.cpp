@@ -10,6 +10,12 @@
  * - AssembleGradEA (EA): all element matrices at once, stored in MFEM's EA layout.
  * - AssembleGradPA + AddMultGradPA / AddMultTransposeGradPA (PA): the action y = K_e x and
  *   y = K_e^T x without forming K_e, and AssembleGradDiagonalPA its diagonal.
+ * - MultGradPARestricted: the PA action on L-vectors through the element restriction, which
+ *   must equal R^T (AddMultGradPA) R bit for bit on the host.
+ * - AssembleGradNodeBlocks: each element's 3x3 node blocks, for the block Jacobi
+ *   preconditioner.
+ * - The EA gradient of an mfem::NonlinearForm with UseNodeBlockGradient(), against the
+ *   element-by-element EA gradient.
  *
  * The residual is checked the same way: AssemblePA + AddMultPA against AssembleElementVector.
  *
@@ -135,13 +141,315 @@ double RelativeDifference(const mfem::Vector& a, const mfem::Vector& b) {
     return GlobalMaxAbs(diff) / GlobalMaxAbs(a);
 }
 
-/** @brief Fill a quadrature function with random values in [-1, 1] */
-void Randomize(mfem::expt::PartialQuadratureFunction& qf, std::mt19937& gen) {
+/** @brief Kernels against the legacy routines: the same sums in a different order */
+constexpr double kKernelTolerance = 1e-12;
+
+/** @brief The node-block EA gradient against the element-wise one: the same element matrices,
+ * summed in a different order */
+constexpr double kNodeBlockTolerance = 1e-13;
+
+/** @brief Fill a vector with random values in [-1, 1] */
+void RandomizeVector(mfem::Vector& v, std::mt19937& gen) {
     std::uniform_real_distribution<double> dist(-1.0, 1.0);
-    double* data = qf.HostWrite();
-    for (int i = 0; i < qf.Size(); i++) {
+    double* data = v.HostWrite();
+    for (int i = 0; i < v.Size(); i++) {
         data[i] = dist(gen);
     }
+}
+
+/**
+ * @brief Random material data: a non-symmetric tangent and a stress
+ *
+ * @details The tangent gets a dominant diagonal, like a real one; a crystal plasticity tangent
+ * need not be symmetric, so K_e^T differs from K_e.
+ */
+void SetRandomMaterialData(SimulationState& sim_state, std::mt19937& gen) {
+    auto tangent = sim_state.GetQuadratureFunction("tangent_stiffness");
+    RandomizeVector(*tangent, gen);
+    double* data = tangent->HostReadWrite();
+    for (int i = 0; i < tangent->Size(); i += 36) {
+        for (int k = 0; k < 6; k++) {
+            data[i + 7 * k] += 10.0;
+        }
+    }
+    RandomizeVector(*sim_state.GetQuadratureFunction("cauchy_stress_end"), gen);
+}
+
+/**
+ * @brief The legacy element vectors and matrices: the reference of every check
+ *
+ * @details Element dof i = node + nnodes * component, the E-vector layout of an element;
+ * matrix(i, j, e) = row (test dof) i, column (trial dof) j of element e.
+ */
+struct LegacyData {
+    int nelems = 0;
+    int ndofs = 0;         ///< Element vector size, 3 * nodes per element
+    int esize = 0;         ///< E-vector size, ndofs * nelems
+    mfem::Vector residual; ///< Element residuals, E-vector
+    mfem::Vector matrices; ///< Element matrices, (ndofs, ndofs, nelems), row index fastest
+    bool sizes_match = true;
+};
+
+/** @brief Assemble the legacy element vectors and matrices of the integrator */
+LegacyData AssembleLegacy(ExaNLFIntegrator& integrator, mfem::ParFiniteElementSpace& fes) {
+    LegacyData data;
+    data.nelems = fes.GetNE();
+    data.ndofs = fes.GetTypicalFE()->GetDof() * fes.GetVDim();
+    data.esize = data.ndofs * data.nelems;
+    data.residual.SetSize(data.esize);
+    data.matrices.SetSize(data.ndofs * data.ndofs * data.nelems);
+    mfem::DenseMatrix elmat;
+    mfem::Vector elfun, elvect;
+    const int ndofs = data.ndofs;
+    auto residual = mfem::Reshape(data.residual.HostWrite(), ndofs, data.nelems);
+    auto matrices = mfem::Reshape(data.matrices.HostWrite(), ndofs, ndofs, data.nelems);
+    for (int e = 0; e < data.nelems; e++) {
+        mfem::ElementTransformation* trans = fes.GetElementTransformation(e);
+        integrator.AssembleElementVector(*fes.GetFE(e), *trans, elfun, elvect);
+        integrator.AssembleElementGrad(*fes.GetFE(e), *trans, elfun, elmat);
+        if (elvect.Size() != ndofs || elmat.Height() != ndofs) {
+            data.sizes_match = false;
+            break;
+        }
+        for (int i = 0; i < ndofs; i++) {
+            residual(i, e) = elvect(i);
+        }
+        for (int j = 0; j < ndofs; j++) {
+            for (int i = 0; i < ndofs; i++) {
+                matrices(i, j, e) = elmat(i, j);
+            }
+        }
+    }
+    return data;
+}
+
+/**
+ * @brief Expect that an Add method adds y_ref to its output
+ *
+ * @param y_ref Expected sum
+ * @param add Calls the method on the vector given
+ * @param what Name of the check
+ * @param gen Random number generator for the starting values
+ *
+ * @details The Add methods add into their output, so the output starts from random values y0
+ * and y - y0 is compared with y_ref.
+ */
+template <typename Add>
+void ExpectAdds(const mfem::Vector& y_ref, const Add& add, const char* what, std::mt19937& gen) {
+    mfem::Vector y0(y_ref.Size()), y(y_ref.Size());
+    y.UseDevice(true);
+    RandomizeVector(y0, gen);
+    y = y0;
+    add(y);
+    y -= y0;
+    EXPECT_LE(RelativeDifference(y_ref, y), kKernelTolerance) << what;
+}
+
+/** @brief The PA residual (AssemblePA, AddMultPA) against AssembleElementVector */
+void CheckResidualPA(ExaNLFIntegrator& integrator,
+                     mfem::ParFiniteElementSpace& fes,
+                     const LegacyData& legacy,
+                     std::mt19937& gen) {
+    mfem::Vector x_unused;
+    integrator.AssemblePA(fes);
+    ExpectAdds(
+        legacy.residual,
+        [&](mfem::Vector& v) {
+            integrator.AddMultPA(x_unused, v);
+        },
+        "PA residual",
+        gen);
+}
+
+/** @brief The EA matrices (AssembleGradEA) against AssembleElementGrad */
+void CheckGradEA(ExaNLFIntegrator& integrator,
+                 mfem::ParFiniteElementSpace& fes,
+                 const LegacyData& legacy) {
+    const int ndofs = legacy.ndofs;
+    mfem::Vector x_unused;
+    mfem::Vector ea(legacy.matrices.Size());
+    ea.UseDevice(true);
+    ea = 0.0;
+    integrator.AssembleGradEA(x_unused, fes, ea);
+    // ea_data(j, i, e) holds row i and column j: MFEM's EA layout, trial index fastest
+    mfem::Vector ea_as_legacy(legacy.matrices.Size());
+    const auto ea_data = mfem::Reshape(ea.HostRead(), ndofs, ndofs, legacy.nelems);
+    auto out = mfem::Reshape(ea_as_legacy.HostWrite(), ndofs, ndofs, legacy.nelems);
+    for (int e = 0; e < legacy.nelems; e++) {
+        for (int j = 0; j < ndofs; j++) {
+            for (int i = 0; i < ndofs; i++) {
+                out(i, j, e) = ea_data(j, i, e);
+            }
+        }
+    }
+    EXPECT_LE(RelativeDifference(legacy.matrices, ea_as_legacy), kKernelTolerance) << "EA";
+}
+
+/** @brief The PA action, transpose action and diagonal against the legacy matrices */
+void CheckGradPA(ExaNLFIntegrator& integrator,
+                 mfem::ParFiniteElementSpace& fes,
+                 const LegacyData& legacy,
+                 std::mt19937& gen) {
+    const int ndofs = legacy.ndofs;
+    integrator.AssembleGradPA(fes);
+    mfem::Vector x(legacy.esize);
+    RandomizeVector(x, gen);
+    mfem::Vector y_ref(legacy.esize), y_ref_t(legacy.esize), diag_ref(legacy.esize);
+    const auto k = mfem::Reshape(legacy.matrices.HostRead(), ndofs, ndofs, legacy.nelems);
+    const auto x_e = mfem::Reshape(x.HostRead(), ndofs, legacy.nelems);
+    auto y = mfem::Reshape(y_ref.HostWrite(), ndofs, legacy.nelems);
+    auto y_t = mfem::Reshape(y_ref_t.HostWrite(), ndofs, legacy.nelems);
+    auto diag = mfem::Reshape(diag_ref.HostWrite(), ndofs, legacy.nelems);
+    for (int e = 0; e < legacy.nelems; e++) {
+        for (int i = 0; i < ndofs; i++) {
+            double sum = 0.0;
+            double sum_t = 0.0;
+            for (int j = 0; j < ndofs; j++) {
+                sum += k(i, j, e) * x_e(j, e);
+                sum_t += k(j, i, e) * x_e(j, e);
+            }
+            y(i, e) = sum;
+            y_t(i, e) = sum_t;
+            diag(i, e) = k(i, i, e);
+        }
+    }
+    ExpectAdds(
+        y_ref,
+        [&](mfem::Vector& v) {
+            integrator.AddMultGradPA(x, v);
+        },
+        "PA action",
+        gen);
+    ExpectAdds(
+        y_ref_t,
+        [&](mfem::Vector& v) {
+            integrator.AddMultTransposeGradPA(x, v);
+        },
+        "PA transpose action",
+        gen);
+    ExpectAdds(
+        diag_ref,
+        [&](mfem::Vector& v) {
+            integrator.AssembleGradDiagonalPA(v);
+        },
+        "PA diagonal",
+        gen);
+}
+
+/**
+ * @brief The PA action through the element restriction (MultGradPARestricted) on L-vectors,
+ * against R^T (AddMultGradPA) R
+ *
+ * @details On host backends the two must agree bit for bit: the same products, summed in the
+ * same order as ElementRestriction::MultTranspose. On GPU and OpenMP backends
+ * MultGradPARestricted must return false (MFEM then uses its E-vector path).
+ */
+void CheckRestrictedPA(ExaNLFIntegrator& integrator,
+                       mfem::ParFiniteElementSpace& fes,
+                       const LegacyData& legacy,
+                       std::mt19937& gen) {
+    const auto* elem_restrict = dynamic_cast<const mfem::ElementRestriction*>(
+        fes.GetElementRestriction(mfem::ElementDofOrdering::NATIVE));
+    ASSERT_NE(elem_restrict, nullptr);
+    mfem::Vector x_l(fes.GetVSize()), xe(legacy.esize), ye(legacy.esize), y_ref_l(fes.GetVSize()),
+        y_l(fes.GetVSize());
+    for (mfem::Vector* v : {&x_l, &xe, &ye, &y_ref_l, &y_l}) {
+        v->UseDevice(true);
+    }
+    RandomizeVector(x_l, gen);
+    const bool host = !mfem::Device::Allows(mfem::Backend::DEVICE_MASK | mfem::Backend::OMP_MASK);
+    for (const bool transpose : {false, true}) {
+        elem_restrict->Mult(x_l, xe);
+        ye = 0.0;
+        if (transpose) {
+            integrator.AddMultTransposeGradPA(xe, ye);
+        } else {
+            integrator.AddMultGradPA(xe, ye);
+        }
+        elem_restrict->MultTranspose(ye, y_ref_l);
+        // MultGradPARestricted overwrites y_l, so its starting value must not matter
+        y_l = 1.0e30;
+        EXPECT_EQ(integrator.MultGradPARestricted(*elem_restrict, x_l, ye, y_l, transpose), host);
+        if (host) {
+            EXPECT_EQ(RelativeDifference(y_ref_l, y_l), 0.0)
+                << (transpose ? "restricted PA transpose action" : "restricted PA action");
+        }
+    }
+}
+
+/**
+ * @brief The node blocks of the block Jacobi preconditioner (AssembleGradNodeBlocks) against
+ * the legacy matrices
+ *
+ * @details Three shifted diagonals of each element's 3x3 node blocks: entry (node a, component
+ * c) of shift s is K_e(a c, a (c + s) mod 3). Shift 0 is the diagonal, so it must equal
+ * AssembleGradDiagonalPA bit for bit.
+ */
+void CheckNodeBlocks(ExaNLFIntegrator& integrator, const LegacyData& legacy) {
+    const int ndofs = legacy.ndofs;
+    const int nnodes = ndofs / 3;
+    mfem::Vector blocks(3 * legacy.esize);
+    blocks.UseDevice(true);
+    blocks = 0.0;
+    integrator.AssembleGradNodeBlocks(blocks);
+    mfem::Vector blocks_ref(3 * legacy.esize);
+    const auto k = mfem::Reshape(legacy.matrices.HostRead(), ndofs, ndofs, legacy.nelems);
+    auto ref = mfem::Reshape(blocks_ref.HostWrite(), ndofs, legacy.nelems, 3);
+    for (int e = 0; e < legacy.nelems; e++) {
+        for (int shift = 0; shift < 3; shift++) {
+            for (int c = 0; c < 3; c++) {
+                for (int a = 0; a < nnodes; a++) {
+                    const int row = a + nnodes * c;
+                    const int col = a + nnodes * ((c + shift) % 3);
+                    ref(row, e, shift) = k(row, col, e);
+                }
+            }
+        }
+    }
+    EXPECT_LE(RelativeDifference(blocks_ref, blocks), kKernelTolerance) << "node blocks";
+    mfem::Vector shift0(blocks, 0, legacy.esize), diag(legacy.esize);
+    diag.UseDevice(true);
+    diag = 0.0;
+    integrator.AssembleGradDiagonalPA(diag);
+    EXPECT_EQ(RelativeDifference(diag, shift0), 0.0) << "node blocks shift 0 vs diagonal";
+}
+
+/**
+ * @brief The EA gradient of an mfem::NonlinearForm through the node-block matrix
+ * (UseNodeBlockGradient) against the element-wise EA gradient
+ *
+ * @details Mult and MultTranspose on L-vectors agree up to rounding. The diagonals agree bit
+ * for bit: both add each diagonal entry's element contributions in element order.
+ */
+void CheckNodeBlockGradient(ExaNLFIntegrator& integrator,
+                            mfem::ParFiniteElementSpace& fes,
+                            std::mt19937& gen) {
+    mfem::Vector x_l(fes.GetVSize()), y_ea(fes.GetVSize()), y_nb(fes.GetVSize());
+    for (mfem::Vector* v : {&x_l, &y_ea, &y_nb}) {
+        v->UseDevice(true);
+    }
+    RandomizeVector(x_l, gen);
+    mfem::NonlinearForm form_ea(&fes), form_nb(&fes);
+    for (mfem::NonlinearForm* form : {&form_ea, &form_nb}) {
+        form->UseExternalIntegrators();
+        form->AddDomainIntegrator(&integrator);
+        form->SetAssemblyLevel(mfem::AssemblyLevel::ELEMENT, mfem::ElementDofOrdering::NATIVE);
+    }
+    form_nb.UseNodeBlockGradient();
+    form_ea.Setup();
+    form_nb.Setup();
+    mfem::Operator& grad_ea = form_ea.GetGradient(x_l);
+    mfem::Operator& grad_nb = form_nb.GetGradient(x_l);
+    grad_ea.Mult(x_l, y_ea);
+    grad_nb.Mult(x_l, y_nb);
+    EXPECT_LE(RelativeDifference(y_ea, y_nb), kNodeBlockTolerance) << "node-block EA action";
+    grad_ea.MultTranspose(x_l, y_ea);
+    grad_nb.MultTranspose(x_l, y_nb);
+    EXPECT_LE(RelativeDifference(y_ea, y_nb), kNodeBlockTolerance)
+        << "node-block EA transpose action";
+    grad_ea.AssembleDiagonal(y_ea);
+    grad_nb.AssembleDiagonal(y_nb);
+    EXPECT_EQ(RelativeDifference(y_ea, y_nb), 0.0) << "node-block EA diagonal";
 }
 
 /**
@@ -150,279 +458,27 @@ void Randomize(mfem::expt::PartialQuadratureFunction& qf, std::mt19937& gen) {
  * @param integrator Integrator under test
  * @param fes Finite element space of the mesh
  * @param sim_state Simulation state holding the tangent_stiffness and cauchy_stress_end data
- * @param gen Random number generator for the material data and the input vector
+ * @param gen Random number generator for the material data and the input vectors
  *
- * @details Sets a random non-symmetric tangent (with a dominant diagonal, like a real one) and
- * a random stress, then calls the kernels in the order of a Newton iteration: the residual
- * (AssemblePA, which also copies the mesh Jacobians the gradient kernels use), then the
- * gradient (EA, PA). Checks, to a relative 1e-12 against AssembleElementVector and
- * AssembleElementGrad: the PA residual, the EA matrices, the PA action and transpose action
- * on a random E-vector, and the PA diagonal.
+ * @details Sets random material data (SetRandomMaterialData), then calls the kernels in the
+ * order of a Newton iteration: the residual first (AssemblePA, which also copies the mesh
+ * Jacobians the gradient kernels use), then the gradient (EA, PA), each check against the
+ * legacy element vectors and matrices.
  */
 void CheckKernels(ExaNLFIntegrator& integrator,
                   mfem::ParFiniteElementSpace& fes,
                   SimulationState& sim_state,
                   std::mt19937& gen) {
-    auto tangent = sim_state.GetQuadratureFunction("tangent_stiffness");
-    Randomize(*tangent, gen);
-    {
-        double* data = tangent->HostReadWrite();
-        for (int i = 0; i < tangent->Size(); i += 36) {
-            for (int k = 0; k < 6; k++) {
-                data[i + 7 * k] += 10.0;
-            }
-        }
-    }
-    Randomize(*sim_state.GetQuadratureFunction("cauchy_stress_end"), gen);
-
-    const int nelems = fes.GetNE();
-    const int ndofs = fes.GetTypicalFE()->GetDof() * fes.GetVDim();
-    const int esize = ndofs * nelems;
-
-    // Reference: legacy element vectors and matrices. elmat(i, j) = row (test dof) i, column
-    // (trial dof) j, with element dof i = node + nnodes * component, the E-vector layout of an
-    // element
-    mfem::Vector residual_ref(esize);
-    mfem::Vector legacy(ndofs * ndofs * nelems);
-    bool sizes_match = true;
-    {
-        mfem::DenseMatrix elmat;
-        mfem::Vector elfun, elvect;
-        double* h_res = residual_ref.HostWrite();
-        double* h_legacy = legacy.HostWrite();
-        for (int e = 0; e < nelems; e++) {
-            mfem::ElementTransformation* trans = fes.GetElementTransformation(e);
-            integrator.AssembleElementVector(*fes.GetFE(e), *trans, elfun, elvect);
-            integrator.AssembleElementGrad(*fes.GetFE(e), *trans, elfun, elmat);
-            if (elvect.Size() != ndofs || elmat.Height() != ndofs) {
-                sizes_match = false;
-                break;
-            }
-            for (int i = 0; i < ndofs; i++) {
-                h_res[i + ndofs * e] = elvect(i);
-            }
-            for (int j = 0; j < ndofs; j++) {
-                for (int i = 0; i < ndofs; i++) {
-                    h_legacy[i + ndofs * (j + ndofs * e)] = elmat(i, j);
-                }
-            }
-        }
-    }
-    // Not ASSERT: every rank must reach the MPI reductions below
-    EXPECT_TRUE(sizes_match) << "element vector or matrix size";
-
-    mfem::Vector y(esize);
-    y.UseDevice(true);
-    mfem::Vector x_unused;
-    // The Add methods add into y: start from random values y0 and compare y - y0
-    mfem::Vector y0(esize);
-    {
-        std::uniform_real_distribution<double> dist(-1.0, 1.0);
-        double* h_y0 = y0.HostWrite();
-        for (int i = 0; i < esize; i++) {
-            h_y0[i] = dist(gen);
-        }
-    }
-    const auto added = [&](const mfem::Vector& y_ref, const auto& add, const char* what) {
-        y = y0;
-        add(y);
-        y -= y0;
-        EXPECT_LE(RelativeDifference(y_ref, y), 1e-12) << what;
-    };
-
-    // Residual first, as in a Newton iteration
-    integrator.AssemblePA(fes);
-    added(
-        residual_ref,
-        [&](mfem::Vector& v) {
-            integrator.AddMultPA(x_unused, v);
-        },
-        "PA residual");
-
-    // EA: ea_data(j, i, e) holds row i and column j (MFEM's EA layout, trial index fastest)
-    {
-        mfem::Vector ea(ndofs * ndofs * nelems);
-        ea.UseDevice(true);
-        ea = 0.0;
-        integrator.AssembleGradEA(x_unused, fes, ea);
-        mfem::Vector ea_as_legacy(legacy.Size());
-        const double* h_ea = ea.HostRead();
-        double* h_out = ea_as_legacy.HostWrite();
-        for (int e = 0; e < nelems; e++) {
-            for (int j = 0; j < ndofs; j++) {
-                for (int i = 0; i < ndofs; i++) {
-                    h_out[i + ndofs * (j + ndofs * e)] = h_ea[j + ndofs * (i + ndofs * e)];
-                }
-            }
-        }
-        EXPECT_LE(RelativeDifference(legacy, ea_as_legacy), 1e-12) << "EA";
-    }
-
-    // PA: actions on a random E-vector and the diagonal
-    integrator.AssembleGradPA(fes);
-
-    mfem::Vector x(esize);
-    {
-        std::uniform_real_distribution<double> dist(-1.0, 1.0);
-        double* h_x = x.HostWrite();
-        for (int i = 0; i < esize; i++) {
-            h_x[i] = dist(gen);
-        }
-    }
-    mfem::Vector y_ref(esize), y_ref_t(esize), diag_ref(esize);
-    {
-        const double* h_legacy = legacy.HostRead();
-        const double* h_x = x.HostRead();
-        double* h_y = y_ref.HostWrite();
-        double* h_yt = y_ref_t.HostWrite();
-        double* h_d = diag_ref.HostWrite();
-        for (int e = 0; e < nelems; e++) {
-            const double* k_e = h_legacy + ndofs * ndofs * e;
-            const double* x_e = h_x + ndofs * e;
-            for (int i = 0; i < ndofs; i++) {
-                double sum = 0.0;
-                double sum_t = 0.0;
-                for (int j = 0; j < ndofs; j++) {
-                    sum += k_e[i + ndofs * j] * x_e[j];
-                    sum_t += k_e[j + ndofs * i] * x_e[j];
-                }
-                h_y[i + ndofs * e] = sum;
-                h_yt[i + ndofs * e] = sum_t;
-                h_d[i + ndofs * e] = k_e[i + ndofs * i];
-            }
-        }
-    }
-
-    added(
-        y_ref,
-        [&](mfem::Vector& v) {
-            integrator.AddMultGradPA(x, v);
-        },
-        "PA action");
-    added(
-        y_ref_t,
-        [&](mfem::Vector& v) {
-            integrator.AddMultTransposeGradPA(x, v);
-        },
-        "PA transpose action");
-    added(
-        diag_ref,
-        [&](mfem::Vector& v) {
-            integrator.AssembleGradDiagonalPA(v);
-        },
-        "PA diagonal");
-
-    // PA through the element restriction (MultGradPARestricted, the fused gather/scatter) on
-    // L-vectors, against R^T (AddMultGradPA) R
-    {
-        const auto* er = dynamic_cast<const mfem::ElementRestriction*>(
-            fes.GetElementRestriction(mfem::ElementDofOrdering::NATIVE));
-        ASSERT_NE(er, nullptr);
-        mfem::Vector x_l(fes.GetVSize()), xe(esize), ye(esize), y_ref_l(fes.GetVSize()),
-            y_l(fes.GetVSize());
-        x_l.UseDevice(true);
-        xe.UseDevice(true);
-        ye.UseDevice(true);
-        y_ref_l.UseDevice(true);
-        y_l.UseDevice(true);
-        {
-            std::uniform_real_distribution<double> dist(-1.0, 1.0);
-            double* h_x = x_l.HostWrite();
-            for (int i = 0; i < x_l.Size(); i++) {
-                h_x[i] = dist(gen);
-            }
-        }
-        // host backends only (GPU / OpenMP: false, MFEM's E-vector path is used)
-        const bool host = !mfem::Device::Allows(mfem::Backend::DEVICE_MASK |
-                                                mfem::Backend::OMP_MASK);
-        for (const bool transpose : {false, true}) {
-            er->Mult(x_l, xe);
-            ye = 0.0;
-            if (transpose) {
-                integrator.AddMultTransposeGradPA(xe, ye);
-            } else {
-                integrator.AddMultGradPA(xe, ye);
-            }
-            er->MultTranspose(ye, y_ref_l);
-            y_l = 1.0e30; // overwritten
-            EXPECT_EQ(integrator.MultGradPARestricted(*er, x_l, ye, y_l, transpose), host);
-            if (!host) {
-                continue;
-            }
-            // bitwise: same products, same summation order as R^T
-            EXPECT_EQ(RelativeDifference(y_ref_l, y_l), 0.0)
-                << (transpose ? "restricted PA transpose action" : "restricted PA action");
-        }
-    }
-
-    // Node blocks for the block Jacobi preconditioner (AssembleGradNodeBlocks): three shifted
-    // diagonals of each element's 3x3 node blocks, against the legacy element matrices; shift 0
-    // is the PA diagonal
-    {
-        const int nn = ndofs / 3;
-        mfem::Vector blocks(3 * esize);
-        blocks.UseDevice(true);
-        blocks = 0.0;
-        integrator.AssembleGradNodeBlocks(blocks);
-        mfem::Vector blocks_ref(3 * esize);
-        const double* h_legacy = legacy.HostRead();
-        double* h_ref = blocks_ref.HostWrite();
-        for (int e = 0; e < nelems; e++) {
-            const double* k_e = h_legacy + ndofs * ndofs * e;
-            for (int sft = 0; sft < 3; sft++) {
-                for (int c = 0; c < 3; c++) {
-                    for (int a = 0; a < nn; a++) {
-                        const int row = a + nn * c;
-                        const int col = a + nn * ((c + sft) % 3);
-                        h_ref[sft * esize + row + ndofs * e] = k_e[row + ndofs * col];
-                    }
-                }
-            }
-        }
-        EXPECT_LE(RelativeDifference(blocks_ref, blocks), 1e-12) << "node blocks";
-        mfem::Vector shift0(blocks, 0, esize), diag0(esize);
-        diag0.UseDevice(true);
-        diag0 = 0.0;
-        integrator.AssembleGradDiagonalPA(diag0);
-        EXPECT_EQ(RelativeDifference(diag0, shift0), 0.0) << "node blocks shift 0 vs diagonal";
-    }
-
-    // EA gradient through the node-block matrix (NonlinearForm::UseNodeBlockGradient) against
-    // the element-wise EA gradient: Mult, MultTranspose and the diagonal on L-vectors
-    {
-        mfem::Vector x_l(fes.GetVSize()), y_ea(fes.GetVSize()), y_nb(fes.GetVSize());
-        x_l.UseDevice(true);
-        y_ea.UseDevice(true);
-        y_nb.UseDevice(true);
-        {
-            std::uniform_real_distribution<double> dist(-1.0, 1.0);
-            double* h_x = x_l.HostWrite();
-            for (int i = 0; i < x_l.Size(); i++) {
-                h_x[i] = dist(gen);
-            }
-        }
-        mfem::NonlinearForm form_ea(&fes), form_nb(&fes);
-        for (mfem::NonlinearForm* form : {&form_ea, &form_nb}) {
-            form->UseExternalIntegrators();
-            form->AddDomainIntegrator(&integrator);
-            form->SetAssemblyLevel(mfem::AssemblyLevel::ELEMENT, mfem::ElementDofOrdering::NATIVE);
-        }
-        form_nb.UseNodeBlockGradient();
-        form_ea.Setup();
-        form_nb.Setup();
-        mfem::Operator& grad_ea = form_ea.GetGradient(x_l);
-        mfem::Operator& grad_nb = form_nb.GetGradient(x_l);
-        grad_ea.Mult(x_l, y_ea);
-        grad_nb.Mult(x_l, y_nb);
-        EXPECT_LE(RelativeDifference(y_ea, y_nb), 1e-13) << "node-block EA action";
-        grad_ea.MultTranspose(x_l, y_ea);
-        grad_nb.MultTranspose(x_l, y_nb);
-        EXPECT_LE(RelativeDifference(y_ea, y_nb), 1e-13) << "node-block EA transpose action";
-        grad_ea.AssembleDiagonal(y_ea);
-        grad_nb.AssembleDiagonal(y_nb);
-        // both add each diagonal entry's element contributions in element order
-        EXPECT_EQ(RelativeDifference(y_ea, y_nb), 0.0) << "node-block EA diagonal";
-    }
+    SetRandomMaterialData(sim_state, gen);
+    const LegacyData legacy = AssembleLegacy(integrator, fes);
+    // Not ASSERT: every rank must reach the MPI reductions of the checks
+    EXPECT_TRUE(legacy.sizes_match) << "element vector or matrix size";
+    CheckResidualPA(integrator, fes, legacy, gen);
+    CheckGradEA(integrator, fes, legacy);
+    CheckGradPA(integrator, fes, legacy, gen);
+    CheckRestrictedPA(integrator, fes, legacy, gen);
+    CheckNodeBlocks(integrator, legacy);
+    CheckNodeBlockGradient(integrator, fes, gen);
 }
 
 class IntegratorTest : public ::testing::TestWithParam<IntegratorCase> {};

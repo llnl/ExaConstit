@@ -49,7 +49,8 @@ blt_add_test(NAME    test_gradient_operation
 
 # The PA and EA kernels of the mechanics integrators against their element-by-element
 # tangent stiffness (see the comment at the top of test_integrators.cpp). GPU builds also run
-# the kernels on the device.
+# the kernels on the device. It is part of the default suite: it is the only test of those
+# kernels, and it is quick.
 blt_add_executable(NAME       test_integrators
                    SOURCES    test_integrators.cpp
                    OUTPUT_DIR ${TEST_OUTPUT_DIR}
@@ -62,6 +63,15 @@ if(ENABLE_CUDA OR ENABLE_HIP)
     blt_add_test(NAME    test_integrators_gpu
                  COMMAND test_integrators --gpu)
 endif()
+
+# The nodal block Jacobi preconditioner (MechOperatorJacobiSmoother::SetupBlocks) against
+# directly inverted 3x3 blocks (see the comment at the top of test_block_jacobi.cpp).
+blt_add_executable(NAME       test_block_jacobi
+                   SOURCES    test_block_jacobi.cpp
+                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
+                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+blt_add_test(NAME    test_block_jacobi
+             COMMAND test_block_jacobi)
 
 # MPI tests never use more ranks than the machine has cores, so the suite does not
 # oversubscribe small machines such as the 4-core CI runners (Open MPI refuses to start more
