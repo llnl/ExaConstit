@@ -813,7 +813,7 @@ cmake .. \
   -DBLT_SOURCE_DIR=${BLT_DIR} \
   -DMFEM_DIR=${MFEM_INSTALL_DIR}/lib/cmake/mfem/ \
   -DECMECH_DIR=${EXACMECH_INSTALL_DIR}/ \
-  -DSNLS_DIR=${SNLS_INSTALL_DIR}/lib/cmake/snls/ \
+  -DSNLS_DIR=${SNLS_INSTALL_DIR}/share/snls/cmake/ \
   -DAXOM_DIR=${AXOM_INSTALL_DIR}/lib/cmake/ \
   -DRAJA_DIR=${RAJA_INSTALL_DIR}/lib/cmake/raja/ \
   -Dcamp_DIR=${CAMP_INSTALL_DIR}/lib/cmake/camp/ \

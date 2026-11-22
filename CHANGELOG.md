@@ -39,6 +39,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - Volume average file headers truncated column names of 18 characters or more and ran them together (e.g. `Equiv_Plastic_Strain`); long names are now written whole.
 - UMAT materials crashed with `rtmodel = "GPU"`: the UMAT model read the element map and the quadrature point coordinates through device pointers in its host loops.
 - Volume-average output headers mislabeled columns (values were correct): stress is `Sxx Syy Szz Syz Sxz Sxy`, and the deformation gradient is column-major `F11 F21 F31 F12 F22 F32 F13 F23 F33`.
+- The install scripts gave ExaCMech and ExaConstit `SNLS_DIR=<install>/lib/cmake/snls`, but SNLS installs its CMake config in `share/snls/cmake`, so SNLS was not found.
 
 ## [v0.10.1] - 2026-10-21
 

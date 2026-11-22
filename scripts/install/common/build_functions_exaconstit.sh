@@ -109,7 +109,7 @@ build_exacmech() {
     -DCMAKE_CXX_STANDARD="${CMAKE_CXX_STANDARD}"
     # External SNLS: defining SNLS_DIR is sufficient; ExaCMech sets
     # USE_BUILT_SNLS=ON internally when it sees this variable.
-    -DSNLS_DIR="${SNLS_ROOT}/lib/cmake/snls"
+    -DSNLS_DIR="${SNLS_ROOT}/share/snls/cmake"
     -DRAJA_DIR="${RAJA_ROOT}/lib/cmake/raja"
     -DCAMP_DIR="${CAMP_ROOT}/lib/cmake/camp"
     # SNLS was built with batch solvers, so ExaCMech needs the full
@@ -376,7 +376,7 @@ build_exaconstit() {
     -DBLT_SOURCE_DIR="${BLT_ROOT}"
     -DMFEM_DIR="${MFEM_ROOT}/lib/cmake/mfem"
     -DECMECH_DIR="${ECMECH_ROOT}"
-    -DSNLS_DIR="${SNLS_ROOT}/lib/cmake/snls"
+    -DSNLS_DIR="${SNLS_ROOT}/share/snls/cmake"
     -DAXOM_DIR="${AXOM_ROOT}/lib/cmake"
     -Daxom_DIR="${AXOM_ROOT}/lib/cmake"
     -DRAJA_DIR="${RAJA_ROOT}/lib/cmake/raja"
