@@ -25,6 +25,8 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - The UMAT section of `src/options.toml` lists what every UMAT argument holds and which outputs ExaConstit uses.
 - UMAT energies `SSE`, `SPD`, `SCD` are kept from step to step (per-region quadrature functions `umat_sse`, `umat_spd`, `umat_scd` with beginning- and end-of-step copies, written to restart files) instead of starting at 0 in every call, so UMATs that accumulate them, for example damage models driven by elastic energy or dissipation, get the accumulated values Abaqus would pass. A restart from a checkpoint written before this change starts them from 0.
 - A user `initialize_function` no longer runs on a restart, like the built-in state variable initialization: the checkpoint has the state.
+- The install scripts and CI use the `expt/carson16/no_team` branches of SNLS and ExaCMech and the MFEM fork's `new_perf_updates` branch; CI builds SNLS on its own (RAJA only) instead of ExaCMech's submodule.
+- Regenerated the `voce_full_cyclic*` and `multi_material*` regression baselines with that ExaCMech (values differ by at most 1e-9 relative to each file's largest value, 2e-8 in one kurtosis file); five header lines of `multi_material_test` (histogram bin edges, two surface reference normals) also change, from 1e-17 and 1e-33 round-off to exact zeros.
 
 ### Removed
 - The `thermal` UMAT option: it was read but had no effect. Input files that still set it get a warning.

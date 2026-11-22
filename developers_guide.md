@@ -96,7 +96,7 @@ ExaConstit requires a specific MFEM development branch with ExaConstit-specific 
 
 #### **Current Requirements**
 - **Repository**: https://github.com/rcarson3/mfem.git
-- **Branch**: `exaconstit-dev`
+- **Branch**: `new_perf_updates` on this development branch; `exaconstit-dev` for releases
 - **Version Dependencies**:
   - **Development (`new_perf_updates`)**: needs the MFEM fork's `new_perf_updates` branch (FULL
     assembly of vector nonlinear forms, the node-block EA gradient and the PA gradient through
@@ -126,7 +126,9 @@ cmake .. \
 
 ### **ExaCMech Version Requirements**
 - **Repository**: https://github.com/LLNL/ExaCMech.git
-- **Version**: v0.4.3+ required (`v0.4.3` tag used by the install scripts and CI)
+- **Version**: the `expt/carson16/no_team` branches of ExaCMech and SNLS on this development branch
+  (install scripts and CI; the regression baselines were made with them). v0.10.x used the
+  ExaCMech `v0.4.3` and SNLS `v0.4.4` tags.
 - **SNLS Dependency**: https://github.com/LLNL/SNLS.git
 
 ### **RAJA Portability Suite**

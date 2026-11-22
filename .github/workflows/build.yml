@@ -8,8 +8,7 @@ on:
       - release
   pull_request:
 
-# Note the SNLS top dir is no longer where SNLS's source is located within ecmech
-# rather it's the top directory of ecmech.
+# SNLS is built standalone (not ExaCMech's bundled submodule) so its branch can be chosen.
 env:
   HYPRE_ARCHIVE: v3.1.0.tar.gz
   HYPRE_TOP_DIR: hypre-3.1.0
@@ -17,9 +16,13 @@ env:
   METIS_TOP_DIR: metis-5.1.0
   MFEM_TOP_DIR: mfem-exaconstit
   MFEM_REPO: https://github.com/rcarson3/mfem.git
-  MFEM_BRANCH: exaconstit-dev
+  MFEM_BRANCH: new_perf_updates
   ECMECH_TOP_DIR: ecmech
-  SNLS_TOP_DIR: ecmech
+  ECMECH_REPO: https://github.com/LLNL/ExaCMech.git
+  ECMECH_BRANCH: expt/carson16/no_team
+  SNLS_TOP_DIR: snls
+  SNLS_REPO: https://github.com/LLNL/SNLS.git
+  SNLS_BRANCH: expt/carson16/no_team
   RAJA_TOP_DIR: RAJA
 # Note for future improvements:
 #
@@ -85,21 +88,53 @@ jobs:
       with:
         raja-dir: ${{ env.RAJA_TOP_DIR }}
   
-    # Get ExaCMech through cache, or build it.
-    # Install will only run on cache miss.
+    # Get SNLS and ExaCMech through cache, or build them.
+    # Install will only run on cache miss. The cache keys include the current commits of
+    # SNLS_BRANCH and ECMECH_BRANCH so both are rebuilt whenever a branch moves.
+    - name: get snls and ecmech commits
+      id: dep-commits
+      if: matrix.mpi == 'parallel'
+      run: |
+        snls=$(git ls-remote ${{ env.SNLS_REPO }} refs/heads/${{ env.SNLS_BRANCH }} | cut -f1)
+        ecmech=$(git ls-remote ${{ env.ECMECH_REPO }} refs/heads/${{ env.ECMECH_BRANCH }} | cut -f1)
+        test -n "$snls" || { echo "SNLS branch ${{ env.SNLS_BRANCH }} not found"; exit 1; }
+        test -n "$ecmech" || { echo "ExaCMech branch ${{ env.ECMECH_BRANCH }} not found"; exit 1; }
+        echo "snls=$snls" >> $GITHUB_OUTPUT
+        echo "ecmech=$ecmech" >> $GITHUB_OUTPUT
+
+    - name: cache snls
+      id: snls-cache
+      if: matrix.mpi == 'parallel'
+      uses: actions/cache@v4
+      with:
+        path: ${{ env.SNLS_TOP_DIR }}
+        key: ${{ runner.os }}-build-${{ env.SNLS_TOP_DIR }}-${{ steps.dep-commits.outputs.snls }}-raja-v2025.12.2-${{ hashFiles('.github/workflows/build-snls/action.yml') }}
+
+    - name: get snls
+      if: matrix.mpi == 'parallel' && steps.snls-cache.outputs.cache-hit != 'true'
+      uses: ./.github/workflows/build-snls
+      with:
+        snls-repo: ${{ env.SNLS_REPO }}
+        snls-branch: ${{ env.SNLS_BRANCH }}
+        snls-dir: ${{ env.SNLS_TOP_DIR }}
+        raja-dir:  '${{ github.workspace }}/${{ env.RAJA_TOP_DIR}}/install_dir/lib/cmake/raja/'
+
     - name: cache ecmech
       id: ecmech-cache
       if: matrix.mpi == 'parallel'
       uses: actions/cache@v4
       with:
         path: ${{ env.ECMECH_TOP_DIR }}
-        key: ${{ runner.os }}-build-${{ env.ECMECH_TOP_DIR }}-v0.4.3-raja-v2025.12.2
+        key: ${{ runner.os }}-build-${{ env.ECMECH_TOP_DIR }}-${{ steps.dep-commits.outputs.ecmech }}-snls-${{ steps.dep-commits.outputs.snls }}-raja-v2025.12.2-${{ hashFiles('.github/workflows/build-snls/action.yml', '.github/workflows/build-ecmech/action.yml') }}
 
     - name: get ecmech
       if: matrix.mpi == 'parallel' && steps.ecmech-cache.outputs.cache-hit != 'true'
       uses: ./.github/workflows/build-ecmech
       with:
+        ecmech-repo: ${{ env.ECMECH_REPO }}
+        ecmech-branch: ${{ env.ECMECH_BRANCH }}
         ecmech-dir: ${{ env.ECMECH_TOP_DIR }}
+        snls-dir: '${{ github.workspace }}/${{ env.SNLS_TOP_DIR }}/install_dir/share/snls/cmake/'
         raja-dir:  '${{ github.workspace }}/${{ env.RAJA_TOP_DIR}}/install_dir/lib/cmake/raja/'
 
     # Get Hypre through cache, or build it.
@@ -144,7 +179,9 @@ jobs:
       id: mfem-commit
       if: matrix.mpi == 'parallel'
       run: |
-        echo "sha=$(git ls-remote ${{ env.MFEM_REPO }} refs/heads/${{ env.MFEM_BRANCH }} | cut -f1)" >> $GITHUB_OUTPUT
+        sha=$(git ls-remote ${{ env.MFEM_REPO }} refs/heads/${{ env.MFEM_BRANCH }} | cut -f1)
+        test -n "$sha" || { echo "MFEM branch ${{ env.MFEM_BRANCH }} not found"; exit 1; }
+        echo "sha=$sha" >> $GITHUB_OUTPUT
 
     - name: cache mfem
       id: mfem-cache
@@ -173,7 +210,7 @@ jobs:
         raja-dir:  '${{ github.workspace }}/${{ env.RAJA_TOP_DIR}}/install_dir/lib/cmake/raja/'
         mfem-dir: '${{ github.workspace }}/${{ env.MFEM_TOP_DIR }}/install_dir/lib/cmake/mfem/'
         ecmech-dir: '${{ github.workspace }}/${{ env.ECMECH_TOP_DIR }}/install_dir/'
-        snls-dir: '${{ github.workspace }}/${{ env.SNLS_TOP_DIR }}/install_dir/'
+        snls-dir: '${{ github.workspace }}/${{ env.SNLS_TOP_DIR }}/install_dir/share/snls/cmake/'
 
     - name: cmake unit tests
       if: matrix.build-system == 'cmake'

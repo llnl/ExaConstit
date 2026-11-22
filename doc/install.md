@@ -340,7 +340,7 @@ export UMPIRE_VER="v2025.12.0"
 export CHAI_VER="v2025.12.0"
 
 # Standalone SNLS (batch solvers enabled)
-export SNLS_VER="v0.4.4"
+export SNLS_VER="expt/carson16/no_team"
 
 # Restart / checkpoint I/O (Axom Sidre and its dependencies)
 export HDF5_VER="hdf5_1.14.6"        # Stay on the 1.14 series
@@ -349,18 +349,18 @@ export AXOM_VER="v0.14.0"
 
 # Material models
 export EXACMECH_REPO="https://github.com/LLNL/ExaCMech.git"
-export EXACMECH_BRANCH="v0.4.3"     # Tag or branch to check out
+export EXACMECH_BRANCH="expt/carson16/no_team"  # Tag or branch to check out
 
 # FEM infrastructure
 export HYPRE_VER="v3.1.0"
 export METIS_VER="5.1.0"
 
 export MFEM_REPO="https://github.com/rcarson3/mfem.git"
-export MFEM_BRANCH="exaconstit-dev"  # Change branch if needed
+export MFEM_BRANCH="new_perf_updates"           # Change branch if needed
 
 # Main application
 export EXACONSTIT_REPO="https://github.com/llnl/ExaConstit.git"
-export EXACONSTIT_BRANCH="exaconstit-dev"  # Change branch if needed
+export EXACONSTIT_BRANCH="new_perf_updates"     # Change branch if needed
 
 # Build standards
 export CMAKE_CXX_STANDARD="17"
@@ -427,7 +427,10 @@ REBUILD=ON MAKE_JOBS=8 CMAKE_GPU_ARCHITECTURES=80 ./unix_gpu_cuda_install.sh
 
 ### **Using Different Repositories or Branches**
 
-To use a fork or different branch, edit `common/dependency_versions.sh`:
+To use a fork or different branch, edit `common/dependency_versions.sh`. The scripts do not
+update a source directory that already exists in `BASE_DIR`: after changing a version, delete
+that package's source directory (e.g. `SNLS`, `ExaCMech`, `mfem`) or check out the new branch
+in it yourself.
 ```bash
 # Use your fork of MFEM
 export MFEM_REPO="https://github.com/YOUR_USERNAME/mfem.git"
@@ -780,9 +783,9 @@ You'll need to manually build all dependencies first:
 5. **CHAI** (v2025.12.0)
 6. **Hypre** (v3.1.0)
 7. **METIS** (5.1.0)
-8. **MFEM** (`exaconstit-dev` branch of https://github.com/rcarson3/mfem; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364`)
-9. **SNLS** (v0.4.4) - built with `USE_BATCH_SOLVERS=ON`
-10. **ExaCMech** (v0.4.3) - built against the standalone SNLS via `SNLS_DIR`
+8. **MFEM** (`new_perf_updates` branch of https://github.com/rcarson3/mfem for this development branch; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`)
+9. **SNLS** (`expt/carson16/no_team` branch; v0.4.4 for v0.10.x) - built with `USE_BATCH_SOLVERS=ON` (CI's CPU-only build, which has no Umpire or CHAI, uses `USE_RAJA_ONLY=ON`)
+10. **ExaCMech** (`expt/carson16/no_team` branch; v0.4.3 for v0.10.x) - built against the standalone SNLS via `SNLS_DIR` (its CMake config is in `share/snls/cmake` of the SNLS install)
 11. **HDF5** (1.14.6) - serial, C library only
 12. **Conduit** (v0.9.7) - with MPI and HDF5
 13. **Axom** (v0.14.0) - with Sidre (optional for ExaConstit; enabled when `AXOM_DIR` is given)

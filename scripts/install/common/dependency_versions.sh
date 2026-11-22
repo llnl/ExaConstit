@@ -24,8 +24,10 @@ export CHAI_VER="v2025.12.0"
 # SNLS (lifted out of ExaCMech so it can be built standalone with the
 # RAJA Portability Suite and the batch-solver option always enabled)
 ###########################################
+# The new_perf_updates branch of ExaConstit uses the no_team branches of SNLS and ExaCMech
+# (its regression baselines were made with them).
 export SNLS_REPO="https://github.com/LLNL/SNLS.git"
-export SNLS_VER="v0.4.4"
+export SNLS_VER="expt/carson16/no_team"
 
 ###########################################
 # Restart / checkpoint I/O stack (Axom Sidre)
@@ -54,7 +56,7 @@ export AXOM_VER="v0.14.0"
 # Material models
 ###########################################
 export EXACMECH_REPO="https://github.com/LLNL/ExaCMech.git"
-export EXACMECH_BRANCH="v0.4.3"
+export EXACMECH_BRANCH="expt/carson16/no_team"
 
 ###########################################
 # FEM infrastructure
@@ -63,14 +65,16 @@ export HYPRE_VER="v3.1.0"
 export METIS_VER="5.1.0"
 export METIS_URL="https://mfem.github.io/tpls/metis-${METIS_VER}.tar.gz"
 
+# new_perf_updates of the fork: FULL assembly of vector nonlinear forms, the node-block EA
+# gradient and the PA gradient through the element restriction.
 export MFEM_REPO="https://github.com/rcarson3/mfem.git"
-export MFEM_BRANCH="exaconstit-dev"
+export MFEM_BRANCH="new_perf_updates"
 
 ###########################################
 # Main application
 ###########################################
 export EXACONSTIT_REPO="https://github.com/llnl/ExaConstit.git"
-export EXACONSTIT_BRANCH="exaconstit-dev"
+export EXACONSTIT_BRANCH="new_perf_updates"
 
 ###########################################
 # Build standards
