@@ -205,7 +205,6 @@ public:
         return 0.0;
     };
 
-    using mfem::NonlinearFormIntegrator::AssembleElementVector;
     /**
      * @brief Assemble element residual vector for internal force computation.
      *
@@ -690,7 +689,6 @@ public:
     /// later on if a use case arises.
     using ExaNLFIntegrator::GetElementEnergy;
 
-    using mfem::NonlinearFormIntegrator::AssembleElementVector;
     /**
      * @brief Assemble element residual vector using B-bar method for incompressible materials.
      *
