@@ -107,7 +107,8 @@ solvers [22], cell-based operators [5] and discontinuous Galerkin operators [23]
 matrix-free high-order operators [29, 30] and element integration and assembly [24, 25]
 followed. The CEED project [2, 26] and MFEM [1] made these partial and element assembly levels
 available on GPUs. Matrix-free methods for finite-strain solid mechanics have also been
-developed, e.g. for hyperelasticity with geometric multigrid [8].
+developed, e.g. for hyperelasticity with geometric multigrid [8] and with $p$-multigrid on GPUs
+[40].
 
 This document describes the specific operators of ExaConstit:
 
@@ -842,7 +843,9 @@ $\mathbf{R}^{\mathsf T}$ in one of three ways:
 3. **Batched product.** Otherwise: $\mathbf{R}$, a batched product over all element matrices,
    then $\mathbf{R}^{\mathsf T}$.
 
-Each path is deterministic. The three agree with each other to rounding, not bit for bit.
+Paths 2 and 3 are forms of the local matrix approach, which Markall et al. [33] compared with
+global assembly on CPUs and GPUs. Each path is deterministic. The three agree with each other
+to rounding, not bit for bit.
 The size limits and backends of each path are listed in Appendix B.
 
 ### 7.3 Node-block matrix
@@ -858,12 +861,28 @@ $$
 where $\lambda(e, I)$ is the element node of local node $I$ in element $e$, and
 $\mathbf{K}^e_{ab}$ is the block of test node $a$ and trial node $b$.
 
+The construction combines three published ideas:
+
+- **Gather lists.** Element matrices are summed through precomputed per-block gather lists,
+  without atomics or coloring. This is a form of the assembly by nonzero entries from element
+  data in global memory of Cecka, Lew and Darve [24, Section 4.2], who keep one list per
+  scalar nonzero. PETSc's on-device COO assembly
+  likewise avoids data races and atomics by preparing the insertion pattern in advance [39].
+- **Node-blocked storage.** Multi-component operators are stored as dense node blocks, as in
+  the block AIJ (BAIJ) format of PETSc [34]. Gropp, Kaushik, Keyes and Smith showed that this
+  structural blocking reduces the index loads and the memory bandwidth required by the sparse
+  product [41, 35]. It is register blocking in the sense of Im, Yelick and Vuduc [36]. Only the
+  matrix is blocked here: ExaConstit's vectors are ordered by nodes, not interlaced by
+  component as in [35].
+- **Blocked sliced ELLPACK.** On GPUs, block rows are stored in sliced ELLPACK order with
+  explicit dense blocks, as in BELLPACK [37], with the slicing of [6, 38].
+
 **Assembly.** The block structure, and for each block the list of element blocks that sum to
 it, are built once on the host. In every Newton iteration `NodeBlockMatrix::Assemble` sums
 each block over its list, in element order. It uses one thread per block entry and no atomics,
 so the result is independent of thread scheduling.
 
-**Storage.** The values are stored in sliced ELLPACK order [6, 7]:
+**Storage.** The values are stored in sliced ELLPACK order [6, 7, 37, 38]:
 
 - consecutive block rows are grouped in slices of $n_s$ rows;
 - every row is padded to the longest row of its slice;
@@ -1282,6 +1301,35 @@ next step.
 32. A. K. Gupta, "Efficient numerical integration of element stiffness matrices",
     *International Journal for Numerical Methods in Engineering* 19 (1983) 1410–1413,
     doi:10.1002/nme.1620190910.
+33. G. R. Markall, A. Slemmer, D. A. Ham, P. H. J. Kelly, C. D. Cantwell, S. J. Sherwin, "Finite
+    element assembly strategies on multi-core and many-core architectures", *International
+    Journal for Numerical Methods in Fluids* 71 (2013) 80–97, doi:10.1002/fld.3648.
+34. S. Balay, W. D. Gropp, L. C. McInnes, B. F. Smith, "Efficient management of parallelism in
+    object-oriented numerical software libraries", in *Modern Software Tools for Scientific
+    Computing*, Birkhäuser (1997) 163–202, doi:10.1007/978-1-4612-1986-6_8.
+35. W. D. Gropp, D. K. Kaushik, D. E. Keyes, B. F. Smith, "Performance modeling and tuning of an
+    unstructured mesh CFD application", in *Proceedings of the ACM/IEEE SC 2000 Conference*
+    (2000) 34, doi:10.1109/SC.2000.10059.
+36. E.-J. Im, K. Yelick, R. Vuduc, "Sparsity: optimization framework for sparse matrix
+    kernels", *International Journal of High Performance Computing Applications* 18 (2004)
+    135–158, doi:10.1177/1094342004041296.
+37. J. W. Choi, A. Singh, R. W. Vuduc, "Model-driven autotuning of sparse matrix-vector
+    multiply on GPUs", in *Proceedings of the 15th ACM SIGPLAN Symposium on Principles and
+    Practice of Parallel Programming (PPoPP '10)* (2010) 115–126, doi:10.1145/1693453.1693471.
+38. M. Kreutzer, G. Hager, G. Wellein, H. Fehske, A. R. Bishop, "A unified sparse matrix data
+    format for efficient general sparse matrix-vector multiplication on modern processors with
+    wide SIMD units", *SIAM Journal on Scientific Computing* 36 (2014) C401–C423,
+    doi:10.1137/130930352.
+39. R. T. Mills, M. F. Adams, S. Balay, J. Brown, J. Faibussowitsch, T. Isaac, M. G. Knepley,
+    T. Munson, H. Suh, S. Zampini, H. Zhang, J. Zhang, "PETSc/TAO developments for GPU-based
+    early exascale systems", *International Journal of High Performance Computing
+    Applications* 39 (2025) 306–325, doi:10.1177/10943420241303710, arXiv:2406.08646.
+40. J. Brown, V. Barra, N. Beams, L. Ghaffari, M. Knepley, W. Moses, R. Shakeri, K. Stengel,
+    J. L. Thompson, J. Zhang, "Performance portable solid mechanics via matrix-free
+    $p$-multigrid", arXiv:2204.01722 (2022), doi:10.48550/arXiv.2204.01722.
+41. W. D. Gropp, D. K. Kaushik, D. E. Keyes, B. F. Smith, "Towards realistic performance bounds
+    for implicit CFD codes", in *Parallel Computational Fluid Dynamics 1999*, Elsevier (2000)
+    241–248, doi:10.1016/B978-044482851-4.50030-X.
 
 ## Appendix A: data layouts
 
