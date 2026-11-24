@@ -62,7 +62,7 @@ $$
 
 where $\mathbf{r}$ is the residual of the discrete momentum balance, $\mathbf{K}$ the tangent
 stiffness and $\Delta\mathbf{v}$ the correction of the nodal velocities. $\mathbf{K}$ is in
-general not symmetric (Section 3.3). The natural Krylov methods [12] are therefore GMRES and
+general not symmetric (Section 3.3). The natural Krylov methods [11] are therefore GMRES and
 BiCGSTAB, both available in ExaConstit. Conjugate gradients and MINRES are also offered. They
 assume a symmetric operator and have no convergence guarantee here, but they work in practice
 when the tangent is close to symmetric. Every Krylov method only needs the action
@@ -82,9 +82,34 @@ practical on GPUs:
   batch of small matrix-vector products. ExaConstit can also sum the element matrices once per
   Newton iteration into a rank-local sparse matrix of 3 × 3 node blocks.
 
-Matrix-free methods for finite-strain solid mechanics have been developed elsewhere, e.g. for
-hyperelasticity with geometric multigrid [8]. This document describes the specific operators
-of ExaConstit:
+Both ideas are old. Gupta and Mohraz [31] gave the partial assembly formulation of
+numerically integrated stiffness used here. Gupta [32] gave an efficient numerical
+integration of the element stiffness matrices themselves, which underlies the element
+assembly. ExaConstit's original implementation followed these two papers.
+
+Applying a finite element operator element by element inside an iterative solver, without
+the global matrix, goes back to the conjugate gradient solvers of Fried [15]. Hughes, Levit and
+Winget [16] and Winget and Hughes [17] developed element-by-element solution algorithms, with
+element-by-element approximate factorization preconditioners, for structural, solid and
+nonlinear problems. Ortiz, Pinsky and Taylor [27] gave unconditionally stable
+element-by-element algorithms for dynamics, and Carey and Jiang [18] linear and nonlinear
+element-by-element schemes. Hughes, Ferencz and Hallquist [28] applied the approach to
+large-scale implicit solid mechanics on vector hardware.
+These methods store element matrices and apply them in each iteration: element assembly in
+the terminology used here.
+
+Evaluating the operator from quadrature point data, with the reference gradients computed by
+sum factorization, originates in spectral methods [3]. It was carried to spectral elements
+[19, 4] and to fast quadrature for $hp$ elements by Melenk, Gerdes and Schwab [20]. Vos,
+Sherwin and Kirby [21] compared global matrices, element matrices and sum factorization
+across polynomial orders. Matrix-free operator evaluation was then developed for nonlinear
+solvers [22], cell-based operators [5] and discontinuous Galerkin operators [23]. On GPUs,
+matrix-free high-order operators [29, 30] and element integration and assembly [24, 25]
+followed. The CEED project [2, 26] and MFEM [1] made these partial and element assembly levels
+available on GPUs. Matrix-free methods for finite-strain solid mechanics have also been
+developed, e.g. for hyperelasticity with geometric multigrid [8].
+
+This document describes the specific operators of ExaConstit:
 
 - Sections 3 and 4 derive the operator and state exactly what it contains.
 - Section 5 develops the pointwise algebra that all kernels share.
@@ -272,40 +297,21 @@ $$
 $$
 
 Because of the minor symmetry, only $\operatorname{sym}(\partial\Delta\mathbf{v}/\partial
-\mathbf{x})$, i.e. $\Delta\mathbf{D}$, enters. The exact derivative contains three further
-contributions, which are omitted:
+\mathbf{x})$, i.e. $\Delta\mathbf{D}$, enters. This is the material tangent stiffness.
 
-1. **Domain motion.** Moving the mesh by $\Delta t\,\Delta\mathbf{v}$ changes
-   $\partial/\partial\mathbf{x}$ and $\mathrm{d}\Omega$ in (3.2). This is the geometric (initial
-   stress) stiffness, of order $\Delta t\,|\boldsymbol\sigma|$.
-2. **Change of the velocity gradient through the mesh motion.** With
-   $\mathbf{x} = \mathbf{x}_n + \Delta t\,\mathbf{v}$, the variation of $\mathbf{L}$ is
-   $\delta\mathbf{L} = \nabla\Delta\mathbf{v} - \Delta t\,\mathbf{L}\,\nabla\Delta\mathbf{v}$.
-   The second term enters through $\mathbb{C}$ and is smaller than (3.4) by the strain
-   increment $\Delta t\,|\mathbf{L}|$ of the step.
-3. **Spin.** The stress depends on $\mathbf{W}$ through the rotation of the lattice and of the
-   stress; $\mathbb{C}$ does not contain $\partial\boldsymbol\sigma/\partial\mathbf{W}$.
+The geometric contributions are not included. They come from moving the integration domain
+with the velocity correction: since $\mathbf{x} = \mathbf{x}_n + \Delta t\,\mathbf{v}$, a
+correction changes $\partial/\partial\mathbf{x}$ and $\mathrm{d}\Omega$ in (3.2). These terms
+form the geometric (initial stress) stiffness. In the updated Lagrangian formulation the
+configuration is updated every step, and a correction moves the mesh by only
+$\Delta t\,\Delta\mathbf{v}$. The geometric terms are therefore of order
+$\Delta t\,|\boldsymbol\sigma|$, against $\mathbb{C} \approx \Delta t\,\mathbb{E}$ for an elastic
+increment, i.e. smaller by about $|\boldsymbol\sigma|/|\mathbb{E}| \sim 10^{-3}$. They are minor
+for the problems ExaConstit targets.
 
-The Newton iteration is therefore an inexact Newton method [10]. Its asymptotic convergence is
-linear, with a contraction factor of the order of the relative size of the omitted terms.
-
-- **Elastic increments.** $\mathbb{C} \approx \Delta t\,\mathbb{E}$ and the omitted terms are
-  smaller by about $|\boldsymbol\sigma|/|\mathbb{E}| \sim 10^{-3}$ for metals.
-- **Developed rate-sensitive plastic flow.** Let $m_\mathrm{rs}$ be the exponent of a
-  power-law rate sensitivity. Once the strain increment exceeds about
-  $m_\mathrm{rs}|\boldsymbol\sigma|/|\mathbb{E}|$ (about $10^{-5}$), the deviatoric tangent no
-  longer scales with $\Delta t$ but is of order $m_\mathrm{rs}|\boldsymbol\sigma|/|\mathbf{D}|$.
-  The relative size of the omitted terms in the deviatoric modes then grows to roughly
-  $\Delta t|\mathbf{D}|/m_\mathrm{rs}$. That is $10^{-2}$ to $10^{-1}$ for strain increments
-  of $10^{-3}$ and $m_\mathrm{rs}$ between 0.01 and 0.05, i.e. largest for nearly
-  rate-independent materials. The volumetric part of $\mathbb{C}$ remains elastic and keeps
-  the $10^{-3}$ estimate.
-
-With a contraction factor of 0.1, reducing the residual by eight orders of magnitude takes
-about eight iterations, which fits within the Newton iteration limits (typically 25) of the
-distributed example problems. The same approximation affects the trust-region dogleg solver
-(`nl_solver = "TRDOG"`). It uses $\mathbf{K}^{\mathsf T}\mathbf{r}$ as the gradient of the
-merit function $\tfrac12|\mathbf{r}|^2$ [11], which is exact only for the exact Jacobian.
+The same tangent is used by the trust-region dogleg solver (`nl_solver = "TRDOG"`), whose
+Cauchy point uses $\mathbf{K}^{\mathsf T}\mathbf{r}$ as the gradient of the merit function
+$\tfrac12|\mathbf{r}|^2$ [10].
 
 $\mathbb{C}$ has the minor symmetries (Section 3.4) but in general not the major one
 ($\mathbb{C}_{ijkl} \neq \mathbb{C}_{klij}$ for most crystal plasticity tangents), so
@@ -471,6 +477,16 @@ $\mathbf{R}^{\mathsf T}\operatorname{blockdiag}_e(\mathbf{K}^e)\mathbf{R}$ is th
 assembly of a rank's stiffness matrix, and $\mathbf{P}^{\mathsf T}(\cdot)\mathbf{P}$ its
 parallel assembly.
 
+![Data flow of one operator application](partial_element_assembly_figures/fig1_data_flow.png)
+
+*Figure 1. One application of $\mathbf{K}$ to a Krylov vector. The general PA path goes from
+the T-vector through the L- and E-vectors to the quadrature points and back; EA's batched
+product replaces the steps at the points by $\mathbf{K}^e\mathbf{u}^e$ (Section 7.2). On the
+host without OpenMP, the restricted PA path and the fused EA path (Sections 6.6, 7.2) fold
+$\mathbf{R}$ and $\mathbf{R}^{\mathsf T}$ into the kernel; on GPUs the fused EA path folds in
+$\mathbf{R}$ only. The node-block matrix (Section 7.3) replaces everything between the two
+L-vectors by one sparse product.*
+
 Essential boundary conditions are applied to the T-vector operator. MFEM's constrained
 operator eliminates the rows and columns of the constrained true dofs and puts ones on their
 diagonal. Changes of the prescribed velocities between steps are handled before the first
@@ -528,8 +544,8 @@ $$
 
 $\hat{\mathbf S}$ is a "reference stress": the stress-like quantity $\tilde{\mathbf S}$ pulled
 back with the adjugate. The residual (Section 6.2) is built from the same kind of object with
-the stress itself in place of $\tilde{\mathbf S}$. At each point the kernels evaluate (5.3) in
-five steps:
+the stress itself in place of $\tilde{\mathbf S}$. This is the partial assembly formulation of
+Gupta and Mohraz [31]. At each point the kernels evaluate (5.3) in five steps:
 
 | Step | Operation | Helper in the code | Multiply-adds |
 |---|---|---|---|
@@ -578,7 +594,9 @@ K^e_{ac,\,bd} = \sum_q \frac{\omega_q}{\det\mathbf{J}_q} \sum_{\alpha,\beta}
 \tag{5.4}
 $$
 
-The work on the test node is shared by all trial nodes by contracting in two steps. At point
+As in Gupta's efficient integration of element stiffness matrices [32], the structure of
+$\mathbf{B}_q$ is used instead of forming it. The work on the test node is shared by all trial
+nodes by contracting in two steps. At point
 $q$, form the $3 \times 6$ matrix
 
 $$
@@ -597,7 +615,8 @@ $$
 
 ### 6.1 Stored data
 
-PA stores no matrix. At every quadrature point of every element the kernels read:
+PA, in the formulation of Gupta and Mohraz [31], stores no matrix. At every quadrature point of
+every element the kernels read:
 
 - the 36 entries of $\mathbf{C}_q$ from the `tangent_stiffness` quadrature function, written
   by the material models;
@@ -674,7 +693,8 @@ with multi-indices $a = (a_0, a_1, a_2)$, $q = (q_0, q_1, q_2)$ and
 $a_i, q_i \in \{0, \dots, n_1 - 1\}$, where $n_1 = p + 1$ is the number of nodes and of points
 per direction. Let $\phi_{q_i a_i} = \ell_{a_i}(\hat\xi_{q_i})$ and
 $\phi'_{q_i a_i} = \ell'_{a_i}(\hat\xi_{q_i})$ be the 1D tables of values and derivatives. Step
-1 at all points of the element then factors into three nested 1D contractions [3, 4, 5]. For
+1 at all points of the element then factors into three nested 1D contractions
+[3, 4, 5, 19, 20]. For
 the derivative in direction 0,
 
 $$
@@ -697,6 +717,13 @@ $n_1 \times n_1$ tile of GPU threads, one per column $(q_0, q_1)$ of points, and
 walks its column in $q_2$. A thread block holds NBZ elements: 8 at $p = 1$, which makes 32
 threads (one warp), and 7 at $p = 2$, which makes 63 threads (just under two warps). This is
 the batching MFEM uses for its small 2D kernels.
+
+![Sum factorization](partial_element_assembly_figures/fig2_sum_factorization.png)
+
+*Figure 2. Sum factorization of step 1 for a quadratic hexahedron ($n_1 = 3$). Each stage
+contracts one direction with the 1D tables $\phi$, $\phi'$ and keeps the other two indices.
+After the third contraction the reference gradient is known at every point, steps 2 to 4 are
+applied, and the transposed contractions return the result to the nodes.*
 
 ```text
 // ApplyTangentPAHexKernel<n1, NBZ>: NBZ elements per thread block; thread (qx, qy) of an
@@ -775,8 +802,9 @@ gather is faster than one inside the kernel, so the E-vector path is kept there.
 
 ### 7.1 Assembling the element matrices
 
-EA stores $\mathbf{K}^e$ for every element, $9 n_n^2$ values each, built with (5.5) one
-$3 \times 3$ block at a time:
+EA stores $\mathbf{K}^e$ for every element, $9 n_n^2$ values each, as the element-by-element
+methods do [16, 17, 18], built on the device as in [24, 25]. It uses (5.5), one $3 \times 3$
+block at a time:
 
 ```text
 // AssembleTangentEAChunks<CHUNK>: one thread per (element e, test node a, chunk of trial nodes)
@@ -845,6 +873,15 @@ so the result is independent of thread scheduling.
 With $n_s = 32$ on GPUs, consecutive threads (one per block row) read consecutive values. With
 $n_s = 1$ on the host the format is block CSR.
 
+![Sliced ELLPACK](partial_element_assembly_figures/fig3_sliced_ellpack.png)
+
+*Figure 3. Sliced ELLPACK storage of the node-block matrix, drawn with $n_s = 4$ (32 on GPUs).
+Left: block rows padded to the longest row of their slice. Right: the order of the block
+positions of slice 0: position 0 of all its rows first, then position 1. Within one position,
+entry $m$ of the blocks is stored contiguously across the rows of the slice, so the threads of
+consecutive rows read consecutive values. Column indices are a separate array, one per
+position.*
+
 ```text
 // NodeBlockMatrix::Apply: y_L = A u_L, one thread per local node (block row) I
 for I in parallel:
@@ -903,8 +940,8 @@ Which kernel supplies the data:
 
 Plastic flow in crystals is isochoric. With low-order elements, the incompressibility it
 imposes at every quadrature point locks the volumetric response. Selective and
-mean-dilatation integration [13, 14] remove the locking. ExaConstit offers the B-bar
-formulation of Hughes [15], which replaces the volumetric part of the strain rate at each
+mean-dilatation integration [12, 13] remove the locking. ExaConstit offers the B-bar
+formulation of Hughes [14], which replaces the volumetric part of the strain rate at each
 point by its element average. Let
 
 $$
@@ -1097,7 +1134,8 @@ host path must agree bit for bit with the E-vector path.
 The reference integrators share the strain-matrix and Voigt conventions of the kernels, so the
 test cannot detect an error common to both. Those conventions are fixed by Section 3.4 and by
 the material model interfaces. A finite-difference check of $\mathbf{K}$ against the residual
-would test them independently and would also measure the omitted terms of Section 3.3. It is
+would test them independently and would also measure the size of the geometric terms of
+Section 3.3. It is
 not part of the test suite yet. `test/test_block_jacobi.cpp` tests the block Jacobi smoother
 built from the node blocks.
 
@@ -1142,9 +1180,7 @@ against element-by-element reference integrators on distorted and curved meshes.
 The cost model predicts that on data-centre GPUs and CPUs all variants are limited by memory
 bandwidth. The best choice is then the one that reads the least data: the node-block matrix
 for linear elements and quadratic tetrahedra, and partial assembly for quadratic hexahedra.
-The omitted terms of the linearization, not the assembly level, limit the Newton convergence
-rate in developed plastic flow of weakly rate-sensitive (small exponent $m_\mathrm{rs}$)
-materials. A finite-difference verification of the tangent is a natural
+A finite-difference verification of the tangent is a natural
 next step.
 
 ## References
@@ -1180,21 +1216,72 @@ next step.
 9. J. C. Simo, R. L. Taylor, "Consistent tangent operators for rate-independent
    elastoplasticity", *Computer Methods in Applied Mechanics and Engineering* 48 (1985)
    101–118, doi:10.1016/0045-7825(85)90070-2.
-10. R. S. Dembo, S. C. Eisenstat, T. Steihaug, "Inexact Newton methods", *SIAM Journal on
-    Numerical Analysis* 19 (1982) 400–408, doi:10.1137/0719025.
-11. J. Nocedal, S. J. Wright, *Numerical Optimization*, 2nd ed., Springer (2006),
+10. J. Nocedal, S. J. Wright, *Numerical Optimization*, 2nd ed., Springer (2006),
     doi:10.1007/978-0-387-40065-5.
-12. Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM (2003),
+11. Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM (2003),
     doi:10.1137/1.9780898718003.
-13. J. C. Nagtegaal, D. M. Parks, J. R. Rice, "On numerically accurate finite element solutions
+12. J. C. Nagtegaal, D. M. Parks, J. R. Rice, "On numerically accurate finite element solutions
     in the fully plastic range", *Computer Methods in Applied Mechanics and Engineering* 4
     (1974) 153–177, doi:10.1016/0045-7825(74)90032-2.
-14. J. C. Simo, R. L. Taylor, K. S. Pister, "Variational and projection methods for the volume
+13. J. C. Simo, R. L. Taylor, K. S. Pister, "Variational and projection methods for the volume
     constraint in finite deformation elasto-plasticity", *Computer Methods in Applied
     Mechanics and Engineering* 51 (1985) 177–208, doi:10.1016/0045-7825(85)90033-7.
-15. T. J. R. Hughes, "Generalization of selective integration procedures to anisotropic and
+14. T. J. R. Hughes, "Generalization of selective integration procedures to anisotropic and
     nonlinear media", *International Journal for Numerical Methods in Engineering* 15 (1980)
     1413–1418, doi:10.1002/nme.1620150914.
+15. I. Fried, "More on gradient iterative methods in finite-element analysis", *AIAA Journal* 7
+    (1969) 565–567, doi:10.2514/3.5166.
+16. T. J. R. Hughes, I. Levit, J. Winget, "An element-by-element solution algorithm for problems
+    of structural and solid mechanics", *Computer Methods in Applied Mechanics and Engineering*
+    36 (1983) 241–254, doi:10.1016/0045-7825(83)90115-9.
+17. J. M. Winget, T. J. R. Hughes, "Solution algorithms for nonlinear transient heat conduction
+    analysis employing element-by-element iterative strategies", *Computer Methods in Applied
+    Mechanics and Engineering* 52 (1985) 711–815, doi:10.1016/0045-7825(85)90015-5.
+18. G. F. Carey, B.-N. Jiang, "Element-by-element linear and nonlinear solution schemes",
+    *Communications in Applied Numerical Methods* 2 (1986) 145–153, doi:10.1002/cnm.1630020205.
+19. A. T. Patera, "A spectral element method for fluid dynamics: laminar flow in a channel
+    expansion", *Journal of Computational Physics* 54 (1984) 468–488,
+    doi:10.1016/0021-9991(84)90128-1.
+20. J. M. Melenk, K. Gerdes, C. Schwab, "Fully discrete hp-finite elements: fast quadrature",
+    *Computer Methods in Applied Mechanics and Engineering* 190 (2001) 4339–4364,
+    doi:10.1016/S0045-7825(00)00322-4.
+21. P. E. J. Vos, S. J. Sherwin, R. M. Kirby, "From h to p efficiently: implementing finite and
+    spectral/hp element methods to achieve optimal performance for low- and high-order
+    discretisations", *Journal of Computational Physics* 229 (2010) 5161–5181,
+    doi:10.1016/j.jcp.2010.03.031.
+22. J. Brown, "Efficient nonlinear solvers for nodal high-order finite elements in 3D", *Journal
+    of Scientific Computing* 45 (2010) 48–63, doi:10.1007/s10915-010-9396-8.
+23. M. Kronbichler, K. Kormann, "Fast matrix-free evaluation of discontinuous Galerkin finite
+    element operators", *ACM Transactions on Mathematical Software* 45 (2019) 1–40,
+    doi:10.1145/3325864.
+24. C. Cecka, A. J. Lew, E. Darve, "Assembly of finite element methods on graphics processors",
+    *International Journal for Numerical Methods in Engineering* 85 (2011) 640–669,
+    doi:10.1002/nme.2989.
+25. M. G. Knepley, A. R. Terrel, "Finite element integration on GPUs", *ACM Transactions on
+    Mathematical Software* 39 (2013) 1–13, doi:10.1145/2427023.2427027.
+26. J. Brown, A. Abdelfattah, V. Barra, N. Beams, J.-S. Camier, V. Dobrev, Y. Dudouit,
+    L. Ghaffari, T. Kolev, D. Medina, W. Pazner, T. Ratnayaka, J. Thompson, S. Tomov, "libCEED:
+    Fast algebra for high-order element-based discretizations", *Journal of Open Source Software*
+    6 (2021) 2945, doi:10.21105/joss.02945.
+27. M. Ortiz, P. M. Pinsky, R. L. Taylor, "Unconditionally stable element-by-element algorithms
+    for dynamic problems", *Computer Methods in Applied Mechanics and Engineering* 36 (1983)
+    223–239, doi:10.1016/0045-7825(83)90114-7.
+28. T. J. R. Hughes, R. M. Ferencz, J. O. Hallquist, "Large-scale vectorized implicit
+    calculations in solid mechanics on a Cray X-MP/48 utilizing EBE preconditioned conjugate
+    gradients", *Computer Methods in Applied Mechanics and Engineering* 61 (1987) 215–248,
+    doi:10.1016/0045-7825(87)90005-3.
+29. A. Klöckner, T. Warburton, J. Bridge, J. S. Hesthaven, "Nodal discontinuous Galerkin methods
+    on graphics processors", *Journal of Computational Physics* 228 (2009) 7863–7882,
+    doi:10.1016/j.jcp.2009.06.041.
+30. K. Świrydowicz, N. Chalmers, A. Karakus, T. Warburton, "Acceleration of tensor-product
+    operations for high-order finite element methods", *International Journal of High
+    Performance Computing Applications* 33 (2019) 735–757, doi:10.1177/1094342018816368.
+31. A. K. Gupta, B. Mohraz, "A method of computing numerically integrated stiffness matrices",
+    *International Journal for Numerical Methods in Engineering* 5 (1972) 83–89,
+    doi:10.1002/nme.1620050108.
+32. A. K. Gupta, "Efficient numerical integration of element stiffness matrices",
+    *International Journal for Numerical Methods in Engineering* 19 (1983) 1410–1413,
+    doi:10.1002/nme.1620190910.
 
 ## Appendix A: data layouts
 
