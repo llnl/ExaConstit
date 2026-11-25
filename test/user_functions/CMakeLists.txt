@@ -143,14 +143,16 @@ endforeach()
 
 # ------------------------------------------------------------------------------------------------
 # The ExaCMech example (examples/user_classes/my_crystal_initial_state.cpp) sets the starting
-# hardness it describes, for each variant (in-process check, as above)
+# hardness it describes, for each variant, and so does the function form (DoubleExaCMechHardness
+# of libtest_user_functions, variant "doubled"), after ExaCMech's initialization (in-process
+# check, as above)
 # ------------------------------------------------------------------------------------------------
 blt_add_executable(NAME       test_example_crystal_state
                    SOURCES    test_example_crystal_state.cpp
                    OUTPUT_DIR ${TEST_OUTPUT_DIR}
                    DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
 set_target_properties(test_example_crystal_state PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(test_example_crystal_state example_user_classes)
+add_dependencies(test_example_crystal_state example_user_classes test_user_functions)
 # Grain per element of the 5x5x5 auto mesh (x fastest, then y, then z): (ix + iy + iz) mod 3 + 1,
 # so each of the 3 grains spreads through the whole cube and, on 2 ranks, over both of them
 set(EXAMPLE_GRAIN_FILE ${CMAKE_CURRENT_BINARY_DIR}/grains_three.txt)
@@ -164,11 +166,43 @@ foreach(_iz RANGE 4)
     endforeach()
 endforeach()
 file(WRITE ${EXAMPLE_GRAIN_FILE} "${_uf_ex_grains}")
-foreach(EXAMPLE_VARIANT hardened_layer grain_scatter)
+# Variants: the example's two classes, the function form, and hardened_layer again with a state
+# variable file that must be ignored (hardened_layer_floc); wrong_num_vars must stop the run
+# with the count the model requires (a failure test, below)
+foreach(EXAMPLE_VARIANT hardened_layer grain_scatter doubled hardened_layer_floc wrong_num_vars)
+    set(EXAMPLE_STATE_VARS "")
+    if(EXAMPLE_VARIANT STREQUAL "doubled")
+        set(EXAMPLE_LIBRARY "${_uf_library}")
+        set(EXAMPLE_INITIALIZE "\"DoubleExaCMechHardness\"")
+    else()
+        set(EXAMPLE_LIBRARY "$<TARGET_FILE:example_user_classes>")
+        set(EXAMPLE_INITIALIZE
+            "{ factory = \"MakeMyCrystalState\", variant = \"hardened_layer\" }")
+        if(EXAMPLE_VARIANT STREQUAL "grain_scatter")
+            set(EXAMPLE_INITIALIZE
+                "{ factory = \"MakeMyCrystalState\", variant = \"grain_scatter\" }")
+        elseif(EXAMPLE_VARIANT STREQUAL "hardened_layer_floc")
+            string(CONCAT EXAMPLE_STATE_VARS
+                   "        floc = \"${EXACONSTIT_TEST_DATA_DIR}/state_cp_voce.txt\"\n"
+                   "        num_vars = 24")
+        elseif(EXAMPLE_VARIANT STREQUAL "wrong_num_vars")
+            set(EXAMPLE_STATE_VARS "        num_vars = 30")
+        endif()
+    endif()
     set(_uf_ex_dir ${CMAKE_CURRENT_BINARY_DIR}/example_${EXAMPLE_VARIANT})
     file(MAKE_DIRECTORY ${_uf_ex_dir})
     configure_file(example_crystal_state.toml.in ${_uf_ex_dir}/example.toml.in @ONLY)
     file(GENERATE OUTPUT ${_uf_ex_dir}/example.toml INPUT ${_uf_ex_dir}/example.toml.in)
+    if(EXAMPLE_VARIANT STREQUAL "wrong_num_vars")
+        # The real driver stops at the option checks (MPI_Abort; the test passes on the message)
+        blt_add_test(NAME              test_user_classes_example_wrong_num_vars
+                     COMMAND           $<TARGET_FILE:mechanics> -opt example.toml
+                     NUM_MPI_TASKS     1
+                     WORKING_DIRECTORY ${_uf_ex_dir})
+        set_tests_properties(test_user_classes_example_wrong_num_vars PROPERTIES
+                             PASS_REGULAR_EXPRESSION "provided: 30 and the model requires: 24")
+        continue()
+    endif()
     foreach(_np 1 2)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             set(_uf_test test_user_classes_example_${EXAMPLE_VARIANT}_np${_np})

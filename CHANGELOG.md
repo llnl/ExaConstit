@@ -18,6 +18,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - `conduit = true` in `[Visualizations]`: visualization output in the Conduit Mesh Blueprint format (`mfem::ConduitDataCollection`, HDF5), for VisIt. Each output step writes one file per MPI rank with the mesh and every field, plus a root file, instead of VisIt's separate mesh and field files on every rank. Needs MFEM built with Conduit; the install scripts now build HDF5 and Conduit before MFEM and enable it.
 
 ### Changed
+- ExaCMech materials need no `num_vars`, `floc` or `values` in `[Materials.State_Vars]`: ExaCMech sets every starting state variable itself (the orientations come from `[Materials.Grain]`), so those values were never used. `num_vars` defaults to the count the model requires, and `floc` / `values`, if given, are ignored with a note. An `initialize_function` (function or class) runs after ExaCMech's initialization and is how a run starts from other values.
 - A user `initialize_function` no longer runs on a restart, like the built-in state variable initialization: the checkpoint has the state.
 
 ### Fixed

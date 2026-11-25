@@ -90,6 +90,30 @@ void InitializeUmatStateVariables(std::shared_ptr<SimulationState> sim_state, in
 }
 
 /**
+ * @brief Doubles the starting hardness of an ExaCMech region, found by name
+ *
+ * The function form of what examples/user_classes/my_crystal_initial_state.cpp does with a
+ * class: it runs after ExaCMech has set its starting values, reads where "hardness" sits from
+ * GetQuadratureFunctionStatePair and changes it in place. test_example_crystal_state checks
+ * that every point then holds twice ExaCMech's starting hardness.
+ */
+void DoubleExaCMechHardness(std::shared_ptr<SimulationState> sim_state, int region) {
+    const auto [offset, length] = sim_state->GetQuadratureFunctionStatePair("hardness", region);
+    auto state_var_beg = sim_state->GetQuadratureFunction("state_var_beg", region);
+    const int num_vars = state_var_beg->GetVDim();
+    const int num_points = state_var_beg->Size() / num_vars;
+    // values(k, point): state variable k at quadrature point "point"
+    auto values = mfem::Reshape(state_var_beg->ReadWrite(), num_vars, num_points);
+    const int first = offset;
+    const int count = length;
+    mfem::forall(num_points, [=] MFEM_HOST_DEVICE(int point) {
+        for (int k = first; k < first + count; k++) {
+            values(k, point) *= 2.0;
+        }
+    });
+}
+
+/**
  * @brief Stops the run: the restart test uses it to check that a restart does not call the
  * initialize_function (the checkpoint has the state)
  */
