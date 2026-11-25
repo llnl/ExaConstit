@@ -43,7 +43,8 @@
  *   any other quadrature data of the material, under its ExaConstit name, as list [vdim]
  * In post-processing the values are those of the last converged step. In initialize the stress
  * is zero, the coordinates are the reference ones and the state variables hold the values set so
- * far (values / floc, then the model's own initialization).
+ * far: the options file's values / floc for a UMAT; for ExaCMech, its own starting values from
+ * the material properties and the orientations (ExaCMech uses no values / floc).
  *
  * ERRORS. Throw any std::exception; ExaConstit stops the run and prints what() with the options
  * entry, material and rank.

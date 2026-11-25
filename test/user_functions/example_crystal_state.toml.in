@@ -1,10 +1,15 @@
 # Input deck template for test_example_crystal_state (test/user_functions/CMakeLists.txt).
 #
 # One ExaCMech material (Voce FCC, one hardening variable) on the 5x5x5 auto mesh of the unit
-# cube, with 3 grains each spread through the cube (grains_three.txt, written by CMake), whose initialize_function is a variant of the beginner example
-# examples/user_classes/my_crystal_initial_state.cpp (libexample_user_classes). CMake fills in
-# @EXAMPLE_VARIANT@ (configure_file) and then the library path (file(GENERATE)). No step is
-# solved: the test only builds the material and checks the starting hardness.
+# cube, with 3 grains each spread through the cube (grains_three.txt, written by CMake), whose
+# initialize_function is a variant of the beginner example
+# examples/user_classes/my_crystal_initial_state.cpp (libexample_user_classes), or the
+# function DoubleExaCMechHardness of libtest_user_functions. CMake fills in @EXAMPLE_VARIANT@,
+# @EXAMPLE_LIBRARY@ and @EXAMPLE_INITIALIZE@ (configure_file) and then the library path
+# (file(GENERATE)). [Materials.State_Vars] has no num_vars, floc or values, since ExaCMech
+# needs none, except in the variants that add them below the initialize_function (a floc and
+# num_vars that must be ignored, or a wrong num_vars that must stop the run). No step is solved: the test only builds
+# the material and checks the starting hardness.
 Version = "0.10.1"
 basename = "example_crystal_state_@EXAMPLE_VARIANT@"
 grain_file = "@EXAMPLE_GRAIN_FILE@"
@@ -17,10 +22,9 @@ grain_file = "@EXAMPLE_GRAIN_FILE@"
         floc = "@EXACONSTIT_TEST_DATA_DIR@/props_cp_voce.txt"
         num_props = 17
     [Materials.State_Vars]
-        floc = "@EXACONSTIT_TEST_DATA_DIR@/state_cp_voce.txt"
-        num_vars = 24
-        library_path = "$<TARGET_FILE:example_user_classes>"
-        initialize_function = { factory = "MakeMyCrystalState", variant = "@EXAMPLE_VARIANT@" }
+        library_path = "@EXAMPLE_LIBRARY@"
+        initialize_function = @EXAMPLE_INITIALIZE@
+@EXAMPLE_STATE_VARS@
     [Materials.Grain]
         ori_state_var_loc = 9
         ori_stride = 4

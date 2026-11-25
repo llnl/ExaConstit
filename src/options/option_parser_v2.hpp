@@ -351,16 +351,25 @@ void read_user_function_key(const toml::value& toml_input,
 struct StateVariables {
     /**
      * @brief File path containing initial state variable values
+     *
+     * Empty for ExaCMech materials after finalize_material_options: ExaCMech sets its own
+     * starting values, so a file given there is ignored.
      */
     std::filesystem::path state_file;
 
     /**
      * @brief Number of state variables per integration point
+     *
+     * Without the orientations while the options are read; SimulationState adds them. For
+     * ExaCMech materials finalize_material_options sets it to the model's count when not given.
      */
     int num_vars = 0;
 
     /**
-     * @brief Initial values for state variables
+     * @brief Initial values for state variables (without the orientations)
+     *
+     * For ExaCMech materials finalize_material_options sets num_vars zeros, which ExaCMech
+     * overwrites with its own starting values.
      */
     std::vector<double> initial_values;
 
@@ -403,8 +412,14 @@ struct StateVariables {
     // not read, since they may no longer exist)
     bool validate(bool check_input_files = true) const;
 
-    // Conversion from toml
-    static StateVariables from_toml(const toml::value& toml_input);
+    /**
+     * @brief Conversion from toml
+     *
+     * @param toml_input The [Materials.State_Vars] table
+     * @param read_state_file Whether to read floc into initial_values (false for ExaCMech
+     *                        materials, which do not use it)
+     */
+    static StateVariables from_toml(const toml::value& toml_input, bool read_state_file = true);
 };
 
 /**

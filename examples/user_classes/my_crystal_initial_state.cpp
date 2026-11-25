@@ -32,13 +32,13 @@
 // numbers.
 //
 // When does it run? Once, before the first time step, after every register_function has
-// named its state variables and after ExaCMech has set its starting values. ExaCMech sets
-// every named state variable except the orientations from the material properties, whatever
-// the state variable file (floc / values) says; only the orientations ("quats", from the
-// [Materials.Grain] table) and slots without a name keep the file's values. So the hardness
-// you read here is ExaCMech's starting hardness, and editing the state variable file does not
-// change it: a function like this one is the way to start from another state. What you write
-// is the starting state. It does not run on a restart: the checkpoint holds the state.
+// named its state variables and after ExaCMech has set its starting values: every state
+// variable from the material properties, and the orientations ("quats") from the
+// [Materials.Grain] table. (An ExaCMech material needs no state variable file or values in
+// [Materials.State_Vars]; they would be ignored.) So the hardness you read here is ExaCMech's
+// starting hardness, a function like this one is the way to start from another state, and
+// what you write is the starting state. It does not run on a restart: the checkpoint holds
+// the state.
 //
 // How to use it, step by step:
 //   1. Build it (use the compiler written at the top of exaconstit_user.hpp):
