@@ -119,8 +119,11 @@ cmake .. \
   -DMFEM_USE_HYPRE=ON \    # v3.1.0 tested
   -DMFEM_USE_RAJA=ON \     # v2025.12.x+
   -DMFEM_USE_ADIOS2=ON \   # Optional: high-performance I/O
+  -DMFEM_USE_CONDUIT=ON \  # Optional: Conduit visualization output; needs CONDUIT_DIR, HDF5_DIR
   -DMFEM_USE_ZLIB=ON       # Optional: compressed mesh support
 ```
+
+**Conduit**: MFEM's Conduit visualization output (`[Visualizations] conduit = true`) needs the fork commit that makes `ConduitDataCollection` compile with the fork's shared quadrature spaces and write ranks without elements (`[Claude] Build ConduitDataCollection again and let it write ranks without elements`); `74ded90191cacabfa294b974e7d69d11ea84d364` predates it and does not compile with `MFEM_USE_CONDUIT=ON`.
 
 **Note**: Future releases will integrate these changes into MFEM master branch, eliminating the need for the development fork.
 
@@ -149,6 +152,7 @@ For GPU builds of ExaCMech >= v0.4.3:
 - **HYPRE**: v3.1.0 tested (algebraic multigrid / various preconditioners)
 - **METIS**: Version 5 (mesh partitioning)
 - **ADIOS2**: Optional (high-performance parallel I/O)
+- **Conduit** (with HDF5): Optional for MFEM (Conduit visualization output); also needed by Axom's Sidre (restart files)
 - **ZLIB**: Optional (compressed mesh and data support)
 
 ## Codebase Overview
@@ -252,7 +256,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 **Capabilities**:
 - Volume-averaged stress/strain/deformation gradient
 - Lattice strain calculations for diffraction experiments
-- Visualization output (VisIt, ParaView, ADIOS2)
+- Visualization output (VisIt, ParaView, Conduit, ADIOS2)
 - Structured output file organization
 
 #### `sim_state/`

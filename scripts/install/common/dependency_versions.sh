@@ -33,7 +33,8 @@ export SNLS_VER="expt/carson16/no_team"
 # Restart / checkpoint I/O stack (Axom Sidre)
 ###########################################
 # Sidre requires Conduit, and Conduit's HDF5 relay provides the
-# sidre_hdf5 I/O protocol. Stick with the HDF5 1.14 series; the 2.x
+# sidre_hdf5 I/O protocol. MFEM also uses Conduit and HDF5 for the
+# Conduit visualization output. Stick with the HDF5 1.14 series; the 2.x
 # series has caused CMake configuration issues downstream.
 export HDF5_REPO="https://github.com/HDFGroup/hdf5.git"
 export HDF5_VER="hdf5_1.14.6"

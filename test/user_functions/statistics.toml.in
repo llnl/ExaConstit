@@ -81,7 +81,7 @@ region_mapping_file = "@STATS_REGION_MAP@"
         t_final = 0.3
 
 [Visualizations]
-    paraview = false
+@STATS_VISUALIZATIONS@
 
 [PostProcessing]
     output_format = "@STATS_OUTPUT_FORMAT@"

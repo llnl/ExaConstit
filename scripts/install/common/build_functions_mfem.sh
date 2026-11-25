@@ -187,6 +187,11 @@ build_mfem() {
     -Dcamp_DIR="${CAMP_ROOT}/lib/cmake/camp"
     -DMFEM_USE_OPENMP="${OPENMP_ON}"
     -DMFEM_USE_ZLIB=YES
+    # Conduit, for the Conduit Mesh Blueprint visualization output ([Visualizations]
+    # conduit = true). build_hdf5 and build_conduit run before build_mfem.
+    -DMFEM_USE_CONDUIT=YES
+    -DCONDUIT_DIR="${CONDUIT_ROOT}"
+    -DHDF5_DIR="${HDF5_ROOT}"
     -DCMAKE_INSTALL_PREFIX=../install_${BUILD_SUFFIX}/
     -DCMAKE_CXX_STANDARD="${CMAKE_CXX_STANDARD}"
     -DCMAKE_C_COMPILER="${CMAKE_C_COMPILER}"

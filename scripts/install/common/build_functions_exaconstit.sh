@@ -143,7 +143,8 @@ build_exacmech() {
 # HDF5
 ###########################################
 # Serial HDF5 used by Conduit's relay I/O, which is what Sidre's
-# sidre_hdf5 protocol writes through. Sidre's parallel I/O (IOManager)
+# sidre_hdf5 protocol and MFEM's Conduit visualization output write
+# through. Sidre's parallel I/O (IOManager)
 # writes one HDF5 file per rank group itself, so a parallel HDF5 build
 # is not needed. Only the C library is built; Fortran / C++ / examples
 # and tests are skipped. Tools stay on so h5dump / h5ls are available
@@ -192,7 +193,8 @@ build_hdf5() {
 ###########################################
 # Conduit
 ###########################################
-# Hard dependency of Axom's Sidre component. Built with MPI (Axom
+# Hard dependency of Axom's Sidre component, and used by MFEM for the
+# Conduit visualization output (MFEM_USE_CONDUIT). Built with MPI (Axom
 # requires conduit_relay_mpi when AXOM_ENABLE_MPI=ON) and HDF5 relay
 # support. Conduit expects HDF5_DIR to be the HDF5 install prefix.
 #
@@ -436,11 +438,13 @@ build_exaconstit() {
 #      downstream package can point at it).
 #   2. RAJA Portability Suite: CAMP -> RAJA -> Umpire -> CHAI
 #      (Umpire and CHAI now built on every platform).
-#   3. MFEM stack: Hypre, METIS, MFEM.
-#   4. Application stack: SNLS -> ExaCMech -> HDF5 -> Conduit -> Axom
-#      -> ExaConstit. SNLS and ExaCMech come first because the SNLS
-#      batch solver path is a hard dependency; HDF5 and Conduit feed
-#      Axom's Sidre component; Axom is placed before ExaConstit since
+#   3. I/O stack: HDF5 -> Conduit. Conduit feeds MFEM (the Conduit
+#      visualization output, MFEM_USE_CONDUIT) and Axom's Sidre
+#      component, so it comes before both.
+#   4. MFEM stack: Hypre, METIS, MFEM.
+#   5. Application stack: SNLS -> ExaCMech -> Axom -> ExaConstit. SNLS
+#      and ExaCMech come first because the SNLS batch solver path is a
+#      hard dependency; Axom is placed before ExaConstit since
 #      ExaConstit consumes it (and Axom will eventually pick up MFEM).
 build_all_dependencies() {
   # Common stack
@@ -450,6 +454,10 @@ build_all_dependencies() {
   build_umpire
   build_chai
 
+  # I/O stack (needed by MFEM and Axom)
+  build_hdf5
+  build_conduit
+
   # MFEM stack
   build_hypre
   build_metis
@@ -458,8 +466,6 @@ build_all_dependencies() {
   # Application stack
   build_snls
   build_exacmech
-  build_hdf5
-  build_conduit
   build_axom
   build_exaconstit
 }
