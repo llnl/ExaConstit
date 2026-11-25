@@ -691,7 +691,17 @@ grain_file = "grains.txt"
     # Good for: ParaView software, widely supported
     # Recommended for most users
     paraview = true
-    
+
+    # Conduit format (Conduit Mesh Blueprint in HDF5 files)
+    # Good for: VisIt on large runs. Each output step writes one HDF5 file per MPI
+    # rank, holding the mesh and every field, plus one small root file; VisIt's
+    # native format writes a separate file for the mesh and for each field on each
+    # rank. The files go in the folder <basename>_conduit next to the other formats;
+    # open its <basename>_<step>.root files in VisIt (VisIt groups them into a time
+    # series). Needs MFEM built with Conduit (MFEM_USE_CONDUIT; the install
+    # scripts do this); otherwise a run with conduit = true stops at startup.
+    conduit = false
+
     # ADIOS2 format (high-performance I/O)
     # Good for: very large simulations, supercomputers
     adios2 = false

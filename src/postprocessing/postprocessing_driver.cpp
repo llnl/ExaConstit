@@ -2267,13 +2267,73 @@ void PostProcessingDriver::InitializeGridFunctions() {
     UpdateFields(static_cast<int>(m_sim_state->GetSimulationCycle()), m_sim_state->GetTime());
 }
 
+std::vector<std::string>
+PostProcessingDriver::CreateDataCollections(const ExaOptions& options,
+                                            mfem::ParMesh* mesh,
+                                            const fs::path& output_dir,
+                                            const std::string& key_postfix) {
+    // Every format writes under output_dir with the run's basename as its collection name
+    const std::string basename = m_file_manager->GetBaseFilename();
+    const fs::path output_dir_vizs = output_dir / basename;
+    std::vector<std::string> keys;
+
+    if (options.visualization.visit) {
+        const std::string key = "visit_" + key_postfix;
+        m_map_dcs.emplace(
+            key, std::make_unique<mfem::VisItDataCollection>(output_dir_vizs.string(), mesh));
+        m_map_dcs[key]->SetPrecision(10);
+        keys.push_back(key);
+    }
+    if (options.visualization.paraview) {
+        const std::string key = "paraview_" + key_postfix;
+        m_map_dcs.emplace(
+            key, std::make_unique<mfem::ParaViewDataCollection>(output_dir_vizs.string(), mesh));
+        auto& paraview = *(dynamic_cast<mfem::ParaViewDataCollection*>(m_map_dcs[key].get()));
+        paraview.SetLevelsOfDetail(options.mesh.order);
+        paraview.SetDataFormat(mfem::VTKFormat::BINARY);
+        paraview.SetHighOrderOutput(false);
+        // Restart: keep the .pvd entries written before the restart time
+        paraview.UseRestartMode(m_sim_state->IsRestartRun());
+        if (m_sim_state->IsRestartRun()) {
+            m_restart_pvd_files.push_back(output_dir_vizs /
+                                          (output_dir_vizs.filename().string() + ".pvd"));
+        }
+        keys.push_back(key);
+    }
+#ifdef MFEM_USE_CONDUIT
+    if (options.visualization.conduit) {
+        // Conduit Mesh Blueprint in HDF5, in its own folder <basename>_conduit/ (VisIt's
+        // files would otherwise share the <basename>_<cycle>/ folders): per output step, the
+        // root file <basename>_<cycle>.root that VisIt opens and the folder <basename>_<cycle>/
+        // with one file per rank. The collection name is the bare basename and the folder goes
+        // in the prefix path, so the root file refers to its data files by a relative path and
+        // the output folder can be moved. Each step has its own files, so a restart simply
+        // writes its steps again.
+        const std::string key = "conduit_" + key_postfix;
+        m_map_dcs.emplace(
+            key, std::make_unique<mfem::ConduitDataCollection>(MPI_COMM_WORLD, basename, mesh));
+        auto& conduit = *(dynamic_cast<mfem::ConduitDataCollection*>(m_map_dcs[key].get()));
+        conduit.SetPrefixPath((output_dir / (basename + "_conduit")).string());
+        conduit.SetProtocol("hdf5"); // MFEM's default with HDF5, set here on purpose
+        keys.push_back(key);
+    }
+#endif
+#ifdef MFEM_USE_ADIOS2
+    if (options.visualization.adios2) {
+        const std::string key = "adios2_" + key_postfix;
+        m_map_dcs.emplace(key,
+                          std::make_unique<mfem::ADIOS2DataCollection>(
+                              MPI_COMM_WORLD, output_dir_vizs.string() + ".bp", mesh));
+        auto& adios2 = *(dynamic_cast<mfem::ADIOS2DataCollection*>(m_map_dcs[key].get()));
+        adios2.SetParameter("SubStreams", std::to_string(m_num_mpi_rank / 2));
+        keys.push_back(key);
+    }
+#endif
+    return keys;
+}
+
 void PostProcessingDriver::InitializeDataCollections(ExaOptions& options) {
     auto output_dir_base = m_file_manager->GetVizDirectory();
-    std::string visit_key = "visit_";
-    std::string paraview_key = "paraview_";
-#if defined(MFEM_USE_ADIOS2)
-    std::string adios2_key = "adios2_";
-#endif
 
     auto data_collection_name = [](const std::string& input, const std::string& delimiter) {
         auto pos = input.find(delimiter);
@@ -2293,6 +2353,29 @@ void PostProcessingDriver::InitializeDataCollections(ExaOptions& options) {
         return false;
     };
 
+    // Register the fields of one region (or of the global output) with its data collections and
+    // write the initial state
+    auto register_and_save_initial = [&](const std::vector<std::string>& dcs_keys,
+                                         const std::string& display_region_postfix) {
+        for (auto& dcs_key : dcs_keys) {
+            auto& dcs = m_map_dcs[dcs_key];
+            for (auto& [key, value] : m_map_gfs) {
+                if (key.find(display_region_postfix) != std::string::npos) {
+                    std::string disp_key = data_collection_name(key, display_region_postfix);
+                    dcs->RegisterField(disp_key, value.get());
+                }
+            }
+            // The initial state, written once by the run that starts at t = 0. A restart
+            // keeps the files written before it and adds to them from its first output
+            // step on, so it must not overwrite cycle 0.
+            if (!m_sim_state->IsRestartRun()) {
+                dcs->SetCycle(0);
+                dcs->SetTime(0.0);
+                dcs->Save();
+            }
+        }
+    };
+
     if (m_aggregation_mode == AggregationMode::PER_REGION ||
         m_aggregation_mode == AggregationMode::BOTH) {
         for (int region = 0; region < static_cast<int>(m_num_regions); ++region) {
@@ -2303,67 +2386,13 @@ void PostProcessingDriver::InitializeDataCollections(ExaOptions& options) {
                 continue;
             }
             fs::path output_dir = output_dir_base / region_postfix;
-            fs::path output_dir_vizs = output_dir / m_file_manager->GetBaseFilename();
             // The subsequent DataCollection::Save() is a parallel operation on the submesh's
             // communicator, which is still the parent MPI communicator. Prepare directories on
             // that same communicator so all participating ranks observe the same path state.
             m_file_manager->EnsureDirectoryExists(output_dir, MPI_COMM_WORLD);
-            std::vector<std::string> dcs_keys;
-            if (options.visualization.visit) {
-                std::string key = visit_key + region_postfix;
-                m_map_dcs.emplace(key,
-                                  std::make_unique<mfem::VisItDataCollection>(
-                                      output_dir_vizs.string(), mesh.get()));
-                m_map_dcs[key]->SetPrecision(10);
-                dcs_keys.push_back(key);
-            }
-            if (options.visualization.paraview) {
-                std::string key = paraview_key + region_postfix;
-                m_map_dcs.emplace(key,
-                                  std::make_unique<mfem::ParaViewDataCollection>(
-                                      output_dir_vizs.string(), mesh.get()));
-                auto& paraview = *(
-                    dynamic_cast<mfem::ParaViewDataCollection*>(m_map_dcs[key].get()));
-                paraview.SetLevelsOfDetail(options.mesh.order);
-                paraview.SetDataFormat(mfem::VTKFormat::BINARY);
-                paraview.SetHighOrderOutput(false);
-                // Restart: keep the .pvd entries written before the restart time
-                paraview.UseRestartMode(m_sim_state->IsRestartRun());
-                if (m_sim_state->IsRestartRun()) {
-                    m_restart_pvd_files.push_back(output_dir_vizs /
-                                                  (output_dir_vizs.filename().string() + ".pvd"));
-                }
-                dcs_keys.push_back(key);
-            }
-#ifdef MFEM_USE_ADIOS2
-            if (options.visualization.adios2) {
-                const std::string basename = output_dir_vizs.string() + ".bp";
-                std::string key = adios2_key + region_postfix;
-                m_map_dcs.emplace(key,
-                                  std::make_unique<mfem::ADIOS2DataCollection>(
-                                      MPI_COMM_WORLD, basename, mesh.get()));
-                auto& adios2 = *(dynamic_cast<mfem::ADIOS2DataCollection*>(m_map_dcs[key].get()));
-                adios2.SetParameter("SubStreams", std::to_string(m_num_mpi_rank / 2));
-                dcs_keys.push_back(key);
-            }
-#endif
-            for (auto& dcs_key : dcs_keys) {
-                auto& dcs = m_map_dcs[dcs_key];
-                for (auto& [key, value] : m_map_gfs) {
-                    if (key.find(display_region_postfix) != std::string::npos) {
-                        std::string disp_key = data_collection_name(key, display_region_postfix);
-                        dcs->RegisterField(disp_key, value.get());
-                    }
-                }
-                // The initial state, written once by the run that starts at t = 0. A restart
-                // keeps the files written before it and adds to them from its first output
-                // step on, so it must not overwrite cycle 0.
-                if (!m_sim_state->IsRestartRun()) {
-                    dcs->SetCycle(0);
-                    dcs->SetTime(0.0);
-                    dcs->Save();
-                }
-            }
+            register_and_save_initial(
+                CreateDataCollections(options, mesh.get(), output_dir, region_postfix),
+                display_region_postfix);
         }
     }
 
@@ -2378,62 +2407,10 @@ void PostProcessingDriver::InitializeDataCollections(ExaOptions& options) {
             return;
         }
         fs::path output_dir = output_dir_base / region_postfix;
-        fs::path output_dir_vizs = output_dir / m_file_manager->GetBaseFilename();
         m_file_manager->EnsureDirectoryExists(output_dir);
-        std::vector<std::string> dcs_keys;
-        if (options.visualization.visit) {
-            std::string key = visit_key + region_postfix;
-            m_map_dcs.emplace(
-                key,
-                std::make_unique<mfem::VisItDataCollection>(output_dir_vizs.string(), mesh.get()));
-            m_map_dcs[key]->SetPrecision(10);
-            dcs_keys.push_back(key);
-        }
-        if (options.visualization.paraview) {
-            std::string key = paraview_key + region_postfix;
-            m_map_dcs.emplace(key,
-                              std::make_unique<mfem::ParaViewDataCollection>(
-                                  output_dir_vizs.string(), mesh.get()));
-            auto& paraview = *(dynamic_cast<mfem::ParaViewDataCollection*>(m_map_dcs[key].get()));
-            paraview.SetLevelsOfDetail(options.mesh.order);
-            paraview.SetDataFormat(mfem::VTKFormat::BINARY);
-            paraview.SetHighOrderOutput(false);
-            // Restart: keep the .pvd entries written before the restart time
-            paraview.UseRestartMode(m_sim_state->IsRestartRun());
-            if (m_sim_state->IsRestartRun()) {
-                m_restart_pvd_files.push_back(output_dir_vizs /
-                                              (output_dir_vizs.filename().string() + ".pvd"));
-            }
-            dcs_keys.push_back(key);
-        }
-#ifdef MFEM_USE_ADIOS2
-        if (options.visualization.adios2) {
-            const std::string basename = output_dir_vizs.string() + ".bp";
-            std::string key = adios2_key + region_postfix;
-            m_map_dcs.emplace(
-                key,
-                std::make_unique<mfem::ADIOS2DataCollection>(MPI_COMM_WORLD, basename, mesh.get()));
-            auto& adios2 = *(dynamic_cast<mfem::ADIOS2DataCollection*>(m_map_dcs[key].get()));
-            adios2.SetParameter("SubStreams", std::to_string(m_num_mpi_rank / 2));
-            dcs_keys.push_back(key);
-        }
-#endif
-
-        for (auto& dcs_key : dcs_keys) {
-            auto& dcs = m_map_dcs[dcs_key];
-            for (auto& [key, value] : m_map_gfs) {
-                if (key.find(display_region_postfix) != std::string::npos) {
-                    std::string disp_key = data_collection_name(key, display_region_postfix);
-                    dcs->RegisterField(disp_key, value.get());
-                }
-            }
-            // The initial state, written only by the run that starts at t = 0 (see above)
-            if (!m_sim_state->IsRestartRun()) {
-                dcs->SetCycle(0);
-                dcs->SetTime(0.0);
-                dcs->Save();
-            }
-        }
+        register_and_save_initial(
+            CreateDataCollections(options, mesh.get(), output_dir, region_postfix),
+            display_region_postfix);
     }
 }
 

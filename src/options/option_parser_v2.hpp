@@ -1283,7 +1283,10 @@ struct VisualizationOptions {
     bool paraview = false;
 
     /**
-     * @brief Enable Conduit output format
+     * @brief Enable Conduit Blueprint output format (mfem::ConduitDataCollection, HDF5 files)
+     *
+     * @details One HDF5 file per MPI rank per output step plus a small root file per step,
+     * which VisIt opens directly. Needs MFEM built with Conduit (MFEM_USE_CONDUIT).
      */
     bool conduit = false;
 

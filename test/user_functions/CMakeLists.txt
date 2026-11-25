@@ -319,6 +319,7 @@ if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
     set(_uf_st_parallel_mesh "    type = \"parallel\"\n    floc = \"${_uf_st_mesh_prefix}\"")
 
     set(STATS_OUTPUT_FORMAT "text")
+    set(STATS_VISUALIZATIONS "    paraview = false")
     foreach(NUM_RANKS 2 1)
         if(NUM_RANKS EQUAL 1)
             set(STATS_MESH_TABLE "${_uf_st_auto_mesh}")
@@ -355,6 +356,52 @@ if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
                      ${CMAKE_CURRENT_BINARY_DIR}/statistics_np2 2)
     set_tests_properties(test_user_functions_statistics PROPERTIES
                          FIXTURES_REQUIRED user_functions_statistics_runs)
+
+    # The same 2-rank run with visualization output at every step, at the quadrature points
+    # (higher-order fields): VisIt and ParaView, and Conduit when MFEM was built with it.
+    # Material 2 has no elements on rank 0, which every format must handle (the region's output
+    # spaces are built on all ranks, and rank 0 writes an empty Conduit domain).
+    # check_conduit_output.py compares the Conduit files with the VisIt ones (needs h5py).
+    set(STATS_OUTPUT_FORMAT "text")
+    set(NUM_RANKS 2)
+    set(STATS_MESH_TABLE "${_uf_st_parallel_mesh}")
+    set(_uf_viz_conduit "false")
+    if(MFEM_USE_CONDUIT)
+        set(_uf_viz_conduit "true")
+        message(STATUS "test_user_functions_statistics_conduit: checking the Conduit output")
+    else()
+        message(STATUS "MFEM has no Conduit: test_user_functions_statistics_conduit is not added")
+    endif()
+    string(CONCAT STATS_VISUALIZATIONS "    steps = 1\n    visit = true\n    paraview = true\n"
+                                       "    conduit = ${_uf_viz_conduit}\n"
+                                       "    field_location = \"quadrature\"")
+    set(_uf_viz_dir ${CMAKE_CURRENT_BINARY_DIR}/statistics_viz_np2)
+    file(MAKE_DIRECTORY ${_uf_viz_dir})
+    configure_file(statistics.toml.in ${_uf_viz_dir}/statistics.toml.in @ONLY)
+    file(GENERATE OUTPUT ${_uf_viz_dir}/statistics.toml
+                  INPUT  ${_uf_viz_dir}/statistics.toml.in)
+    add_test(NAME    test_user_functions_statistics_viz_clean
+             COMMAND ${CMAKE_COMMAND} -E rm -rf ${_uf_viz_dir}/results)
+    set_tests_properties(test_user_functions_statistics_viz_clean PROPERTIES
+                         FIXTURES_SETUP user_functions_statistics_viz_clean)
+    blt_add_test(NAME              test_user_functions_statistics_viz_run
+                 COMMAND           $<TARGET_FILE:mechanics> -opt statistics.toml
+                 NUM_MPI_TASKS     2
+                 WORKING_DIRECTORY ${_uf_viz_dir})
+    set_tests_properties(test_user_functions_statistics_viz_run PROPERTIES
+                         FIXTURES_REQUIRED
+                         "user_functions_statistics_viz_clean;user_functions_statistics_mesh"
+                         FIXTURES_SETUP    user_functions_statistics_viz_run
+                         TIMEOUT 300)
+    if(MFEM_USE_CONDUIT)
+        add_test(NAME    test_user_functions_statistics_conduit
+                 COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_conduit_output.py
+                         ${_uf_viz_dir}/results/statistics_np2/visualizations statistics_np2 2
+                         region_2)
+        set_tests_properties(test_user_functions_statistics_conduit PROPERTIES
+                             FIXTURES_REQUIRED user_functions_statistics_viz_run)
+    endif()
+    set(STATS_VISUALIZATIONS "    paraview = false")
 
     # The same 2-rank run with output_format = "hdf5" (needs Axom): material 2 is only on
     # rank 1, so its rows reach rank 0's file only through the gather of FinishOutputStep().

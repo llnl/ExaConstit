@@ -410,6 +410,10 @@ VisualizationOptions VisualizationOptions::from_toml(const toml::value& toml_inp
         options.paraview = toml::find<bool>(toml_input, "paraview");
     }
 
+    if (toml_input.contains("conduit")) {
+        options.conduit = toml::find<bool>(toml_input, "conduit");
+    }
+
     if (toml_input.contains("adios2")) {
         options.adios2 = toml::find<bool>(toml_input, "adios2");
     }
@@ -443,6 +447,20 @@ bool VisualizationOptions::validate() const {
                       "\"quadrature\"");
         return false;
     }
+#if !defined(MFEM_USE_CONDUIT)
+    if (conduit) {
+        WARNING_0_OPT("Error: [Visualizations] conduit = true needs MFEM built with Conduit "
+                      "(MFEM_USE_CONDUIT). Rebuild MFEM with Conduit or use another format.");
+        return false;
+    }
+#endif
+#if !defined(MFEM_USE_ADIOS2)
+    if (adios2) {
+        WARNING_0_OPT("Error: [Visualizations] adios2 = true needs MFEM built with ADIOS2 "
+                      "(MFEM_USE_ADIOS2). Rebuild MFEM with ADIOS2 or use another format.");
+        return false;
+    }
+#endif
     return true;
 }
 

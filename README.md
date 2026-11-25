@@ -55,7 +55,7 @@ ExaConstit is a cutting-edge, **velocity-based finite element code** designed fo
 - **Multi-Model Regions** - Different materials in different regions
 
 ### **Advanced Post-Processing**
-- **Visualization Output** - VisIt, ParaView, and ADIOS2 support
+- **Visualization Output** - VisIt, ParaView, Conduit (Mesh Blueprint, HDF5), and ADIOS2 support
 - **Volume Averaging** - Macroscopic stress-strain behavior and other useful parameters
 - **Lattice Strain Analysis** - In-situ diffraction experiment simulation
 - **Python Tools** - Comprehensive analysis and plotting scripts
