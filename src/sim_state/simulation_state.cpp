@@ -1,5 +1,6 @@
 #include "sim_state/simulation_state.hpp"
 
+#include "sim_state/microstructure_hook.hpp"
 #include "utilities/auto_mesh.hpp"
 #include "utilities/unified_logger.hpp"
 #if defined(EXACONSTIT_USE_AXOM)
@@ -101,8 +102,8 @@ void verifyParallelMeshParts(const std::string& prefix, const int my_id, const i
     MPI_Allreduce(&local_missing, &first_missing, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
     if (first_missing != num_ranks) {
         std::ostringstream err;
-        err << "Parallel mesh decomposition " << prefix << ": the part for rank "
-            << first_missing << " (" << mfem::MakeParFilename(prefix, first_missing)
+        err << "Parallel mesh decomposition " << prefix << ": the part for rank " << first_missing
+            << " (" << mfem::MakeParFilename(prefix, first_missing)
             << ") does not exist or cannot be read. A decomposition must be run with exactly "
             << "as many MPI ranks as it has parts; this run has " << num_ranks << " rank(s)";
         MFEM_VERIFY_0(false, err.str());
@@ -117,11 +118,42 @@ void verifyParallelMeshParts(const std::string& prefix, const int my_id, const i
     MPI_Bcast(&extra_part, 1, MPI_INT, 0, MPI_COMM_WORLD);
     if (extra_part != 0) {
         std::ostringstream err;
-        err << "Parallel mesh decomposition " << prefix << " has more parts than the "
-            << num_ranks << " MPI rank(s) of this run ("
-            << mfem::MakeParFilename(prefix, num_ranks) << " exists). A decomposition must be "
+        err << "Parallel mesh decomposition " << prefix << " has more parts than the " << num_ranks
+            << " MPI rank(s) of this run (" << mfem::MakeParFilename(prefix, num_ranks)
+            << " exists). A decomposition must be "
             << "run with exactly as many MPI ranks as it has parts";
         MFEM_VERIFY_0(false, err.str());
+    }
+}
+
+/**
+ * @brief Warns (rank 0) when the mesh carries Nodes of a higher order than the deck's
+ *        Mesh.order: SetCurvature(order) then projects the geometry onto order-`order`
+ *        polynomials, so the curvature of genuinely curved elements beyond that order is lost
+ *        without any other notice.
+ *
+ * @param mesh       the mesh as read (this rank's part for a decomposition)
+ * @param deck_order options.mesh.order (after raising it to at least 1)
+ * @param my_id      MPI rank of this process
+ *
+ * @details Collective (one MPI_Allreduce MAX of the local Nodes order, so a decomposition whose
+ * parts differ still gives one verdict). Host only. A file with straight elements stored at a
+ * higher order (e.g. a mesh written after Mesh::SetCurvature) loses nothing, but cannot be told
+ * apart without inspecting the geometry, so the message says "if".
+ */
+void warnIfCurvatureDropped(const mfem::Mesh& mesh, int deck_order, int my_id) {
+    int file_order = 0;
+    if (mesh.GetNodes() != nullptr) {
+        file_order = mesh.GetNodes()->FESpace()->GetMaxElementOrder();
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &file_order, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    if (my_id == 0 && file_order > deck_order) {
+        std::cout << "Warning: the mesh file has order-" << file_order
+                  << " nodes but Mesh.order (p_refinement) = " << deck_order
+                  << ". The geometry is projected onto order " << deck_order
+                  << ", so if the elements are curved their curvature beyond that order is "
+                  << "lost. Set Mesh.order >= " << file_order << " to keep the file's geometry."
+                  << std::endl;
     }
 }
 
@@ -209,6 +241,7 @@ std::shared_ptr<mfem::ParMesh> readParallelMesh(ExaOptions& options, const int m
     if (my_id == 0) {
         std::cout << "Increasing mesh order of the mesh to " << options.mesh.order << std::endl;
     }
+    warnIfCurvatureDropped(*pmesh, options.mesh.order, my_id);
     pmesh->SetCurvature(options.mesh.order);
 
     // Both refinement counts are applied in parallel (see Refinement in the header comment).
@@ -323,6 +356,8 @@ std::shared_ptr<mfem::ParMesh> makeMesh(ExaOptions& options, const int my_id) {
             std::cout << "Increasing mesh order of the mesh to " << options.mesh.order << std::endl;
         }
         mesh_order = options.mesh.order;
+        // Every rank read the same file, so the collective check sees the same order everywhere
+        warnIfCurvatureDropped(mesh, mesh_order, my_id);
         mesh.SetCurvature(mesh_order);
     }
 
@@ -433,10 +468,13 @@ void verifyGrainsToRegions(const ExaOptions& options,
     int global_bad[2] = {INT_MAX, INT_MAX};
     MPI_Allreduce(local_bad, global_bad, 2, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
 
-    // Name the source of the map in the messages: the user's file, or the default map that
-    // create_grains_to_map() builds (every grain in region 1) when no file is given
+    // Name the source of the map in the messages: the generated map of [Mesh.Microstructure],
+    // the user's file, or the default map that create_grains_to_map() builds (every grain in
+    // region 1) when no file is given
     std::string map_source;
-    if (options.region_mapping_file) {
+    if (options.mesh.microstructure) {
+        map_source = "grain-to-region map generated by [Mesh.Microstructure]";
+    } else if (options.region_mapping_file) {
         map_source = "region mapping file " + options.region_mapping_file->string();
     } else {
         map_source = "default grain-to-region map";
@@ -764,6 +802,23 @@ SimulationState::SimulationState(ExaOptions& options)
     MFEM_VERIFY_0(!restart_run, "Restarting from a checkpoint requires ExaConstit built with Axom");
     m_mesh = ::makeMesh(options, my_id);
 #endif
+    // [Mesh.Microstructure]: generate the grains on the final (refined) mesh before anything is
+    // built on it. The hook sets each element's attribute to its grain ID and fills in every
+    // [Grain] table's num_grains and ori_type, so the steps below run unchanged; the generated
+    // orientations and grain-to-region map are kept in m_hook_grains instead of being read from
+    // files. Collective. A restart takes the grains from the checkpoint and skips the hook.
+    if (options.mesh.microstructure) {
+        if (restart_run) {
+            if (my_id == 0) {
+                std::cout << "[Mesh.Microstructure]: restart run, the grains come from the "
+                             "checkpoint; the microstructure hook is skipped"
+                          << std::endl;
+            }
+        } else {
+            m_hook_grains = std::make_unique<exaconstit::HookGrains>(
+                exaconstit::RunMicrostructureHook(options, *m_mesh));
+        }
+    }
     ::setupBoundaryConditions(options);
     // m_bc_manager = BCManager::GetInstance();
 
@@ -919,7 +974,15 @@ SimulationState::SimulationState(ExaOptions& options)
 
         std::map<int, int> grains2region;
         if (!restart_run) {
-            grains2region = ::create_grains_to_map(options, grains);
+            if (m_hook_grains) {
+                // Generated map: grain g (1-based) -> region grain_region[g - 1]
+                for (int g = 1; g <= m_hook_grains->num_grains; g++) {
+                    grains2region.emplace(g,
+                                          m_hook_grains->grain_region[static_cast<size_t>(g - 1)]);
+                }
+            } else {
+                grains2region = ::create_grains_to_map(options, grains);
+            }
             // Collective check that every grain has a valid region, so that the at() calls
             // below cannot throw on just one rank
             ::verifyGrainsToRegions(options, grains, grains2region);
@@ -1077,7 +1140,16 @@ SimulationState::SimulationState(ExaOptions& options)
         // files may no longer exist, and RestoreFromCheckpoint() overwrites all state
         // variables (orientations included) with the checkpointed values anyway.
         if (!restart_run) {
+            // Generated orientations go straight into the shared orientation storage that
+            // LoadSharedOrientationData() would otherwise fill from the orientation file (the
+            // hook leaves no orientation_file, so InitializeStateVariables() reads no file)
+            if (m_hook_grains) {
+                m_shared_orientation_data.values = m_hook_grains->grain_quat;
+                m_shared_orientation_data.num_grains = m_hook_grains->num_grains;
+                m_shared_orientation_data.is_loaded = true;
+            }
             InitializeStateVariables(grains2region);
+            m_hook_grains.reset();
         }
     }
 #if defined(EXACONSTIT_USE_AXOM)

@@ -424,6 +424,7 @@ REBUILD=ON MAKE_JOBS=8 CMAKE_GPU_ARCHITECTURES=80 ./unix_gpu_cuda_install.sh
 - `CMAKE_GPU_ARCHITECTURES` - GPU architecture target (default varies by platform)
 - `MFEM_HIP_ARCHITECTURES` - MFEM-specific HIP arch (HIP only, default: `gfx942`)
 - `OPENMP_ON` - Enable OpenMP (default: `OFF`)
+- `MFEM_USE_CONDUIT` - Build MFEM with Conduit, for the Conduit visualization output (default: `ON`; `OFF` still builds Conduit, which Axom needs, but leaves it out of MFEM, and runs then skip `[Visualizations] conduit = true` with a note)
 - `ENABLE_TESTS_EXACONSTIT` - Build tests (default: `ON`)
 
 ### **Using Different Repositories or Branches**
@@ -786,7 +787,7 @@ You'll need to manually build all dependencies first:
 7. **Conduit** (v0.9.7) - with MPI and HDF5
 8. **Hypre** (v3.1.0)
 9. **METIS** (5.1.0)
-10. **MFEM** (`new_perf_updates` branch of https://github.com/rcarson3/mfem for this development branch; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the Conduit visualization output (`[Visualizations] conduit = true`), which needs a fork commit newer than `74ded90` (the one that makes `ConduitDataCollection` compile again and write ranks without elements); optional otherwise
+10. **MFEM** (`new_perf_updates` branch of https://github.com/rcarson3/mfem for this development branch; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the optional Conduit visualization output (`[Visualizations] conduit = true`; without it such runs skip the Conduit files with a note), which needs a fork commit newer than `74ded90` (the one that makes `ConduitDataCollection` compile again and write ranks without elements)
 11. **SNLS** (`expt/carson16/no_team` branch; v0.4.4 for v0.10.x) - built with `USE_BATCH_SOLVERS=ON` (CI's CPU-only build, which has no Umpire or CHAI, uses `USE_RAJA_ONLY=ON`)
 12. **ExaCMech** (`expt/carson16/no_team` branch; v0.4.3 for v0.10.x) - built against the standalone SNLS via `SNLS_DIR` (its CMake config is in `share/snls/cmake` of the SNLS install)
 13. **Axom** (v0.14.0) - with Sidre (optional for ExaConstit; enabled when `AXOM_DIR` is given)

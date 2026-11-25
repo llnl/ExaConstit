@@ -439,19 +439,20 @@ if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
     # (higher-order fields): VisIt and ParaView, and Conduit when MFEM was built with it.
     # Material 2 has no elements on rank 0, which every format must handle (the region's output
     # spaces are built on all ranks, and rank 0 writes an empty Conduit domain).
-    # check_conduit_output.py compares the Conduit files with the VisIt ones (needs h5py).
+    # check_conduit_output.py compares the Conduit files with the VisIt ones (needs h5py). The deck
+    # always asks for Conduit output: without Conduit in MFEM the run must skip it with a note
+    # and write the other formats.
     set(STATS_OUTPUT_FORMAT "text")
     set(NUM_RANKS 2)
     set(STATS_MESH_TABLE "${_uf_st_parallel_mesh}")
-    set(_uf_viz_conduit "false")
     if(MFEM_USE_CONDUIT)
-        set(_uf_viz_conduit "true")
         message(STATUS "test_user_functions_statistics_conduit: checking the Conduit output")
     else()
-        message(STATUS "MFEM has no Conduit: test_user_functions_statistics_conduit is not added")
+        message(STATUS "MFEM has no Conduit: test_user_functions_statistics_viz_run checks that "
+                       "conduit = true is skipped")
     endif()
     string(CONCAT STATS_VISUALIZATIONS "    steps = 1\n    visit = true\n    paraview = true\n"
-                                       "    conduit = ${_uf_viz_conduit}\n"
+                                       "    conduit = true\n"
                                        "    field_location = \"quadrature\"")
     set(_uf_viz_dir ${CMAKE_CURRENT_BINARY_DIR}/statistics_viz_np2)
     file(MAKE_DIRECTORY ${_uf_viz_dir})
@@ -471,6 +472,13 @@ if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
                          "user_functions_statistics_viz_clean;user_functions_statistics_mesh"
                          FIXTURES_SETUP    user_functions_statistics_viz_run
                          TIMEOUT 300)
+    if(NOT MFEM_USE_CONDUIT)
+        # The note must be printed; a pass on the message ignores the exit code, so an abort or
+        # a crash fails the test explicitly
+        set_tests_properties(test_user_functions_statistics_viz_run PROPERTIES
+                             PASS_REGULAR_EXPRESSION "conduit = true is skipped"
+                             FAIL_REGULAR_EXPRESSION "MPI_ABORT|Segmentation fault|signal [0-9]")
+    endif()
     if(MFEM_USE_CONDUIT)
         add_test(NAME    test_user_functions_statistics_conduit
                  COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_conduit_output.py

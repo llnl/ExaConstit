@@ -24,6 +24,19 @@ endforeach()
 # MFEM
 ################################
 
+# MFEM 4.10's package config calls find_dependency(umpire) when MFEM uses Umpire, and Umpire's
+# config in turn finds fmt, before the chai and fmt sections below set their hints. Point both
+# at the given installs first; otherwise CMake searches its default locations and can pick up an
+# unrelated fmt (e.g. from a conda environment on PATH). FMT_DIR may be the fmt package directory
+# or the install prefix that holds it, so it is also added to the prefix path.
+if (UMPIRE_DIR AND NOT umpire_DIR)
+    set(umpire_DIR ${UMPIRE_DIR})
+endif()
+if (FMT_DIR)
+    set(fmt_DIR ${FMT_DIR})
+    list(PREPEND CMAKE_PREFIX_PATH ${FMT_DIR})
+endif()
+
 if (DEFINED MFEM_DIR)
     include(cmake/thirdpartylibraries/FindMFEM.cmake)
     if (MFEM_FOUND)

@@ -841,11 +841,13 @@ grain_file = "grains.txt"
     # rank. The files go in the folder <basename>_conduit next to the other formats;
     # open its <basename>_<step>.root files in VisIt (VisIt groups them into a time
     # series). Needs MFEM built with Conduit (MFEM_USE_CONDUIT; the install
-    # scripts do this); otherwise a run with conduit = true stops at startup.
+    # scripts do this by default); otherwise conduit = true is skipped with a note
+    # and only the other enabled formats are written.
     conduit = false
 
     # ADIOS2 format (high-performance I/O)
-    # Good for: very large simulations, supercomputers
+    # Good for: very large simulations, supercomputers. Needs MFEM built with ADIOS2
+    # (MFEM_USE_ADIOS2); otherwise adios2 = true is skipped with a note.
     adios2 = false
     
     # ===== Output Control =====
@@ -1386,7 +1388,10 @@ grain_file = "grains.txt"
 [Mesh]
     # Mesh source:
     # - "file" = load from mesh file (most common)
-    # - "auto" = generate simple box mesh (for testing or bringing over voxelized data)
+    # - "auto" = generate simple box mesh (for testing, or for voxelized data given as one
+    #            grain ID per element through grain_file; a voxel map with its own grid can
+    #            instead be put onto any mesh with [Mesh.Microstructure], see
+    #            src/microstructure_options.toml)
     type = "file"
     
     # ===== File-Based Mesh =====
@@ -1427,6 +1432,96 @@ grain_file = "grains.txt"
         # Number of elements [X_elements, Y_elements, Z_elements]
         # Total elements = product of these numbers
         nxyz = [10, 10, 10]
+
+    # ===== Generated Grains (optional) =====
+    # Let mechanics generate the grains itself, in memory, on this mesh (after
+    # refinement), with the same generator as the standalone microstructure_generator
+    # tool. Requires ExaConstit built with ENABLE_MICROSTRUCTURE=ON (which needs
+    # Axom); other builds stop with "built without the microstructure generator".
+    # Uncomment ONE of the two forms below to use it.
+    #
+    # With this table:
+    # - every element's attribute becomes its grain ID (1..N);
+    # - every [Materials.Grain] table gets num_grains = N and ori_type = "quat",
+    #   so leave num_grains out (or 0) and do not set another ori_type;
+    # - the orientations (unit quaternions) and the grain-to-region map are kept in
+    #   memory, so orientation_file, grain_file and region_mapping_file are not
+    #   allowed (at the top level or in a Grain table; remove them from a copy of
+    #   this template);
+    # - the generator must produce one region per [[Materials]] block (region r
+    #   uses block r); e.g. Regions.mode = "phase_fractions" with 2 phases needs
+    #   2 [[Materials]] blocks.
+    # For the record, rank 0 writes the orientation file, the region map (more than
+    # one region) and the grain table to <Output.directory>/<Output.basename>.*
+    # (default: this run's output directory, results/<basename>/, with basename
+    # "microstructure"); nothing reads them back.
+    # A restart takes the grains from the checkpoint: the table is checked, but the
+    # generator does not run.
+    #
+    # Mesh resolution and element order: on straight-sided meshes (every auto mesh)
+    # the seeds, and so the tessellation and the orientations, do not depend on
+    # ref_ser, ref_par or p_refinement. The element labels follow the mesh: a finer
+    # mesh shows sharper grain boundaries and can reveal small grains a coarse mesh
+    # missed. Exception: element-weighted seeding (Seeds.placement =
+    # "element_weighted", or the automatic fallback for very sparse domains) keys
+    # its random numbers on the elements, so its seeds change with refinement.
+    # The generator works in place on this mesh (no mesh copy); with [Conformal]
+    # enabled = true it also moves the nodes of this mesh (order 1 or 2) so the grain
+    # boundaries become smooth, before the simulation starts. With p_refinement
+    # > 0 ExaConstit's mesh carries high-order Nodes; on straight-sided meshes the
+    # seeds are still exactly those of the same mesh without Nodes, while element
+    # centroids may differ in the last bits, so a grain boundary passing exactly
+    # through an element centroid can fall on either side (labels agree up to
+    # such ties). Curved meshes (high-order Nodes from a file) keep their curved
+    # geometry.
+    #
+    # Every generator option (seeds, size distributions, metrics, anisotropy, columnar
+    # and Johnson-Mehl grains, seed tables, voxel maps, cleanup, orientations, regions,
+    # output), with what it does, its default and when to use it, is documented in
+    # src/microstructure_options.toml, the generator's counterpart of this file. Start
+    # there to choose options; the two forms below only show how to hand them to
+    # mechanics.
+    #
+    # Form 1: an external generator options file, relative to the working directory.
+    # It has the same format as src/microstructure_options.toml, but without that
+    # template's mesh source ([Mesh] type / floc / [Mesh.Auto]) and `exec`, which are
+    # refused here (see below), so copy only the tables you need into your own file:
+    # [Mesh.Microstructure]
+    #     file = "micro.toml"
+    #
+    # where micro.toml holds for example:
+    #     [Seeds]
+    #         num_seeds = 100
+    #         rng_seed = 42
+    #         min_distance_factor = 0.5
+    #     [Tessellation]
+    #         metric = "voronoi"
+    #     [Output]
+    #         basename = "grains"
+    #         paraview = true
+    #
+    # Form 2: the generator's tables inline (instead of `file`), with
+    # "Mesh.Microstructure." in front of every table name. The simplest case, about
+    # 100 random equiaxed Voronoi grains with random orientations (every key not
+    # written keeps its default):
+    # [Mesh.Microstructure.Seeds]
+    #     # Number of grains, and the random number key (same key = same grains on
+    #     # any number of ranks)
+    #     num_seeds = 100
+    #     rng_seed = 42
+    # [Mesh.Microstructure.Tessellation]
+    #     # Flat grain boundaries halfway between seeds
+    #     metric = "voronoi"
+    # [Mesh.Microstructure.Output]
+    #     # Record files results/<basename>/grains.ori, grains_grains.csv, plus a
+    #     # ParaView view of the grains (off by default in mechanics)
+    #     basename = "grains"
+    #     paraview = true
+    #
+    # In either form the mesh comes from this [Mesh] table: the generator's mesh
+    # source keys (type, floc, [Mesh.Auto]) are not allowed, and its [Mesh] table
+    # may only hold active_attributes and passthrough_attributes. `exec` is not
+    # allowed either: the generator runs on the [Solvers] rtmodel backend.
 
 # =====================================
 # CHECKPOINT / RESTART

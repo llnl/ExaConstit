@@ -21,6 +21,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - `conduit = true` in `[Visualizations]`: visualization output in the Conduit Mesh Blueprint format (`mfem::ConduitDataCollection`, HDF5), for VisIt. Each output step writes one file per MPI rank with the mesh and every field, plus a root file, instead of VisIt's separate mesh and field files on every rank. Needs MFEM built with Conduit; the install scripts now build HDF5 and Conduit before MFEM and enable it.
 
 ### Changed
+- The install scripts and docs use the `exaconstit-latest` branch of the MFEM fork (MFEM v4.10 based, tested with `733857e`) instead of `exaconstit-dev` (v4.9.1): the microstructure generator uses MFEM 4.10 API (`H1Pos_TetrahedronElement::GetDofMap` among others). The Umpire and fmt hints are set before MFEM is found, since MFEM 4.10's package config finds Umpire (and through it fmt) itself.
 - The UMAT model prepares the UMAT arguments and handles its results in device kernels (shared `GradCalc` and new `utilities/kinematics_kernels.hpp`), so GPU runs only copy data for standard (per-point) UMAT calls. `DFGRD0` / `DFGRD1` are computed exactly from the beginning-of-step and current nodes every step instead of from stored reference shape gradients, and the per-point reference shape gradient copy is gone.
 - UMAT inputs follow their definitions: `STRAN` is the Eulerian strain at the start of the increment (was at the end), `DSTRAN` the Eulerian strain 1/2 (I - B^-1) of the increment (was 1/2 (I - C^-1)), `CELENT` uses the reference element volume (unchanged for hexahedra, was too small for tetrahedra), and `TEMP` is the material's `temperature` (was 300 K). Results of UMATs that use `STRAN`, `DSTRAN` or `CELENT` change.
 - UMAT strains and stress rotation (`[Materials.Model.UMAT]`): `strain_measure = "logarithmic"` (default; exact Hencky strains ln V of `DFGRD0` and of the increment) or `"eulerian"`, and `rotate_stress = true` (default), which rotates `STRESS` and `STRAN` by `DROT` before the call as Abaqus does, so isotropic UMATs written for Abaqus work unchanged; set it false for UMATs that rotate themselves. `DROT` is the exact rotation of the increment (polar decomposition). With the defaults, results of UMATs that rotated the stress themselves or used the strains change.
@@ -38,7 +39,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 ### Fixed
 - `load_strategy = "lazy_load"` never loaded the UMAT library, so runs stopped with "UMAT function not available"; with `load_on_setup`, a point asking for a smaller time step left the library loaded.
 - Visualization output hung at startup in multi-material runs when an MPI rank owned no element of a material: that material's output spaces, built collectively, were only built on the ranks owning its elements.
-- `conduit` in `[Visualizations]` was accepted but never read, so it had no effect; it is now read, and a run asking for it stops at startup if MFEM was built without Conduit. Likewise `adios2 = true` now stops the run if MFEM was built without ADIOS2, instead of writing nothing.
+- `conduit` in `[Visualizations]` was accepted but never read, so it had no effect; it is now read. Conduit and ADIOS2 output stay optional: when MFEM was built without them, `conduit = true` / `adios2 = true` are skipped with a note at startup instead of silently writing nothing.
 - The `Crystal Orientations` visualization field divided the quaternions by their squared length instead of their length, so they were not unit quaternions.
 - Enabling the `all_state` projection crashed (its vector size was unknown when the visualization fields were created).
 - Installed headers kept no directory structure, so headers including e.g. `sim_state/simulation_state.hpp` could not be used from an install.
@@ -59,8 +60,8 @@ Requires the same MFEM fork commit as v0.10.0.
 
 ## [v0.10.0] - 2026-10-20
 
-Requires the `exaconstit-dev` branch of the ExaConstit MFEM fork (https://github.com/rcarson3/mfem),
-tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` (MFEM v4.9.1 based).
+Requires the `exaconstit-latest` branch of the ExaConstit MFEM fork (https://github.com/rcarson3/mfem),
+tested with commit `733857e0292c167f63702bff1c23a63d0ac7cf9e` (MFEM v4.10 based).
 Element assembly (EA) on the GPU requires commit `3cb179f78508c75d47413b231d0893ef8b5a44c0` or later, which applies
 EA gradients with `BatchedLinAlg`; with an older fork, GPU EA runs use a wrong Jacobian.
 
