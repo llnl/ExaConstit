@@ -574,6 +574,12 @@ PostProcessingDriver::PostProcessingDriver(std::shared_ptr<SimulationState> sim_
         const std::string source_qf_name = (m_viz_location == VizFieldLocation::QUADRATURE)
                                                ? "cauchy_stress_end"
                                                : "cauchy_stress_avg";
+        // A submesh's finite element space is built collectively over the parent mesh's
+        // communicator, so every rank builds every region's space, in the same order, also
+        // for regions with no elements on this rank (map_pqs2submesh only has the active ones)
+        for (const auto& entry : m_map_submesh) {
+            GetParFiniteElementSpace(entry.first, 1);
+        }
         for (auto& [region, pqs2submesh] : map_pqs2submesh) {
             auto source_qspace =
                 sim_state->GetQuadratureFunction(source_qf_name, region)->GetPartialSpaceShared();

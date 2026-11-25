@@ -19,6 +19,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - A user `initialize_function` no longer runs on a restart, like the built-in state variable initialization: the checkpoint has the state.
 
 ### Fixed
+- Visualization output hung at startup in multi-material runs when an MPI rank owned no element of a material: that material's output spaces, built collectively, were only built on the ranks owning its elements.
 - The `Crystal Orientations` visualization field divided the quaternions by their squared length instead of their length, so they were not unit quaternions.
 - Enabling the `all_state` projection crashed (its vector size was unknown when the visualization fields were created).
 - Installed headers kept no directory structure, so headers including e.g. `sim_state/simulation_state.hpp` could not be used from an install.
