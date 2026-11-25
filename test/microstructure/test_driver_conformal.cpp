@@ -72,18 +72,30 @@ struct DriverRun {
     ms::GenerationReport report;          ///< the driver's report
 };
 
-/** Distributes `serial` over MPI_COMM_WORLD and runs GenerateMicrostructure (collective). */
-DriverRun Generate(mfem::Mesh& serial, const ms::MicrostructureOptions& options) {
+/**
+ * Distributes `serial` over MPI_COMM_WORLD with the given partition and runs
+ * GenerateMicrostructure (collective). Runs and input meshes built from the same serial mesh and
+ * the same partition have the same local elements and vertices in the same order, so the
+ * comparisons below can go index by index. Each mesh partitioned by its own METIS call would
+ * give no such promise: on some machines the two partitions differ.
+ */
+DriverRun Generate(mfem::Mesh& serial,
+                   const ms::MicrostructureOptions& options,
+                   const ms::SerialOrder& order) {
     DriverRun run;
-    const ms::SerialOrder order = ms::BuildSerialOrder(serial, MPI_COMM_WORLD);
     run.pmesh = ms::MakeParMesh(MPI_COMM_WORLD, serial, order);
     run.result = ms::GenerateMicrostructure(options, *run.pmesh, MPI_COMM_WORLD, &run.report);
     return run;
 }
 
-/** Generate with Options(conformal). */
-DriverRun Generate(mfem::Mesh& serial, bool conformal) {
-    return Generate(serial, Options(conformal));
+/** Generate on a partition of its own, for runs that are not compared element by element. */
+DriverRun Generate(mfem::Mesh& serial, const ms::MicrostructureOptions& options) {
+    return Generate(serial, options, ms::BuildSerialOrder(serial, MPI_COMM_WORLD));
+}
+
+/** Generate with Options(conformal) on the given partition. */
+DriverRun Generate(mfem::Mesh& serial, bool conformal, const ms::SerialOrder& order) {
+    return Generate(serial, Options(conformal), order);
 }
 
 /** Mesh volume, integrated exactly (the Jacobian of a trilinear hex is tri-quadratic). */
@@ -248,8 +260,8 @@ TEST(DriverConformal, HexBox) {
     mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(12, 12, 12, mfem::Element::HEXAHEDRON);
     const ms::SerialOrder order = ms::BuildSerialOrder(serial, MPI_COMM_WORLD);
     std::unique_ptr<mfem::ParMesh> input = ms::MakeParMesh(MPI_COMM_WORLD, serial, order);
-    DriverRun plain = Generate(serial, false);
-    DriverRun fitted = Generate(serial, true);
+    DriverRun plain = Generate(serial, false, order);
+    DriverRun fitted = Generate(serial, true, order);
     const ms::GenerationReport& r = fitted.report;
     EXPECT_FALSE(plain.report.ran_conformal);
     EXPECT_EQ(MovedVertices(*plain.pmesh, *input), 0);
@@ -294,7 +306,7 @@ TEST(DriverConformal, TetBox) {
     mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(6, 6, 6, mfem::Element::TETRAHEDRON);
     const ms::SerialOrder order = ms::BuildSerialOrder(serial, MPI_COMM_WORLD);
     std::unique_ptr<mfem::ParMesh> input = ms::MakeParMesh(MPI_COMM_WORLD, serial, order);
-    DriverRun fitted = Generate(serial, true);
+    DriverRun fitted = Generate(serial, true, order);
     int marked = 0;
     EXPECT_EQ(MonoDefChanges(*fitted.pmesh, *input, marked), 0);
     EXPECT_GT(marked, 0);
@@ -400,7 +412,7 @@ TEST(DriverConformal, PassthroughPlate) {
     ms::MicrostructureOptions options = Options(true);
     options.mesh.active_attributes = {1};
     options.mesh.passthrough_attributes = {{2, 2}};
-    DriverRun run = Generate(serial, options);
+    DriverRun run = Generate(serial, options, order);
     CheckFit("passthrough plate", run, ms::MESH_QUALITY_FLOOR_HEX, 1.0);
     const int plate = run.result.num_grains; // the passthrough grain comes last
     int wrong_grain = 0;

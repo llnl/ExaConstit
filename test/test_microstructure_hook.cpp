@@ -30,8 +30,11 @@
 
 #include "mfem.hpp"
 
+#include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -58,6 +61,60 @@ int Rank() {
     int r = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &r);
     return r;
+}
+
+/**
+ * @brief Serial element number of each local element of `pmesh`, found from its center
+ *
+ * @param serial The serial mesh `pmesh` was distributed from
+ * @param pmesh A distributed copy of `serial` (any partition)
+ * @return For each local element of `pmesh`, the number of the element of `serial` with the
+ *         same center, or -1 if there is none (counted as a mismatch by the caller rather than
+ *         thrown, so no rank leaves the test before the collective calls that follow)
+ *
+ * @details Lets two distributed copies of one mesh be compared element by element even when
+ * they were split differently: the partitioner (METIS) is free to cut the same mesh differently
+ * from one call to the next, and does so on some machines. Centers are compared on a 1e-9 grid,
+ * far finer than the element size of the meshes used here, so every center is distinct.
+ */
+std::vector<int> SerialIds(mfem::Mesh& serial, mfem::ParMesh& pmesh) {
+    const auto key = [](const mfem::Vector& c) {
+        return std::array<long long, 3>{std::llround(c(0) * 1e9),
+                                        std::llround(c(1) * 1e9),
+                                        std::llround(c(2) * 1e9)};
+    };
+    std::map<std::array<long long, 3>, int> serial_id;
+    mfem::Vector center(3);
+    for (int e = 0; e < serial.GetNE(); ++e) {
+        serial.GetElementCenter(e, center);
+        serial_id[key(center)] = e;
+    }
+    std::vector<int> ids(static_cast<std::size_t>(pmesh.GetNE()));
+    for (int e = 0; e < pmesh.GetNE(); ++e) {
+        pmesh.GetElementCenter(e, center);
+        const auto found = serial_id.find(key(center));
+        ids[static_cast<std::size_t>(e)] = (found != serial_id.end()) ? found->second : -1;
+    }
+    return ids;
+}
+
+/**
+ * @brief A per-element value of a distributed mesh, gathered onto every rank in serial order
+ *
+ * @param ids SerialIds() of the distributed mesh (elements with id -1 are left out)
+ * @param value Value of each local element (positive)
+ * @param num_serial Number of elements of the serial mesh
+ * @return The value of every serial element (0 where no rank had the element). Collective.
+ */
+std::vector<int> GatherBySerialId(const std::vector<int>& ids, const int* value, int num_serial) {
+    std::vector<int> all(static_cast<std::size_t>(num_serial), 0);
+    for (std::size_t e = 0; e < ids.size(); ++e) {
+        if (ids[e] >= 0) {
+            all[static_cast<std::size_t>(ids[e])] = value[e];
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, all.data(), num_serial, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+    return all;
 }
 
 /** @brief Scratch directory of this rank count, created on first use (all ranks) */
@@ -323,10 +380,11 @@ TEST(microstructure_hook, refusals) {
 // GenerateMicrostructure call produces on the same mesh: same grain ID on every local element
 // and, in every quadrature point's state variables (components 9..12, ori_state_var_loc = 9),
 // the bit-identical unit quaternion of that element's grain. The comparison mesh is built the way
-// makeMesh builds an auto mesh (MakeAutoHexMesh, ExaConstit boundary attributes, METIS partition
-// through ParMesh(comm, mesh), order-1 Nodes from SetCurvature(1)), so both see the same mesh,
-// the same Nodes and the same partition, and the generator, which works in place on the mesh it
-// is given, must give bit-identical results.
+// makeMesh builds an auto mesh (MakeAutoHexMesh, ExaConstit boundary attributes, order-1 Nodes
+// from SetCurvature(1)), so both see the same mesh and the same Nodes. Both are partitioned with
+// METIS, but two METIS calls may split the mesh differently (they do on some machines), so the
+// elements are matched by their centers and compared in serial order on every rank. The
+// generator's labels do not depend on the partition, so the results must be bit-identical.
 TEST(microstructure_hook, simulation_state_matches_direct_generation) {
     ExaOptions options = ParseDeck(MakeDeck(InlineHook()));
     ASSERT_TRUE(options.validate());
@@ -350,15 +408,23 @@ TEST(microstructure_hook, simulation_state_matches_direct_generation) {
     ASSERT_TRUE(options.materials[0].grain_info.has_value());
     EXPECT_EQ(options.materials[0].grain_info->num_grains, direct.num_grains);
 
-    // Grain IDs element by element (local element order is the same on both meshes)
-    ASSERT_EQ(sim.GetMesh()->GetNE(), pmesh.GetNE());
+    // Grain IDs element by element, gathered in serial order from both meshes
+    const int num_serial = serial.GetNE();
+    const std::vector<int> sim_ids = SerialIds(serial, *sim.GetMesh());
+    const std::vector<int> direct_ids = SerialIds(serial, pmesh);
     const double* grains = sim.GetGrains()->HostRead();
-    const int* direct_grain = direct.element_grain.HostRead();
-    int wrong_grains = 0;
-    for (int e = 0; e < pmesh.GetNE(); ++e) {
-        wrong_grains += (static_cast<int>(grains[e]) == direct_grain[e]) ? 0 : 1;
+    std::vector<int> sim_grain(sim_ids.size());
+    for (std::size_t e = 0; e < sim_ids.size(); ++e) {
+        sim_grain[e] = static_cast<int>(grains[e]);
         // After construction the element attributes are region IDs (one region here)
-        EXPECT_EQ(sim.GetMesh()->GetAttribute(e), 1);
+        EXPECT_EQ(sim.GetMesh()->GetAttribute(static_cast<int>(e)), 1);
+    }
+    const std::vector<int> sim_all = GatherBySerialId(sim_ids, sim_grain.data(), num_serial);
+    const std::vector<int> direct_all =
+        GatherBySerialId(direct_ids, direct.element_grain.HostRead(), num_serial);
+    int wrong_grains = 0;
+    for (int e = 0; e < num_serial; ++e) {
+        wrong_grains += (sim_all[e] > 0 && sim_all[e] == direct_all[e]) ? 0 : 1;
     }
     EXPECT_EQ(wrong_grains, 0);
 
@@ -376,7 +442,12 @@ TEST(microstructure_hook, simulation_state_matches_direct_generation) {
         const int points_per_element = state->Size() / vdim / num_elements;
         const double* data = state->HostRead();
         for (int element = 0; element < num_elements; ++element) {
-            const int grain = direct_grain[local_to_global[element]];
+            const int id = sim_ids[local_to_global[element]];
+            const int grain = (id >= 0) ? direct_all[static_cast<std::size_t>(id)] : 0;
+            if (grain < 1) {
+                wrong_quats += points_per_element; // element not matched (counted above too)
+                continue;
+            }
             const double* q = &direct.grain_quat[static_cast<std::size_t>(4 * (grain - 1))];
             for (int point = 0; point < points_per_element; ++point) {
                 const double* s = data +

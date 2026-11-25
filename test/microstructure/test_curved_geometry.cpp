@@ -909,7 +909,10 @@ TEST(CurvedGeometry, ParaViewHighOrderForCurvedMesh) {
         }
         return g;
     };
+    // Each mesh is partitioned on its own, so the two can split the cube differently (METIS
+    // differs between machines): each piece is checked against its own mesh's element count
     const long ne = pcurved->GetNE();
+    const long ne_straight = pstraight->GetNE();
 
     ms::WriteParaView(*pcurved, grains(*pcurved), {}, dir / "curved");
     auto sizes = PieceSizes(dir / "curved");
@@ -918,8 +921,8 @@ TEST(CurvedGeometry, ParaViewHighOrderForCurvedMesh) {
 
     ms::WriteParaView(*pstraight, grains(*pstraight), {}, dir / "straight");
     sizes = PieceSizes(dir / "straight");
-    EXPECT_EQ(sizes[0], 8 * ne);
-    EXPECT_EQ(sizes[1], ne);
+    EXPECT_EQ(sizes[0], 8 * ne_straight);
+    EXPECT_EQ(sizes[1], ne_straight);
 
     ms::WriteParaView(*pcurved, grains(*pcurved), {}, dir / "forced_linear", 1);
     sizes = PieceSizes(dir / "forced_linear");

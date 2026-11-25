@@ -47,6 +47,16 @@ std::unique_ptr<mfem::ParMesh> Distribute(mfem::Mesh& serial) {
     return ms::MakeParMesh(MPI_COMM_WORLD, serial, order);
 }
 
+/**
+ * Distributes `serial` over MPI_COMM_WORLD with a given partition (collective). Meshes with the
+ * same elements in the same serial order and the same partition have the same local elements in
+ * the same local order, so their per-element results can be compared index by index. Two METIS
+ * calls give no such promise: on some machines the two meshes would be split differently.
+ */
+std::unique_ptr<mfem::ParMesh> Distribute(mfem::Mesh& serial, const ms::SerialOrder& order) {
+    return ms::MakeParMesh(MPI_COMM_WORLD, serial, order);
+}
+
 /** Bitwise equality of seed positions and source ids. */
 void ExpectSameSeeds(const ms::SeedSet& a, const ms::SeedSet& b) {
     ASSERT_EQ(a.Size(), b.Size());
@@ -178,7 +188,8 @@ TEST(StraightSided, SameSeedsAsWithoutNodes) {
 // equidistant from two seeds could then change grain, so the labels are required to agree on at
 // least 99% of the elements (counted over all ranks); in practice all agree, and the measured
 // fraction is printed. The caller's mesh keeps its Nodes, and the bulged mesh is still labeled
-// as curved (its seed sampling box reaches into the bulge).
+// as curved (its seed sampling box reaches into the bulge). All meshes of one element type share
+// the plain mesh's partition, so local element e is the same element on each of them.
 TEST(StraightSided, SameSeedsAndLabelsAsWithoutNodes) {
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -187,14 +198,15 @@ TEST(StraightSided, SameSeedsAndLabelsAsWithoutNodes) {
     options.seeds.rng_seed = 3;
     for (const auto type : kTypes) {
         mfem::Mesh plain = UnitCube(4, type);
-        auto pplain = Distribute(plain);
+        const ms::SerialOrder partition = ms::BuildSerialOrder(plain, MPI_COMM_WORLD);
+        auto pplain = Distribute(plain, partition);
         ms::GenerationReport plain_report;
         const ms::MicrostructureResult reference = ms::GenerateMicrostructure(
             options, *pplain, MPI_COMM_WORLD, &plain_report);
         for (int order = 1; order <= 2; ++order) {
             mfem::Mesh serial = UnitCube(4, type);
             serial.SetCurvature(order);
-            auto pmesh = Distribute(serial);
+            auto pmesh = Distribute(serial, partition);
             ms::GenerationReport report; ///< the driver's report
             const ms::MicrostructureResult result = ms::GenerateMicrostructure(
                 options, *pmesh, MPI_COMM_WORLD, &report);
