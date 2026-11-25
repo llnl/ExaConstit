@@ -502,8 +502,8 @@ private:
      *   and <basename>_<cycle>/, one HDF5 file per rank with the mesh and every field
      *   (Conduit Mesh Blueprint);
      * - ADIOS2 (MFEM built with ADIOS2): <basename>.bp.
-     * Formats that MFEM was built without are skipped here; the option checks stop a run asking
-     * for one of them earlier.
+     * Formats that MFEM was built without are skipped; reading the options already turned them
+     * off with a note.
      */
     std::vector<std::string> CreateDataCollections(const ExaOptions& options,
                                                    mfem::ParMesh* mesh,
