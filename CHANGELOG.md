@@ -16,6 +16,8 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - `[PostProcessing] output_format = "hdf5"`: all volume averages, volume statistics and histograms, user function averages / integrals and surface quantities of a run in one file, `post_processing.hdf5`, written with Conduit (needs Axom). Each text file is a group and each text column a dataset; a restarted run removes the rows written after its checkpoint, so no step is repeated. `scripts/postprocessing/read_post_processing.py` reads it (h5py).
 - Batched UMATs: `interface = "batched"` in `[Materials.Model.UMAT]` calls the UMAT once per region with all of its points (`UmatBatchFunction` in `src/umats/userumat.h`: the UMAT arguments with `NPTS` first and a last `NPTS` dimension on the arrays), in the run's memory space, so a GPU-capable UMAT runs on the GPU and a CPU one can use OpenMP. Examples in C++ and Fortran in `examples/umat_batched`.
 - `thread_safe = true` in `[Materials.Model.UMAT]` runs standard (per-point) UMAT calls in an OpenMP loop.
+- `examples/user_classes/my_crystal_initial_state.cpp`: an `initialize_function` class that starts an ExaCMech material from a non-uniform slip system hardness (a hardened surface layer, or a per-grain log-normal scatter), finding the slots through `Context::state_variables` (the material's `SimulationState::GetQuadratureFunctionStatePairs` list).
+- `conduit = true` in `[Visualizations]`: visualization output in the Conduit Mesh Blueprint format (`mfem::ConduitDataCollection`, HDF5), for VisIt. Each output step writes one file per MPI rank with the mesh and every field, plus a root file, instead of VisIt's separate mesh and field files on every rank. Needs MFEM built with Conduit; the install scripts now build HDF5 and Conduit before MFEM and enable it.
 
 ### Changed
 - The UMAT model prepares the UMAT arguments and handles its results in device kernels (shared `GradCalc` and new `utilities/kinematics_kernels.hpp`), so GPU runs only copy data for standard (per-point) UMAT calls. `DFGRD0` / `DFGRD1` are computed exactly from the beginning-of-step and current nodes every step instead of from stored reference shape gradients, and the per-point reference shape gradient copy is gone.
@@ -31,6 +33,8 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 
 ### Fixed
 - `load_strategy = "lazy_load"` never loaded the UMAT library, so runs stopped with "UMAT function not available"; with `load_on_setup`, a point asking for a smaller time step left the library loaded.
+- Visualization output hung at startup in multi-material runs when an MPI rank owned no element of a material: that material's output spaces, built collectively, were only built on the ranks owning its elements.
+- `conduit` in `[Visualizations]` was accepted but never read, so it had no effect; it is now read, and a run asking for it stops at startup if MFEM was built without Conduit. Likewise `adios2 = true` now stops the run if MFEM was built without ADIOS2, instead of writing nothing.
 - The `Crystal Orientations` visualization field divided the quaternions by their squared length instead of their length, so they were not unit quaternions.
 - Enabling the `all_state` projection crashed (its vector size was unknown when the visualization fields were created).
 - Installed headers kept no directory structure, so headers including e.g. `sim_state/simulation_state.hpp` could not be used from an install.

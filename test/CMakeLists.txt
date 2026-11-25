@@ -279,7 +279,24 @@ if(ENABLE_AXOM)
 
     # Restart outputs (a short case of test_restart_runs.py, part of the default suite):
     # checkpoints go inside the run's output folder, and restarts keep the visualization files
-    # written before them (ParaView and VisIt, also restarting from an earlier checkpoint)
+    # written before them (ParaView and VisIt, and Conduit when MFEM has it; also restarting
+    # from an earlier checkpoint)
+    # The Conduit files are read with h5py
+    set(_restart_outputs_conduit "")
+    if(MFEM_USE_CONDUIT)
+        execute_process(COMMAND ${PYTHON_EXECUTABLE} -c "import h5py"
+                        RESULT_VARIABLE _restart_outputs_h5py OUTPUT_QUIET ERROR_QUIET)
+        if(_restart_outputs_h5py EQUAL 0)
+            set(_restart_outputs_conduit "--conduit")
+            message(STATUS "test_restart_outputs: checking the Conduit visualization output")
+        else()
+            message(STATUS "test_restart_outputs: no h5py for ${PYTHON_EXECUTABLE}, so the "
+                           "Conduit visualization output is not checked")
+        endif()
+    else()
+        message(STATUS "test_restart_outputs: MFEM has no Conduit, so the Conduit "
+                       "visualization output is not checked")
+    endif()
     set(_restart_outputs_np 2)
     if(_restart_outputs_np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
         set(_restart_outputs_np ${EXACONSTIT_TEST_MAX_MPI_TASKS})
@@ -291,6 +308,7 @@ if(ENABLE_AXOM)
     add_test(NAME test_restart_outputs
              COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/test_restart_runs.py
                      --cases outputs
+                     ${_restart_outputs_conduit}
                      --nxyz 4
                      --np ${_restart_outputs_np}
                      --always-mpiexec
