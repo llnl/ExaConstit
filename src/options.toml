@@ -810,11 +810,13 @@ grain_file = "grains.txt"
     # rank. The files go in the folder <basename>_conduit next to the other formats;
     # open its <basename>_<step>.root files in VisIt (VisIt groups them into a time
     # series). Needs MFEM built with Conduit (MFEM_USE_CONDUIT; the install
-    # scripts do this); otherwise a run with conduit = true stops at startup.
+    # scripts do this by default); otherwise conduit = true is skipped with a note
+    # and only the other enabled formats are written.
     conduit = false
 
     # ADIOS2 format (high-performance I/O)
-    # Good for: very large simulations, supercomputers
+    # Good for: very large simulations, supercomputers. Needs MFEM built with ADIOS2
+    # (MFEM_USE_ADIOS2); otherwise adios2 = true is skipped with a note.
     adios2 = false
     
     # ===== Output Control =====

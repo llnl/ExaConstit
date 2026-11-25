@@ -418,6 +418,23 @@ VisualizationOptions VisualizationOptions::from_toml(const toml::value& toml_inp
         options.adios2 = toml::find<bool>(toml_input, "adios2");
     }
 
+    // Conduit and ADIOS2 output are optional parts of MFEM: without them the run goes on with
+    // the other formats and says so
+#if !defined(MFEM_USE_CONDUIT)
+    if (options.conduit) {
+        INFO_0_OPT("Note: [Visualizations] conduit = true is skipped: MFEM was built without "
+                   "Conduit (MFEM_USE_CONDUIT), so no Conduit files are written");
+        options.conduit = false;
+    }
+#endif
+#if !defined(MFEM_USE_ADIOS2)
+    if (options.adios2) {
+        INFO_0_OPT("Note: [Visualizations] adios2 = true is skipped: MFEM was built without "
+                   "ADIOS2 (MFEM_USE_ADIOS2), so no ADIOS2 files are written");
+        options.adios2 = false;
+    }
+#endif
+
     if (toml_input.contains("steps") || toml_input.contains("output_frequency")) {
         // Support both naming conventions
         const auto& freq_key = toml_input.contains("steps") ? "steps" : "output_frequency";
@@ -447,20 +464,6 @@ bool VisualizationOptions::validate() const {
                       "\"quadrature\"");
         return false;
     }
-#if !defined(MFEM_USE_CONDUIT)
-    if (conduit) {
-        WARNING_0_OPT("Error: [Visualizations] conduit = true needs MFEM built with Conduit "
-                      "(MFEM_USE_CONDUIT). Rebuild MFEM with Conduit or use another format.");
-        return false;
-    }
-#endif
-#if !defined(MFEM_USE_ADIOS2)
-    if (adios2) {
-        WARNING_0_OPT("Error: [Visualizations] adios2 = true needs MFEM built with ADIOS2 "
-                      "(MFEM_USE_ADIOS2). Rebuild MFEM with ADIOS2 or use another format.");
-        return false;
-    }
-#endif
     return true;
 }
 

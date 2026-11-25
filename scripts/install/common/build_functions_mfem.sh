@@ -187,11 +187,6 @@ build_mfem() {
     -Dcamp_DIR="${CAMP_ROOT}/lib/cmake/camp"
     -DMFEM_USE_OPENMP="${OPENMP_ON}"
     -DMFEM_USE_ZLIB=YES
-    # Conduit, for the Conduit Mesh Blueprint visualization output ([Visualizations]
-    # conduit = true). build_hdf5 and build_conduit run before build_mfem.
-    -DMFEM_USE_CONDUIT=YES
-    -DCONDUIT_DIR="${CONDUIT_ROOT}"
-    -DHDF5_DIR="${HDF5_ROOT}"
     -DCMAKE_INSTALL_PREFIX=../install_${BUILD_SUFFIX}/
     -DCMAKE_CXX_STANDARD="${CMAKE_CXX_STANDARD}"
     -DCMAKE_C_COMPILER="${CMAKE_C_COMPILER}"
@@ -199,6 +194,22 @@ build_mfem() {
     -DPYTHON_EXECUTABLE="${PYTHON_EXECUTABLE}"
     -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
   )
+
+  # Conduit, for the Conduit Mesh Blueprint visualization output ([Visualizations]
+  # conduit = true); build_hdf5 and build_conduit run before build_mfem. Optional:
+  # MFEM_USE_CONDUIT=OFF builds MFEM without it (Conduit is still built, for Axom), and
+  # runs asking for Conduit output then write only their other enabled formats. Only an
+  # explicit OFF turns it off; NO is passed on OFF so a reused build directory forgets an
+  # earlier YES.
+  if [ "${MFEM_USE_CONDUIT:-ON}" != "OFF" ]; then
+    CMAKE_ARGS+=(
+      -DMFEM_USE_CONDUIT=YES
+      -DCONDUIT_DIR="${CONDUIT_ROOT}"
+      -DHDF5_DIR="${HDF5_ROOT}"
+    )
+  else
+    CMAKE_ARGS+=(-DMFEM_USE_CONDUIT=NO)
+  fi
 
   if [ "${BUILD_TYPE}" = "cpu" ]; then
     CMAKE_ARGS+=(
