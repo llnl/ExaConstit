@@ -90,9 +90,15 @@ grain_file = "grains.txt"
 # they need by name (cauchy_stress, def_grad, state_vars, a named state variable, coords,
 # ...) and get it as plain arrays; the header lists every name, and an unknown name stops
 # the run with the list of names the material has. variant (optional, default "") is
-# handed to the factory, so one factory can make several classes. Two beginner examples,
-# with build and options instructions, are in examples/user_classes. A post-processing
-# entry given as a table takes its name from the variant when name is not given.
+# handed to the factory, so one factory can make several classes. Every call also gets the
+# material's named state variables with their slots (Context::state_variables, the same
+# list as SimulationState::GetQuadratureFunctionStatePairs), so an initialize_function can
+# find, for example, ExaCMech's "hardness" or "quats" and set them point by point. Three
+# beginner examples, with build and options instructions, are in examples/user_classes:
+# my_output.cpp (an output quantity), my_state_vars.cpp (naming and starting a UMAT's
+# state variables) and my_crystal_initial_state.cpp (a non-uniform starting hardness for
+# an ExaCMech material, from position or per grain). A post-processing entry given as a
+# table takes its name from the variant when name is not given.
 
 # =====================================
 # MATERIAL DEFINITIONS

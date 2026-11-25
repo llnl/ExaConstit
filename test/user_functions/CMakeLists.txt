@@ -21,8 +21,10 @@ set_target_properties(test_user_functions PROPERTIES
 # exaconstit_user.hpp (no ExaConstit, MFEM or MPI headers or settings). The beginner examples of
 # user classes (examples/user_classes) are built the same way, so they keep compiling.
 add_library(test_user_classes SHARED test_user_classes.cpp)
-add_library(example_user_classes SHARED ${CMAKE_SOURCE_DIR}/examples/user_classes/my_output.cpp
-                                        ${CMAKE_SOURCE_DIR}/examples/user_classes/my_state_vars.cpp)
+add_library(example_user_classes SHARED
+            ${CMAKE_SOURCE_DIR}/examples/user_classes/my_output.cpp
+            ${CMAKE_SOURCE_DIR}/examples/user_classes/my_state_vars.cpp
+            ${CMAKE_SOURCE_DIR}/examples/user_classes/my_crystal_initial_state.cpp)
 foreach(_uf_target test_user_classes example_user_classes)
     target_include_directories(${_uf_target} PRIVATE ${HEADER_INCLUDE_DIR})
     set_target_properties(${_uf_target} PROPERTIES
@@ -135,6 +137,48 @@ foreach(_uf_form success class_success)
                          NUM_MPI_TASKS     ${_np}
                          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${_uf_form})
             set_tests_properties(${_uf_test} PROPERTIES RESOURCE_LOCK user_functions_${_uf_form})
+        endif()
+    endforeach()
+endforeach()
+
+# ------------------------------------------------------------------------------------------------
+# The ExaCMech example (examples/user_classes/my_crystal_initial_state.cpp) sets the starting
+# hardness it describes, for each variant (in-process check, as above)
+# ------------------------------------------------------------------------------------------------
+blt_add_executable(NAME       test_example_crystal_state
+                   SOURCES    test_example_crystal_state.cpp
+                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
+                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+set_target_properties(test_example_crystal_state PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(test_example_crystal_state example_user_classes)
+# Grain per element of the 5x5x5 auto mesh (x fastest, then y, then z): (ix + iy + iz) mod 3 + 1,
+# so each of the 3 grains spreads through the whole cube and, on 2 ranks, over both of them
+set(EXAMPLE_GRAIN_FILE ${CMAKE_CURRENT_BINARY_DIR}/grains_three.txt)
+set(_uf_ex_grains "")
+foreach(_iz RANGE 4)
+    foreach(_iy RANGE 4)
+        foreach(_ix RANGE 4)
+            math(EXPR _uf_ex_grain "(${_ix} + ${_iy} + ${_iz}) % 3 + 1")
+            string(APPEND _uf_ex_grains "${_uf_ex_grain}\n")
+        endforeach()
+    endforeach()
+endforeach()
+file(WRITE ${EXAMPLE_GRAIN_FILE} "${_uf_ex_grains}")
+foreach(EXAMPLE_VARIANT hardened_layer grain_scatter)
+    set(_uf_ex_dir ${CMAKE_CURRENT_BINARY_DIR}/example_${EXAMPLE_VARIANT})
+    file(MAKE_DIRECTORY ${_uf_ex_dir})
+    configure_file(example_crystal_state.toml.in ${_uf_ex_dir}/example.toml.in @ONLY)
+    file(GENERATE OUTPUT ${_uf_ex_dir}/example.toml INPUT ${_uf_ex_dir}/example.toml.in)
+    foreach(_np 1 2)
+        if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+            set(_uf_test test_user_classes_example_${EXAMPLE_VARIANT}_np${_np})
+            blt_add_test(NAME              ${_uf_test}
+                         COMMAND           test_example_crystal_state
+                                           ${_uf_ex_dir}/example.toml ${EXAMPLE_VARIANT}
+                         NUM_MPI_TASKS     ${_np}
+                         WORKING_DIRECTORY ${_uf_ex_dir})
+            set_tests_properties(${_uf_test} PROPERTIES
+                                 RESOURCE_LOCK user_classes_example_${EXAMPLE_VARIANT})
         endif()
     endforeach()
 endforeach()
