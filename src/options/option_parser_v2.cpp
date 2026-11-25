@@ -6,6 +6,7 @@
 #include "mfem.hpp"
 
 #include "ECMech_cases.h"
+#include "ECMech_const.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <sstream>
 
 #include "TOML_Reader/toml.hpp"
 
@@ -40,12 +42,55 @@ void apply_exacmech_grain_defaults(MaterialOptions& material) {
     }
 }
 
+/**
+ * @brief State variables of an ExaCMech material: count from the model, starting values ignored
+ *
+ * @param material Material to complete (nothing is done for other models or an unknown
+ *                 ExaCMech model, which the material checks report)
+ *
+ * @details ExaCMech sets the starting value of every state variable itself, from the material
+ * properties (ExaCMechModel::InitStateVars), except the orientations, which come from the
+ * [Materials.Grain] table. Values from the options file (floc / values) would therefore never
+ * be used, so they are not needed: num_vars defaults to the count the model requires (without
+ * the orientations), and the starting values are zeros that ExaCMech overwrites. Values given
+ * anyway are ignored, with a note saying so. A user initialize_function runs after ExaCMech's
+ * initialization, and is how a run starts from other values.
+ */
+void apply_exacmech_state_var_defaults(MaterialOptions& material) {
+    if (material.mech_type != MechType::EXACMECH || !material.model.exacmech) {
+        return;
+    }
+    auto index_map = ecmech::modelParamIndexMap(material.model.exacmech->shortcut);
+    if (index_map["num_hist"] == 0) {
+        return;
+    }
+    // ExaCMech's history variables without the 4 quaternion slots, plus ExaConstit's internal
+    // energy and relative volume
+    const int required = static_cast<int>(index_map["num_hist"]) - 4 + ecmech::ne + 1;
+    auto& state_vars = material.state_vars;
+    if (state_vars.num_vars == 0) {
+        state_vars.num_vars = required;
+    }
+    if (!state_vars.state_file.empty() || !state_vars.initial_values.empty()) {
+        std::ostringstream note;
+        note << "Note: material " << material.material_name << " uses ExaCMech, which sets its "
+             << "own starting state variables; the [Materials.State_Vars] floc / values are "
+             << "ignored (an initialize_function can change the starting values)";
+        INFO_0_OPT(note.str());
+    }
+    state_vars.state_file.clear();
+    // num_vars zeros (a wrong num_vars given in the options is then reported by the material
+    // checks with the count the model requires)
+    state_vars.initial_values.assign(static_cast<size_t>(std::max(state_vars.num_vars, 0)), 0.0);
+}
+
 void finalize_material_options(ExaOptions& options) {
     int max_grains = -1;
     int index = 0;
 
     for (auto& mat : options.materials) {
         apply_exacmech_grain_defaults(mat);
+        apply_exacmech_state_var_defaults(mat);
 
         // Grain info (if crystal plasticity)
         if (mat.grain_info.has_value()) {
@@ -1133,7 +1178,11 @@ void ExaOptions::print_material_options() const {
         std::cout << "    Number of properties: " << mat.properties.num_props << "\n";
 
         // State variables
-        std::cout << "    State variables file: " << mat.state_vars.state_file << "\n";
+        if (!mat.state_vars.state_file.empty()) {
+            std::cout << "    State variables file: " << mat.state_vars.state_file << "\n";
+        } else if (mat.mech_type == MechType::EXACMECH) {
+            std::cout << "    State variables: starting values set by ExaCMech\n";
+        }
         std::cout << "    Number of state variables: " << mat.state_vars.num_vars << "\n";
         const auto& vars = mat.state_vars;
         if (!vars.register_function.empty() || !vars.initialize_function.empty() ||

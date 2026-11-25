@@ -21,8 +21,10 @@ set_target_properties(test_user_functions PROPERTIES
 # exaconstit_user.hpp (no ExaConstit, MFEM or MPI headers or settings). The beginner examples of
 # user classes (examples/user_classes) are built the same way, so they keep compiling.
 add_library(test_user_classes SHARED test_user_classes.cpp)
-add_library(example_user_classes SHARED ${CMAKE_SOURCE_DIR}/examples/user_classes/my_output.cpp
-                                        ${CMAKE_SOURCE_DIR}/examples/user_classes/my_state_vars.cpp)
+add_library(example_user_classes SHARED
+            ${CMAKE_SOURCE_DIR}/examples/user_classes/my_output.cpp
+            ${CMAKE_SOURCE_DIR}/examples/user_classes/my_state_vars.cpp
+            ${CMAKE_SOURCE_DIR}/examples/user_classes/my_crystal_initial_state.cpp)
 foreach(_uf_target test_user_classes example_user_classes)
     target_include_directories(${_uf_target} PRIVATE ${HEADER_INCLUDE_DIR})
     set_target_properties(${_uf_target} PROPERTIES
@@ -135,6 +137,82 @@ foreach(_uf_form success class_success)
                          NUM_MPI_TASKS     ${_np}
                          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${_uf_form})
             set_tests_properties(${_uf_test} PROPERTIES RESOURCE_LOCK user_functions_${_uf_form})
+        endif()
+    endforeach()
+endforeach()
+
+# ------------------------------------------------------------------------------------------------
+# The ExaCMech example (examples/user_classes/my_crystal_initial_state.cpp) sets the starting
+# hardness it describes, for each variant, and so does the function form (DoubleExaCMechHardness
+# of libtest_user_functions, variant "doubled"), after ExaCMech's initialization (in-process
+# check, as above)
+# ------------------------------------------------------------------------------------------------
+blt_add_executable(NAME       test_example_crystal_state
+                   SOURCES    test_example_crystal_state.cpp
+                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
+                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+set_target_properties(test_example_crystal_state PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(test_example_crystal_state example_user_classes test_user_functions)
+# Grain per element of the 5x5x5 auto mesh (x fastest, then y, then z): (ix + iy + iz) mod 3 + 1,
+# so each of the 3 grains spreads through the whole cube and, on 2 ranks, over both of them
+set(EXAMPLE_GRAIN_FILE ${CMAKE_CURRENT_BINARY_DIR}/grains_three.txt)
+set(_uf_ex_grains "")
+foreach(_iz RANGE 4)
+    foreach(_iy RANGE 4)
+        foreach(_ix RANGE 4)
+            math(EXPR _uf_ex_grain "(${_ix} + ${_iy} + ${_iz}) % 3 + 1")
+            string(APPEND _uf_ex_grains "${_uf_ex_grain}\n")
+        endforeach()
+    endforeach()
+endforeach()
+file(WRITE ${EXAMPLE_GRAIN_FILE} "${_uf_ex_grains}")
+# Variants: the example's two classes, the function form, and hardened_layer again with a state
+# variable file that must be ignored (hardened_layer_floc); wrong_num_vars must stop the run
+# with the count the model requires (a failure test, below)
+foreach(EXAMPLE_VARIANT hardened_layer grain_scatter doubled hardened_layer_floc wrong_num_vars)
+    set(EXAMPLE_STATE_VARS "")
+    if(EXAMPLE_VARIANT STREQUAL "doubled")
+        set(EXAMPLE_LIBRARY "${_uf_library}")
+        set(EXAMPLE_INITIALIZE "\"DoubleExaCMechHardness\"")
+    else()
+        set(EXAMPLE_LIBRARY "$<TARGET_FILE:example_user_classes>")
+        set(EXAMPLE_INITIALIZE
+            "{ factory = \"MakeMyCrystalState\", variant = \"hardened_layer\" }")
+        if(EXAMPLE_VARIANT STREQUAL "grain_scatter")
+            set(EXAMPLE_INITIALIZE
+                "{ factory = \"MakeMyCrystalState\", variant = \"grain_scatter\" }")
+        elseif(EXAMPLE_VARIANT STREQUAL "hardened_layer_floc")
+            string(CONCAT EXAMPLE_STATE_VARS
+                   "        floc = \"${EXACONSTIT_TEST_DATA_DIR}/state_cp_voce.txt\"\n"
+                   "        num_vars = 24")
+        elseif(EXAMPLE_VARIANT STREQUAL "wrong_num_vars")
+            set(EXAMPLE_STATE_VARS "        num_vars = 30")
+        endif()
+    endif()
+    set(_uf_ex_dir ${CMAKE_CURRENT_BINARY_DIR}/example_${EXAMPLE_VARIANT})
+    file(MAKE_DIRECTORY ${_uf_ex_dir})
+    configure_file(example_crystal_state.toml.in ${_uf_ex_dir}/example.toml.in @ONLY)
+    file(GENERATE OUTPUT ${_uf_ex_dir}/example.toml INPUT ${_uf_ex_dir}/example.toml.in)
+    if(EXAMPLE_VARIANT STREQUAL "wrong_num_vars")
+        # The real driver stops at the option checks (MPI_Abort; the test passes on the message)
+        blt_add_test(NAME              test_user_classes_example_wrong_num_vars
+                     COMMAND           $<TARGET_FILE:mechanics> -opt example.toml
+                     NUM_MPI_TASKS     1
+                     WORKING_DIRECTORY ${_uf_ex_dir})
+        set_tests_properties(test_user_classes_example_wrong_num_vars PROPERTIES
+                             PASS_REGULAR_EXPRESSION "provided: 30 and the model requires: 24")
+        continue()
+    endif()
+    foreach(_np 1 2)
+        if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+            set(_uf_test test_user_classes_example_${EXAMPLE_VARIANT}_np${_np})
+            blt_add_test(NAME              ${_uf_test}
+                         COMMAND           test_example_crystal_state
+                                           ${_uf_ex_dir}/example.toml ${EXAMPLE_VARIANT}
+                         NUM_MPI_TASKS     ${_np}
+                         WORKING_DIRECTORY ${_uf_ex_dir})
+            set_tests_properties(${_uf_test} PROPERTIES
+                                 RESOURCE_LOCK user_classes_example_${EXAMPLE_VARIANT})
         endif()
     endforeach()
 endforeach()
@@ -319,6 +397,7 @@ if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
     set(_uf_st_parallel_mesh "    type = \"parallel\"\n    floc = \"${_uf_st_mesh_prefix}\"")
 
     set(STATS_OUTPUT_FORMAT "text")
+    set(STATS_VISUALIZATIONS "    paraview = false")
     foreach(NUM_RANKS 2 1)
         if(NUM_RANKS EQUAL 1)
             set(STATS_MESH_TABLE "${_uf_st_auto_mesh}")
@@ -355,6 +434,52 @@ if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
                      ${CMAKE_CURRENT_BINARY_DIR}/statistics_np2 2)
     set_tests_properties(test_user_functions_statistics PROPERTIES
                          FIXTURES_REQUIRED user_functions_statistics_runs)
+
+    # The same 2-rank run with visualization output at every step, at the quadrature points
+    # (higher-order fields): VisIt and ParaView, and Conduit when MFEM was built with it.
+    # Material 2 has no elements on rank 0, which every format must handle (the region's output
+    # spaces are built on all ranks, and rank 0 writes an empty Conduit domain).
+    # check_conduit_output.py compares the Conduit files with the VisIt ones (needs h5py).
+    set(STATS_OUTPUT_FORMAT "text")
+    set(NUM_RANKS 2)
+    set(STATS_MESH_TABLE "${_uf_st_parallel_mesh}")
+    set(_uf_viz_conduit "false")
+    if(MFEM_USE_CONDUIT)
+        set(_uf_viz_conduit "true")
+        message(STATUS "test_user_functions_statistics_conduit: checking the Conduit output")
+    else()
+        message(STATUS "MFEM has no Conduit: test_user_functions_statistics_conduit is not added")
+    endif()
+    string(CONCAT STATS_VISUALIZATIONS "    steps = 1\n    visit = true\n    paraview = true\n"
+                                       "    conduit = ${_uf_viz_conduit}\n"
+                                       "    field_location = \"quadrature\"")
+    set(_uf_viz_dir ${CMAKE_CURRENT_BINARY_DIR}/statistics_viz_np2)
+    file(MAKE_DIRECTORY ${_uf_viz_dir})
+    configure_file(statistics.toml.in ${_uf_viz_dir}/statistics.toml.in @ONLY)
+    file(GENERATE OUTPUT ${_uf_viz_dir}/statistics.toml
+                  INPUT  ${_uf_viz_dir}/statistics.toml.in)
+    add_test(NAME    test_user_functions_statistics_viz_clean
+             COMMAND ${CMAKE_COMMAND} -E rm -rf ${_uf_viz_dir}/results)
+    set_tests_properties(test_user_functions_statistics_viz_clean PROPERTIES
+                         FIXTURES_SETUP user_functions_statistics_viz_clean)
+    blt_add_test(NAME              test_user_functions_statistics_viz_run
+                 COMMAND           $<TARGET_FILE:mechanics> -opt statistics.toml
+                 NUM_MPI_TASKS     2
+                 WORKING_DIRECTORY ${_uf_viz_dir})
+    set_tests_properties(test_user_functions_statistics_viz_run PROPERTIES
+                         FIXTURES_REQUIRED
+                         "user_functions_statistics_viz_clean;user_functions_statistics_mesh"
+                         FIXTURES_SETUP    user_functions_statistics_viz_run
+                         TIMEOUT 300)
+    if(MFEM_USE_CONDUIT)
+        add_test(NAME    test_user_functions_statistics_conduit
+                 COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_conduit_output.py
+                         ${_uf_viz_dir}/results/statistics_np2/visualizations statistics_np2 2
+                         region_2)
+        set_tests_properties(test_user_functions_statistics_conduit PROPERTIES
+                             FIXTURES_REQUIRED user_functions_statistics_viz_run)
+    endif()
+    set(STATS_VISUALIZATIONS "    paraview = false")
 
     # The same 2-rank run with output_format = "hdf5" (needs Axom): material 2 is only on
     # rank 1, so its rows reach rank 0's file only through the gather of FinishOutputStep().

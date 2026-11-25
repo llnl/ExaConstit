@@ -90,9 +90,15 @@ grain_file = "grains.txt"
 # they need by name (cauchy_stress, def_grad, state_vars, a named state variable, coords,
 # ...) and get it as plain arrays; the header lists every name, and an unknown name stops
 # the run with the list of names the material has. variant (optional, default "") is
-# handed to the factory, so one factory can make several classes. Two beginner examples,
-# with build and options instructions, are in examples/user_classes. A post-processing
-# entry given as a table takes its name from the variant when name is not given.
+# handed to the factory, so one factory can make several classes. Every call also gets the
+# material's named state variables with their slots (Context::state_variables, the same
+# list as SimulationState::GetQuadratureFunctionStatePairs), so an initialize_function can
+# find, for example, ExaCMech's "hardness" or "quats" and set them point by point. Three
+# beginner examples, with build and options instructions, are in examples/user_classes:
+# my_output.cpp (an output quantity), my_state_vars.cpp (naming and starting a UMAT's
+# state variables) and my_crystal_initial_state.cpp (a non-uniform starting hardness for
+# an ExaCMech material, from position or per grain). A post-processing entry given as a
+# table takes its name from the variant when name is not given.
 
 # =====================================
 # MATERIAL DEFINITIONS
@@ -134,14 +140,26 @@ grain_file = "grains.txt"
     # These track the material's history (plastic strain, damage, etc.)
     # Do NOT include the crystal orientations in num_vars or the values: they are added
     # automatically based on the [Materials.Grain] table
-    # For ExaCMech models, num_vars must match what the chosen model requires, which
-    # includes the internal energy and relative volume but not the quaternions
+    #
+    # ExaCMech models (like this example material): num_vars, floc and values are NOT
+    # needed, and the whole table can be left out unless you use the user functions
+    # below. ExaCMech sets the starting value of every state variable itself, from the
+    # material properties (the orientations come from the [Materials.Grain] table), so
+    # a floc or values given here is ignored (the run prints a note saying so).
+    # num_vars defaults to what the model requires, which includes the internal energy
+    # and the relative volume (current volume / initial volume) but not the
+    # quaternions; if you give it, it must equal that count. To start from other
+    # values, for example a hardness that varies in space, use an initialize_function
+    # (below): it runs after ExaCMech has set its starting values.
+    #
+    # Other models (UMATs): give num_vars and the starting values, in one of two ways
     [Materials.State_Vars]
-        # Option 1: Read initial values from file
-        floc = "state.txt"  # Path to state variables file
-        num_vars = 30       # Number of state variables
-        
-        # Option 2: Define initial values directly (usually zeros for virgin material)
+        # Option 1: Read initial values from file (UMATs only)
+        # floc = "state.txt"  # Path to state variables file
+        # num_vars = 30       # Number of state variables
+
+        # Option 2: Define initial values directly (UMATs only; usually zeros for
+        # virgin material)
         # values = [0.0, 0.0, 0.0, ...]  # Initial values (often all zeros)
 
         # ----- Optional user functions (any material model) -----
@@ -171,10 +189,11 @@ grain_file = "grains.txt"
         # register_function = { factory = "MakeMyStateVariables", variant = "names" }
         #
         # Function that sets the starting values of this material's state variables,
-        # point by point (for example an initial damage field). It writes the values at
-        # the beginning of the step ("state_var_beg"); ExaConstit copies them to the end
-        # of the step. It runs after the values above (values / floc) and, for ExaCMech,
-        # after ExaCMech's own initialization have been applied. It is not called when
+        # point by point (for example an initial damage field, or a hardness that varies
+        # in space). It writes the values at the beginning of the step
+        # ("state_var_beg"); ExaConstit copies them to the end of the step. It runs last:
+        # after the values above (values / floc) for UMATs, and after ExaCMech's own
+        # initialization for ExaCMech, so what it writes is the starting state. It is not called when
         # restarting from a checkpoint: the saved state is used instead.
         # initialize_function = "InitializeMyStateVariables"
         # or a class from a factory (see USER FUNCTIONS at the top of this file):
@@ -783,7 +802,17 @@ grain_file = "grains.txt"
     # Good for: ParaView software, widely supported
     # Recommended for most users
     paraview = true
-    
+
+    # Conduit format (Conduit Mesh Blueprint in HDF5 files)
+    # Good for: VisIt on large runs. Each output step writes one HDF5 file per MPI
+    # rank, holding the mesh and every field, plus one small root file; VisIt's
+    # native format writes a separate file for the mesh and for each field on each
+    # rank. The files go in the folder <basename>_conduit next to the other formats;
+    # open its <basename>_<step>.root files in VisIt (VisIt groups them into a time
+    # series). Needs MFEM built with Conduit (MFEM_USE_CONDUIT; the install
+    # scripts do this); otherwise a run with conduit = true stops at startup.
+    conduit = false
+
     # ADIOS2 format (high-performance I/O)
     # Good for: very large simulations, supercomputers
     adios2 = false

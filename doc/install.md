@@ -89,8 +89,8 @@ scripts/install/
 │   ├── build_functions.sh        # Loader that sources the files below
 │   ├── build_helpers.sh          # Logging, cloning, build-dir helpers
 │   ├── build_functions_common.sh # BLT, CAMP, RAJA, Umpire, CHAI
-│   ├── build_functions_mfem.sh   # Hypre, METIS, MFEM
-│   └── build_functions_exaconstit.sh # SNLS, ExaCMech, HDF5, Conduit, Axom, ExaConstit
+│   ├── build_functions_mfem.sh   # Hypre, METIS, MFEM (with Conduit)
+│   └── build_functions_exaconstit.sh # HDF5, Conduit, SNLS, ExaCMech, Axom, ExaConstit
 ├── configs/
 │   ├── cpu_intel_config.sh       # Intel compiler configuration
 │   ├── cpu_mac_config.sh         # macOS configuration
@@ -342,7 +342,8 @@ export CHAI_VER="v2025.12.0"
 # Standalone SNLS (batch solvers enabled)
 export SNLS_VER="v0.4.4"
 
-# Restart / checkpoint I/O (Axom Sidre and its dependencies)
+# Restart / checkpoint I/O (Axom Sidre and its dependencies); HDF5 and Conduit
+# also give MFEM its Conduit visualization output
 export HDF5_VER="hdf5_1.14.6"        # Stay on the 1.14 series
 export CONDUIT_VER="v0.9.7"
 export AXOM_VER="v0.14.0"
@@ -778,13 +779,13 @@ You'll need to manually build all dependencies first:
 3. **RAJA** (v2025.12.2)
 4. **Umpire** (v2025.12.0)
 5. **CHAI** (v2025.12.0)
-6. **Hypre** (v3.1.0)
-7. **METIS** (5.1.0)
-8. **MFEM** (`exaconstit-latest` branch of https://github.com/rcarson3/mfem for this development branch, tested with commit `733857e0292c167f63702bff1c23a63d0ac7cf9e`, MFEM v4.10 based; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`)
-9. **SNLS** (v0.4.4) - built with `USE_BATCH_SOLVERS=ON`
-10. **ExaCMech** (v0.4.3) - built against the standalone SNLS via `SNLS_DIR`
-11. **HDF5** (1.14.6) - serial, C library only
-12. **Conduit** (v0.9.7) - with MPI and HDF5
+6. **HDF5** (1.14.6) - serial, C library only
+7. **Conduit** (v0.9.7) - with MPI and HDF5
+8. **Hypre** (v3.1.0)
+9. **METIS** (5.1.0)
+10. **MFEM** (`exaconstit-latest` branch of https://github.com/rcarson3/mfem for this development branch, tested with commit `733857e0292c167f63702bff1c23a63d0ac7cf9e`, MFEM v4.10 based; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the Conduit visualization output (`[Visualizations] conduit = true`), which needs a fork commit newer than `733857e` (the one that makes `ConduitDataCollection` compile again and write ranks without elements); optional otherwise
+11. **SNLS** (v0.4.4) - built with `USE_BATCH_SOLVERS=ON`
+12. **ExaCMech** (v0.4.3) - built against the standalone SNLS via `SNLS_DIR`
 13. **Axom** (v0.14.0) - with Sidre (optional for ExaConstit; enabled when `AXOM_DIR` is given)
 
 See the `scripts/install/common/build_functions_*.sh` files for the exact build commands and CMake options.

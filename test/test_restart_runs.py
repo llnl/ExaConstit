@@ -36,10 +36,11 @@ Cases:
                restarted from its halfway checkpoint; the negative control runs here.
   empty_ranks  Short tension run on a 2-element mesh, so with more than 2 ranks every rank but
                two owns no elements. Covers checkpointing and restarting with empty ranks.
-  outputs      Short tension run with ParaView and VisIt output (not run by default; a short
-               ctest of its own): checkpoints are written inside the run's output folder, and
-               a restart (also from an earlier checkpoint) keeps the visualization files written
-               before it, ending with exactly the files of an uninterrupted run.
+  outputs      Short tension run with ParaView and VisIt output, and Conduit output with
+               --conduit (not run by default; a short ctest of its own): checkpoints are written
+               inside the run's output folder, and a restart (also from an earlier checkpoint)
+               keeps the visualization files written before it, ending with exactly the files of
+               an uninterrupted run.
 
 Defaults: 16^3 = 4096 hex elements, 8 MPI ranks, 4 cycles of +/-1% strain (160 steps), 10%
 monotonic strain (100 steps), and a 20-step empty-rank run. Run with --help for the options
@@ -177,7 +178,7 @@ def restart_block(restart: Dict[str, object]) -> str:
 
 def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: str,
                t_final: float, restart: Dict[str, object], rtmodel: str = "CPU",
-               assembly: str = "FULL", visualize: bool = False) -> None:
+               assembly: str = "FULL", visualize: bool = False, conduit: bool = False) -> None:
     """
     Write the options file for one run
 
@@ -196,8 +197,10 @@ def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: 
         rtmodel: [Solvers] rtmodel (CPU, OPENMP or GPU)
         assembly: [Solvers] assembly (FULL, PA or EA)
         visualize: Write ParaView and VisIt files at every step
+        conduit: With visualize, also write Conduit (Mesh Blueprint, HDF5) files
     """
     viz = "true" if visualize else "false"
+    viz_conduit = "true" if visualize and conduit else "false"
     path.write_text(f"""Version = "0.10.0"
 basename = "{basename}"
 grain_file = "{mesh.grain_file}"
@@ -232,7 +235,7 @@ grain_file = "{mesh.grain_file}"
 [Visualizations]
     steps = 1
     visit = {viz}
-    conduit = false
+    conduit = {viz_conduit}
     paraview = {viz}
 
 [PostProcessing]
@@ -495,14 +498,18 @@ class Harness:
 
         Returns:
             {relative path: contents}, with the basename also replaced in the contents (VisIt
-            root files name their data files)
+            and Conduit root files name their data files). HDF5 files (Conduit output) hold
+            the time they were written, so their contents are given by hdf5_contents().
         """
         root = self.workdir / "results" / basename / "visualizations"
         files = {}
         for path in sorted(root.rglob("*")):
             if path.is_file():
                 rel = str(path.relative_to(root)).replace(basename, "BASENAME")
-                files[rel] = path.read_bytes().replace(basename.encode(), b"BASENAME")
+                if path.suffix in (".root", ".hdf5"):
+                    files[rel] = hdf5_contents(path).replace(basename.encode(), b"BASENAME")
+                else:
+                    files[rel] = path.read_bytes().replace(basename.encode(), b"BASENAME")
         return files
 
     def compare_visualizations(self, label: str, ref_basename: str, other_basename: str) -> None:
@@ -539,6 +546,45 @@ class Harness:
         return {str(pvd.relative_to(root)): [float(t) for t in
                                               re.findall(r'timestep="([^"]+)"', pvd.read_text())]
                 for pvd in sorted(root.rglob("*.pvd"))}
+
+
+def hdf5_contents(path: Path) -> bytes:
+    """
+    Contents of an HDF5 file without the file layout and the times HDF5 stores
+
+    HDF5 records when each object was written, so two runs writing the same data give
+    different files. This lists every group, dataset and attribute in name order, with each
+    dataset's type, shape and raw values, so equal data gives equal bytes.
+
+    Args:
+        path: HDF5 file (needs h5py)
+
+    Returns:
+        The listing, as bytes
+    """
+    import h5py
+
+    lines = []
+
+    def add(name: str, obj) -> None:
+        for key in sorted(obj.attrs):
+            lines.append(f"{name}@{key}={obj.attrs[key]!r}".encode())
+        if not isinstance(obj, h5py.Dataset):
+            lines.append(f"{name}/".encode())
+        elif obj.shape is None:
+            # Empty dataset (no values)
+            lines.append(f"{name}:{obj.dtype}:empty".encode())
+        elif obj.dtype.kind == "S" and obj.dtype.itemsize == 1:
+            # Conduit stores a string as an array of characters ending in a NUL; its shape
+            # depends on the string, so the string itself is listed
+            lines.append(f"{name}:string=".encode() + obj[()].tobytes().rstrip(b"\0"))
+        else:
+            lines.append(f"{name}:{obj.dtype}:{obj.shape}=".encode() + obj[()].tobytes())
+
+    with h5py.File(path, "r") as f:
+        add("", f)
+        f.visititems(add)
+    return b"\n".join(lines)
 
 
 # ============================================================================
@@ -843,7 +889,8 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
     """
     Output case: where checkpoints go, and visualization files across restarts
 
-    A short tension run with ParaView and VisIt output at every step. The reference runs
+    A short tension run with ParaView and VisIt output at every step, and Conduit output with
+    --conduit. The reference runs
     uninterrupted, writing checkpoints. A chain stops after step 2 and restarts to the end, then
     restarts once more from its checkpoint of step 1 (an earlier one), as when a run is redone
     from an older checkpoint. Checks:
@@ -851,8 +898,10 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
       and nowhere in the work directory;
     - a restart keeps the visualization files written before it: the first segment's step 0 is
       not rewritten, and after each restart the visualization files (ParaView .pvd collections,
-      VTU pieces, VisIt root and data files) are byte for byte those of the uninterrupted run,
-      with every step listed once in each .pvd file.
+      VTU pieces, VisIt root and data files, Conduit root and HDF5 files) are byte for byte
+      those of the uninterrupted run (HDF5 files: same groups, datasets and values), with every
+      step listed once in each .pvd file;
+    - with --conduit, each output folder has a Conduit root file for every step.
 
     Args:
         h: Test harness
@@ -861,7 +910,9 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
     total_steps = 4
     stop = 2
     bcs = bc_block([1], [TOP_VELOCITY])
-    print(f"\n== outputs: {total_steps} steps with ParaView and VisIt output, chain stopped at "
+    conduit = h.args.conduit
+    formats = "ParaView, VisIt and Conduit" if conduit else "ParaView and VisIt"
+    print(f"\n== outputs: {total_steps} steps with {formats} output, chain stopped at "
           f"step {stop}, then restarted again from step 1")
 
     ref = "out_ref"
@@ -869,7 +920,8 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
                time_of(total_steps),
                {"write": True, "interval": 1, "write_final": True, "keep_last": 0,
                 "directory": f"ckpt_{ref}"},
-               rtmodel=h.args.rtmodel, assembly=h.args.assembly, visualize=True)
+               rtmodel=h.args.rtmodel, assembly=h.args.assembly, visualize=True,
+               conduit=conduit)
     h.run(ref, h.workdir / f"{ref}.toml")
     inside = h.workdir / checkpoint_root(ref) / f"cycle_{total_steps:010d}" / "commit.json"
     h.check(inside.exists() and not (h.workdir / f"ckpt_{ref}").exists(),
@@ -879,6 +931,16 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
     ref_times = h.paraview_times(ref)
     h.check(bool(ref_times) and all(t == expected_times for t in ref_times.values()),
             f"{ref}: every .pvd lists steps 0..{total_steps} ({ref_times})")
+    if conduit:
+        # One root file per step in <basename>_conduit/ of every folder with ParaView output
+        viz_root = h.workdir / "results" / ref / "visualizations"
+        folders = [pvd.parent.parent / f"{ref}_conduit" for pvd in viz_root.rglob("*.pvd")]
+        missing = [str(folder / f"{ref}_{step:06d}.root") for folder in folders
+                   for step in range(total_steps + 1)
+                   if not (folder / f"{ref}_{step:06d}.root").exists()]
+        h.check(bool(folders) and not missing,
+                f"{ref}: Conduit root files for steps 0..{total_steps} in {len(folders)} "
+                f"folder(s) (missing: {missing[:3]})")
 
     chain = "out_chain"
     segments = [(f"{chain}_seg1", stop, {}),
@@ -890,11 +952,14 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
                    "directory": f"ckpt_{chain}", **read}
         write_toml(h.workdir / f"{segment}.toml", chain, mesh, h.args.num_grains, bcs,
                    time_of(end), restart, rtmodel=h.args.rtmodel, assembly=h.args.assembly,
-                   visualize=True)
+                   visualize=True, conduit=conduit)
         h.run(segment, h.workdir / f"{segment}.toml")
         files = h.visualization_files(chain)
         if i == 0:
-            step0 = {k: v for k, v in files.items() if "Cycle000000" in k or "_000000" in k}
+            # Step 0: ParaView's Cycle000000 pieces, and the VisIt and Conduit files of cycle 0
+            # (BASENAME_000000.root, BASENAME_000000/...)
+            step0 = {k: v for k, v in files.items()
+                     if "Cycle000000" in k or "BASENAME_000000" in k}
             continue
         h.verify_restart_log(segment, checkpoint_root(chain), read.get("read_cycle", stop), end)
         kept = all(files.get(k) == v for k, v in step0.items())
@@ -966,6 +1031,8 @@ def main() -> int:
                         "(default: the halfway checkpoint)")
     p.add_argument("--empty-ranks-steps", type=int, default=20,
                    help="empty_ranks: steps (default 20)")
+    p.add_argument("--conduit", action="store_true",
+                   help="outputs: also write and check Conduit output (MFEM built with Conduit)")
     p.add_argument("--no-negative-control", dest="negative_control", action="store_false",
                    help="skip the perturbed-checkpoint negative control")
     args = p.parse_args()

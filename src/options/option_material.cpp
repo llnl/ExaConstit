@@ -117,7 +117,7 @@ void read_user_function_key(const toml::value& toml_input,
     }
 }
 
-StateVariables StateVariables::from_toml(const toml::value& toml_input) {
+StateVariables StateVariables::from_toml(const toml::value& toml_input, bool read_state_file) {
     StateVariables vars;
 
     if (toml_input.contains("floc")) {
@@ -141,7 +141,7 @@ StateVariables StateVariables::from_toml(const toml::value& toml_input) {
 
     if (toml_input.contains("values")) {
         vars.initial_values = toml::find<std::vector<double>>(toml_input, "values");
-    } else if (!vars.state_file.empty() && vars.num_vars > 0) {
+    } else if (read_state_file && !vars.state_file.empty() && vars.num_vars > 0) {
         // Load state variables from file if specified and not already loaded
         try {
             vars.initial_values = load_vector_from_file(vars.state_file, vars.num_vars);
@@ -335,7 +335,9 @@ MaterialOptions MaterialOptions::from_toml(const toml::value& toml_input) {
 
     // Parse state variables section
     if (toml_input.contains("State_Vars")) {
-        options.state_vars = StateVariables::from_toml(toml::find(toml_input, "State_Vars"));
+        // ExaCMech sets its own starting values, so its state variable file is not read
+        options.state_vars = StateVariables::from_toml(toml::find(toml_input, "State_Vars"),
+                                                       options.mech_type != MechType::EXACMECH);
     }
 
     // Parse grain information section

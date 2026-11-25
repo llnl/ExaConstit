@@ -25,6 +25,9 @@
  * into the OutputField; they go straight into ExaConstit's array (moved to the GPU on GPU runs),
  * and ExaConstit does the rest: visualization, volume averages / integrals, statistics,
  * histograms. In initialize, inputs that are state variables view the same memory as state_vars.
+ * Context::state_variables says where each named state variable sits in state_vars (first slot
+ * and number of slots), so state_vars(p, context.state_variable("hardness").offset) is the first
+ * hardness value at point p (examples/user_classes/my_crystal_initial_state.cpp).
  *
  * INPUT NAMES, all at the material's quadrature points (Context::available lists what a material
  * has; an unknown name stops the run and prints that list):
@@ -40,7 +43,8 @@
  *   any other quadrature data of the material, under its ExaConstit name, as list [vdim]
  * In post-processing the values are those of the last converged step. In initialize the stress
  * is zero, the coordinates are the reference ones and the state variables hold the values set so
- * far (values / floc, then the model's own initialization).
+ * far: the options file's values / floc for a UMAT; for ExaCMech, its own starting values from
+ * the material properties and the orientations (ExaCMech uses no values / floc).
  *
  * ERRORS. Throw any std::exception; ExaConstit stops the run and prints what() with the options
  * entry, material and rank.
@@ -174,7 +178,11 @@ struct Context {
     int num_elements = 0;      ///< Elements of the material on this rank (0 in names())
     int qpts_per_element = 0;  ///< Quadrature points per element (0 in names())
     int num_state_vars = 0;    ///< The material's num_vars
-    std::vector<StateVariableName> state_variables; ///< Names registered so far, in order
+    /// Every named state variable of the material with its slots, in registration order (the
+    /// model's own names, e.g. ExaCMech's, then those of register_functions): ExaConstit's
+    /// SimulationState::GetQuadratureFunctionStatePairs. In names(), the names registered so
+    /// far; in initialize and post-processing, all of them. Find one with state_variable().
+    std::vector<StateVariableName> state_variables;
     /// Input names of this material, with their shapes (empty in names())
     std::vector<FieldInfo> available;
     double time = 0.0;         ///< Time of the converged step (start time in initialize)

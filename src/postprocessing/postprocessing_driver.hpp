@@ -474,7 +474,7 @@ private:
      *
      * @param options Simulation options containing visualization settings
      *
-     * Creates MFEM DataCollection objects (VisIt, ParaView, ADIOS2) based on
+     * Creates MFEM DataCollection objects (VisIt, ParaView, Conduit, ADIOS2) based on
      * ExaOptions visualization settings. Data collections are created for:
      * - Each region when aggregation mode includes PER_REGION
      * - Global fields when aggregation mode includes GLOBAL_COMBINED
@@ -484,6 +484,31 @@ private:
      * appropriate data collections.
      */
     void InitializeDataCollections(ExaOptions& options);
+
+    /**
+     * @brief Create the data collections of one output folder, one per enabled format
+     *
+     * @param options Simulation options (formats in [Visualizations], mesh order)
+     * @param mesh Mesh written to this folder: a region's submesh or the whole mesh
+     * @param output_dir Folder of this region (or of the global output); it must exist
+     * @param key_postfix Suffix of the m_map_dcs keys, e.g. "region_2" or "global"
+     * @return Keys in m_map_dcs of the data collections created, with no fields registered
+     *
+     * @details Each format writes under output_dir with the run's basename as collection name:
+     * - VisIt: per step, <basename>_<cycle>.mfem_root and <basename>_<cycle>/ (one mesh file
+     *   and one file per field on each rank);
+     * - ParaView: <basename>/<basename>.pvd and the .pvtu / .vtu pieces of each step;
+     * - Conduit (MFEM built with Conduit): <basename>_conduit/ with <basename>_<cycle>.root
+     *   and <basename>_<cycle>/, one HDF5 file per rank with the mesh and every field
+     *   (Conduit Mesh Blueprint);
+     * - ADIOS2 (MFEM built with ADIOS2): <basename>.bp.
+     * Formats that MFEM was built without are skipped here; the option checks stop a run asking
+     * for one of them earlier.
+     */
+    std::vector<std::string> CreateDataCollections(const ExaOptions& options,
+                                                   mfem::ParMesh* mesh,
+                                                   const std::filesystem::path& output_dir,
+                                                   const std::string& key_postfix);
 
     /**
      * @brief Initialize grid functions for all registered projections
@@ -1194,7 +1219,7 @@ private:
     /**
      * @brief Data collection storage for visualization output
      *
-     * Maps data collection keys to MFEM DataCollection objects (VisIt, ParaView,
+     * Maps data collection keys to MFEM DataCollection objects (VisIt, ParaView, Conduit,
      * ADIOS2). Keys follow patterns like "visit_region_X" or "paraview_global".
      * Manages all visualization output formats and their associated data.
      */
