@@ -92,6 +92,7 @@ print_build_summary() {
   echo "BUILD_SUFFIX:    ${BUILD_SUFFIX}"
   echo "REBUILD:         ${REBUILD}"
   echo "SYNC_SUBMODULES: ${SYNC_SUBMODULES}"
+  echo "MFEM_CONDUIT:    ${MFEM_USE_CONDUIT:-ON}"
   echo ""
   echo "Compilers:"
   echo "  C:             ${CMAKE_C_COMPILER}"

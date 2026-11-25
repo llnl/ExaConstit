@@ -611,7 +611,7 @@ inline PostProcessingFileManager::PostProcessingFileManager(const ExaOptions& op
     m_output_directory = m_output_directory / m_base_filename;
 
     if (options.visualization.visit || options.visualization.paraview ||
-        options.visualization.adios2) {
+        options.visualization.conduit || options.visualization.adios2) {
         m_output_viz = m_output_directory / "visualizations";
     }
 

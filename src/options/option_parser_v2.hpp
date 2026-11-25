@@ -1301,12 +1301,16 @@ struct VisualizationOptions {
      * @brief Enable Conduit Blueprint output format (mfem::ConduitDataCollection, HDF5 files)
      *
      * @details One HDF5 file per MPI rank per output step plus a small root file per step,
-     * which VisIt opens directly. Needs MFEM built with Conduit (MFEM_USE_CONDUIT).
+     * which VisIt opens directly. Needs MFEM built with Conduit (MFEM_USE_CONDUIT); otherwise
+     * it is turned off with a note when the options are read.
      */
     bool conduit = false;
 
     /**
      * @brief Enable ADIOS2 output format
+     *
+     * @details Needs MFEM built with ADIOS2 (MFEM_USE_ADIOS2); otherwise it is turned off with a
+     * note when the options are read.
      */
     bool adios2 = false;
 

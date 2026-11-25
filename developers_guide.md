@@ -119,7 +119,7 @@ cmake .. \
   -DMFEM_USE_ZLIB=ON       # Optional: compressed mesh support
 ```
 
-**Conduit**: MFEM's Conduit visualization output (`[Visualizations] conduit = true`) needs the fork commit that makes `ConduitDataCollection` compile with the fork's shared quadrature spaces and write ranks without elements (`[Claude] Build ConduitDataCollection again and let it write ranks without elements`); `74ded90191cacabfa294b974e7d69d11ea84d364` predates it and does not compile with `MFEM_USE_CONDUIT=ON`.
+**Conduit**: MFEM's Conduit visualization output (`[Visualizations] conduit = true`) needs the fork commit that makes `ConduitDataCollection` compile with the fork's shared quadrature spaces and write ranks without elements (`[Claude] Build ConduitDataCollection again and let it write ranks without elements`); `74ded90191cacabfa294b974e7d69d11ea84d364` predates it and does not compile with `MFEM_USE_CONDUIT=ON`. Conduit is optional for MFEM: without it, ExaConstit still builds, and runs skip `conduit = true` with a note.
 
 **Note**: Future releases will integrate these changes into MFEM master branch, eliminating the need for the development fork.
 
