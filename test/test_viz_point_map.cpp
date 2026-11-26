@@ -19,7 +19,9 @@
  *   direction the closest Gauss point to the node coordinate;
  * - zone mode: one entry per element, source = that element's average.
  *
- * Part of the extensive suite (EXACONSTIT_ENABLE_EXTENSIVE_TESTS).
+ * Part of the extensive suite (EXACONSTIT_ENABLE_EXTENSIVE_TESTS), in exaconstit_tests
+ * (test/exaconstit_tests.hpp):
+ *     mpirun -np 2 exaconstit_tests --gtest_filter='HexAndTet/VizPointMapTest.*'
  */
 #include "postprocessing/viz_point_map.hpp"
 
@@ -184,11 +186,3 @@ INSTANTIATE_TEST_SUITE_P(HexAndTet,
                                             ::testing::Values(1, 2, 3)));
 
 } // namespace
-
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
-}

@@ -2,7 +2,8 @@
  * @file write_statistics_mesh.cpp
  * @brief Writes the parallel mesh decomposition of the volume statistics test
  *
- * Usage: write_statistics_mesh <grain file> <nx> <ny> <nz> <prefix> <number of parts>
+ * A tool of exaconstit_tests (test/exaconstit_tests.hpp); usage:
+ *     exaconstit_tests --tool write_statistics_mesh <grain file> <nx> <ny> <nz> <prefix> <parts>
  *
  * The statistics test needs ranks, rank 0 included, that own no element of material 2, so that
  * the paths for ranks without a region's elements and the gather of the region's results to
@@ -18,6 +19,8 @@
  * mfem::MakeParFilename(prefix, part).
  */
 
+#include "exaconstit_tests.hpp"
+
 #include "utilities/auto_mesh.hpp"
 
 #include "mfem.hpp"
@@ -29,10 +32,20 @@
 #include <string>
 #include <vector>
 
-int main(int argc, char* argv[]) {
+namespace {
+
+/**
+ * @brief The tool's main: write the decomposition described at the top of this file
+ *
+ * @param argc Argument count (7)
+ * @param argv argv[1] grain file, argv[2..4] elements per direction, argv[5] file prefix,
+ *             argv[6] number of parts
+ * @return Process exit code
+ */
+int WriteStatisticsMesh(int argc, char* argv[]) {
     if (argc != 7) {
-        std::cerr << "usage: write_statistics_mesh <grain file> <nx> <ny> <nz> <prefix> "
-                     "<number of parts>"
+        std::cerr << "usage: exaconstit_tests --tool write_statistics_mesh <grain file> <nx> <ny> "
+                     "<nz> <prefix> <number of parts>"
                   << std::endl;
         return 1;
     }
@@ -88,3 +101,7 @@ int main(int argc, char* argv[]) {
     }
     return 0;
 }
+
+} // namespace
+
+EXACONSTIT_TEST_TOOL("write_statistics_mesh", WriteStatisticsMesh)

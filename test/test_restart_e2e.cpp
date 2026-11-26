@@ -38,8 +38,9 @@
 // The first region also covers orientation placement: its grain table has no
 // ori_state_var_loc, so the quaternions go at the end of each state vector.
 //
-// Run with 2 or 3 ranks, for example `mpirun -np 2 ./test_restart_e2e`. Scratch files go to
-// restart_e2e_np<ranks>/ in the working directory.
+// Run with 2 or 3 ranks, for example
+// `mpirun -np 2 ./exaconstit_tests --gtest_filter='restart_simulation_state.*'`. Scratch files go
+// to restart_e2e_np<ranks>/ in the working directory.
 
 namespace fs = std::filesystem;
 
@@ -507,13 +508,4 @@ TEST(restart_simulation_state, checkpoint_and_restart) {
                   << global_mismatches << " entries (max " << global_max_difference << ")"
                   << std::endl;
     }
-}
-
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    mfem::Hypre::Init();
-    ::testing::InitGoogleTest(&argc, argv);
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
 }

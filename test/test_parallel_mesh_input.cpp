@@ -19,20 +19,21 @@
  * machines): element data are gathered from all ranks and compared in the order of the element
  * centers, and other quantities are compared summed over the whole mesh.
  *
- * The executable has three modes:
- * - no arguments (run under MPI with any number of ranks): the gtest cases below. Each case
- *   writes a decomposition with one part per rank of the current run, so every rank count
- *   tests a different partition. Scratch files go to parallel_mesh_input_np<ranks>/ in the
- *   working directory.
- * - `--write-mechanics-case <directory> <np>...` (one rank): writes, for each rank count np, a
- *   decomposition of cube_tet.mesh into np gzip parts plus two input decks,
- *   serial_np<np>.toml (the serial mesh file) and parallel_np<np>.toml (the decomposition),
- *   both derived from test/data/voce_full_multi_tet.toml and shortened to 5 steps. CTest then
- *   runs `mechanics` on both decks in <directory>.
- * - `--compare-mechanics <directory_a> <directory_b>`: compares every .txt result file of
- *   directory_a with the file of the same name in directory_b, with the default tolerances of
- *   test_mechanics.py (a value matches if it is within relative 1e-8, or within the absolute
- *   tolerance max(1e-10, 1e-8 * largest magnitude in the file)).
+ * The file is part of exaconstit_tests (test/exaconstit_tests.hpp) and has three entry points:
+ * - the gtest cases below, suite ParallelMeshInput (run under MPI with any number of ranks):
+ *       mpirun -np 2 exaconstit_tests --gtest_filter='ParallelMeshInput.*'
+ *   Each case writes a decomposition with one part per rank of the current run, so every rank
+ *   count tests a different partition. Scratch files go to parallel_mesh_input_np<ranks>/ in
+ *   the working directory.
+ * - `exaconstit_tests --tool parallel_mesh_write_case <directory> <np>...` (one rank): writes,
+ *   for each rank count np, a decomposition of cube_tet.mesh into np gzip parts plus two input
+ *   decks, serial_np<np>.toml (the serial mesh file) and parallel_np<np>.toml (the
+ *   decomposition), both derived from test/data/voce_full_multi_tet.toml and shortened to 5
+ *   steps. CTest then runs `mechanics` on both decks in <directory>.
+ * - `exaconstit_tests --tool parallel_mesh_compare <directory_a> <directory_b>`: compares every
+ *   .txt result file of directory_a with the file of the same name in directory_b, with the
+ *   default tolerances of test_mechanics.py (a value matches if it is within relative 1e-8, or
+ *   within the absolute tolerance max(1e-10, 1e-8 * largest magnitude in the file)).
  *
  * The tests are registered only with EXACONSTIT_ENABLE_EXTENSIVE_TESTS=ON (test/CMakeLists.txt).
  *
@@ -41,6 +42,8 @@
  * deleting it). MPI_Allreduce combines one value from each rank (sum, min, max) and gives the
  * result to every rank; the tests use it to compare quantities summed over the whole mesh.
  */
+
+#include "exaconstit_tests.hpp"
 
 #include "sim_state/simulation_state.hpp"
 
@@ -696,49 +699,66 @@ int CompareMechanics(const fs::path& directory_a, const fs::path& directory_b) {
 
 } // namespace
 
+namespace {
+
 /**
- * @brief Entry point: run the gtest cases, or one of the two helper modes of the mechanics
- * comparison (see the comment at the top of this file)
+ * @brief Tool parallel_mesh_write_case: WriteMechanicsCase from the command line
  *
- * @details MPI is initialized in every mode, because SimulationState and the mesh writers use
- * it. The gtest mode also initializes HYPRE, which the finite element spaces built by
- * SimulationState need.
+ * @param argc Argument count
+ * @param argv argv[1] the output directory, argv[2...] the rank counts
+ * @return Process exit code
+ *
+ * @details Tools run before exaconstit_tests starts MPI, and the mesh writers use it, so this
+ * starts and finalizes MPI itself.
  */
-int main(int argc, char* argv[]) {
+int WriteMechanicsCaseTool(int argc, char* argv[]) {
+    if (argc < 3) {
+        std::cerr << "usage: exaconstit_tests --tool parallel_mesh_write_case <directory> <np>..."
+                  << std::endl;
+        return 2;
+    }
     MPI_Init(&argc, &argv);
-    int result = 0;
-    std::string mode;
-    if (argc > 1) {
-        mode = argv[1];
-    }
-    if (mode == "--write-mechanics-case" && argc > 3) {
-        // Parse the rank counts strictly: std::atoi would turn a typo into 0, which would reach
-        // MeshPartitioner(mesh, 0). Every argument must be a whole positive number.
-        std::vector<int> rank_counts;
-        bool valid_counts = true;
-        for (int k = 3; k < argc; ++k) {
-            char* end = nullptr;
-            const long count = std::strtol(argv[k], &end, 10);
-            if (end == argv[k] || *end != '\0' || count <= 0 || count > 1000000) {
-                std::cerr << "--write-mechanics-case: rank count '" << argv[k]
-                          << "' is not a positive integer" << std::endl;
-                valid_counts = false;
-                break;
-            }
-            rank_counts.push_back(static_cast<int>(count));
+    // Parse the rank counts strictly: std::atoi would turn a typo into 0, which would reach
+    // MeshPartitioner(mesh, 0). Every argument must be a whole positive number.
+    std::vector<int> rank_counts;
+    bool valid_counts = true;
+    for (int k = 2; k < argc; ++k) {
+        char* end = nullptr;
+        const long count = std::strtol(argv[k], &end, 10);
+        if (end == argv[k] || *end != '\0' || count <= 0 || count > 1000000) {
+            std::cerr << "parallel_mesh_write_case: rank count '" << argv[k]
+                      << "' is not a positive integer" << std::endl;
+            valid_counts = false;
+            break;
         }
-        if (valid_counts) {
-            result = WriteMechanicsCase(argv[2], rank_counts);
-        } else {
-            result = 1;
-        }
-    } else if (mode == "--compare-mechanics" && argc == 4) {
-        result = CompareMechanics(argv[2], argv[3]);
-    } else {
-        mfem::Hypre::Init();
-        ::testing::InitGoogleTest(&argc, argv);
-        result = RUN_ALL_TESTS();
+        rank_counts.push_back(static_cast<int>(count));
     }
+    const int result = valid_counts ? WriteMechanicsCase(argv[1], rank_counts) : 1;
     MPI_Finalize();
     return result;
 }
+
+/**
+ * @brief Tool parallel_mesh_compare: CompareMechanics from the command line
+ *
+ * @param argc Argument count
+ * @param argv argv[1] and argv[2] the two result directories
+ * @return Process exit code (0 if every result file matches)
+ */
+int CompareMechanicsTool(int argc, char* argv[]) {
+    if (argc != 3) {
+        std::cerr << "usage: exaconstit_tests --tool parallel_mesh_compare <directory_a> "
+                     "<directory_b>"
+                  << std::endl;
+        return 2;
+    }
+    MPI_Init(&argc, &argv);
+    const int result = CompareMechanics(argv[1], argv[2]);
+    MPI_Finalize();
+    return result;
+}
+
+} // namespace
+
+EXACONSTIT_TEST_TOOL("parallel_mesh_write_case", WriteMechanicsCaseTool)
+EXACONSTIT_TEST_TOOL("parallel_mesh_compare", CompareMechanicsTool)
