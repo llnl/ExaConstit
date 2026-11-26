@@ -608,10 +608,3 @@ TEST(GenerateMicrostructure, UnsupportedOptionsThrowOnAllRanks) {
         o.tessellation.vote_levels = 4;
     }));
 }
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

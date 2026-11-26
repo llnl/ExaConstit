@@ -32,9 +32,13 @@
  * 2 on test/data/cube_tet.mesh (the order 2 elements are curved, so their Jacobians also vary
  * inside each element). The materials are placeholders (one UMAT region), never evaluated.
  *
- * Run on one MPI rank or more, with no arguments on the CPU, or with `--gpu` to run the kernels
- * on the GPU (GPU builds). CTest runs it on one rank.
+ * In exaconstit_tests (test/exaconstit_tests.hpp). Run on one MPI rank or more, with no
+ * arguments on the CPU, or with `--gpu` after gtest's flags to run the kernels on the GPU (GPU
+ * builds); CTest runs it on one rank:
+ *     exaconstit_tests --gtest_filter='Meshes/IntegratorTest.*' [--gpu]
  */
+
+#include "exaconstit_tests.hpp"
 
 #include "fem_operators/mechanics_integrators.hpp"
 #include "sim_state/simulation_state.hpp"
@@ -44,6 +48,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <iostream>
 #include <memory>
 #include <random>
 #include <string>
@@ -57,8 +62,44 @@ namespace {
 /** @brief Directory with the test input files (test/data in the source tree) */
 const fs::path kDataDir = EXACONSTIT_TEST_DATA_DIR;
 
-/** @brief Runtime model of the run, RTModel::GPU with `--gpu` */
+/** @brief Runtime model of the run, RTModel::GPU with `--gpu` (set by ConfigureTestDevice) */
 RTModel g_rtmodel = RTModel::CPU;
+
+/**
+ * @brief Set the runtime model from `--gpu` and configure the process's mfem::Device for it
+ *
+ * @details The device gets 64-byte aligned host memory and the device memory type, and the
+ * "cpu" backend, or with `--gpu` the RAJA GPU backend of the build. MFEM configures a device
+ * once: if it is already configured (exaconstit_tests --device <config>, or an earlier test of
+ * the same run), it is kept and the runtime model follows it instead, since the kernels of a
+ * GPU runtime model read device memory and those of the CPU one host memory.
+ */
+void ConfigureTestDevice() {
+    const auto& arguments = exaconstit::test::Arguments();
+    const bool gpu = std::find(arguments.begin(), arguments.end(), "--gpu") != arguments.end();
+    if (mfem::Device::IsConfigured()) {
+        const bool device_gpu = mfem::Device::Allows(mfem::Backend::CUDA_MASK |
+                                                     mfem::Backend::HIP_MASK);
+        g_rtmodel = device_gpu ? RTModel::GPU : RTModel::CPU;
+        if (device_gpu != gpu) {
+            std::cerr << "test_integrators: the mfem::Device was already configured for the "
+                      << (device_gpu ? "GPU" : "CPU") << "; running the kernels there" << std::endl;
+        }
+        return;
+    }
+    g_rtmodel = gpu ? RTModel::GPU : RTModel::CPU;
+    std::string device_config = "cpu";
+    if (gpu) {
+#if defined(RAJA_ENABLE_CUDA)
+        device_config = "raja-cuda";
+#elif defined(RAJA_ENABLE_HIP)
+        device_config = "raja-hip";
+#endif
+    }
+    mfem::Device& device = exaconstit::test::Device();
+    device.SetMemoryTypes(mfem::MemoryType::HOST_64, mfem::MemoryType::DEVICE);
+    device.Configure(device_config);
+}
 
 /** @brief Mesh and integrator of one test */
 struct IntegratorCase {
@@ -481,7 +522,13 @@ void CheckKernels(ExaNLFIntegrator& integrator,
     CheckNodeBlockGradient(integrator, fes, gen);
 }
 
-class IntegratorTest : public ::testing::TestWithParam<IntegratorCase> {};
+class IntegratorTest : public ::testing::TestWithParam<IntegratorCase> {
+protected:
+    /// Once, before the first case: the runtime model and device of the run
+    static void SetUpTestSuite() {
+        ConfigureTestDevice();
+    }
+};
 
 /**
  * @brief PA and EA kernels against the element-by-element ones, on a mesh that moves
@@ -528,25 +575,3 @@ INSTANTIATE_TEST_SUITE_P(Meshes,
                          });
 
 } // namespace
-
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    std::string device_config = "cpu";
-    for (int k = 1; k < argc; k++) {
-        if (std::string(argv[k]) == "--gpu") {
-            g_rtmodel = RTModel::GPU;
-#if defined(RAJA_ENABLE_CUDA)
-            device_config = "raja-cuda";
-#elif defined(RAJA_ENABLE_HIP)
-            device_config = "raja-hip";
-#endif
-        }
-    }
-    mfem::Device device;
-    device.SetMemoryTypes(mfem::MemoryType::HOST_64, mfem::MemoryType::DEVICE);
-    device.Configure(device_config.c_str());
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
-}

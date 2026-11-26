@@ -382,6 +382,8 @@ TEST(CurvedGeometry, ClearanceBulgedSurface) {
 // Mesh writers: curved round trips
 //------------------------------------------------------------------------------------------------
 
+namespace {
+
 /** Volumes of all local elements (through the Nodes for a curved mesh). */
 std::vector<double> ElementVolumes(mfem::Mesh& mesh) {
     std::vector<double> volumes(static_cast<std::size_t>(mesh.GetNE()));
@@ -413,6 +415,8 @@ std::vector<double> GatherSorted(const std::vector<double>& local) {
     std::sort(all.begin(), all.end());
     return all;
 }
+
+} // namespace
 
 // The bulged order-2 mesh written with each mesh writer and read back the way ExaConstit reads
 // it keeps its curved geometry: Nodes of order 2, and element volumes equal to the original's to
@@ -599,6 +603,8 @@ TEST(CurvedGeometry, PointsNearStronglyCurvedFace) {
     }
 }
 
+namespace {
+
 /** Bends the unit cube into an annular sector: r = 1 + x, theta = 3.6 y, z unchanged. */
 void BendToSector(const mfem::Vector& x, mfem::Vector& y) {
     const double r = 1.0 + x(0);
@@ -608,6 +614,8 @@ void BendToSector(const mfem::Vector& x, mfem::Vector& y) {
     y(1) = r * std::sin(theta);
     y(2) = x(2);
 }
+
+} // namespace
 
 // Randomly distorted curved elements keep their interior points. A 4^3 box with order-2 or
 // order-3 Nodes has every node moved by a random amount of up to amp h / 2 in each coordinate;
@@ -864,6 +872,8 @@ TEST(CurvedGeometry, PreflightPassesBulgedMeshes) {
 // ParaView
 //------------------------------------------------------------------------------------------------
 
+namespace {
+
 /** NumberOfPoints and NumberOfCells of this rank's .vtu piece below `dir` (proc<rank>.vtu). */
 std::array<long, 2> PieceSizes(const fs::path& dir) {
     char name[32];
@@ -890,6 +900,8 @@ std::array<long, 2> PieceSizes(const fs::path& dir) {
     }
     return {-1, -1};
 }
+
+} // namespace
 
 // High-order ParaView output for curved meshes: the bulged order-2 hex mesh is written as one
 // Lagrange cell of order 2 per element, i.e. (2+1)^3 = 27 points per element (Mesh::PrintVTU
@@ -928,11 +940,4 @@ TEST(CurvedGeometry, ParaViewHighOrderForCurvedMesh) {
     sizes = PieceSizes(dir / "forced_linear");
     EXPECT_EQ(sizes[0], 8 * ne);
     EXPECT_EQ(sizes[1], ne);
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

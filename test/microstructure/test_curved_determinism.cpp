@@ -310,7 +310,7 @@ TEST(VertexCoordinates, NodesSourceAndIdenticalCopiesAfterParallelRefinement) {
 // corner by 1e-3 of the element size (far above the grid spacing) changes that element's key. The
 // key of a straight mesh with projected Nodes equals the key of the same mesh without Nodes (both
 // read the same corners).
-TEST(ElementKey, QuantizedAgainstLastBitNoise) {
+TEST(CurvedElementKey, QuantizedAgainstLastBitNoise) {
     for (const auto type : {mfem::Element::HEXAHEDRON, mfem::Element::TETRAHEDRON}) {
         mfem::Mesh plain = mfem::Mesh::MakeCartesian3D(3, 3, 2, type, 1.0, 1.0, 1.0, false);
         plain.Transform(Skew);
@@ -655,11 +655,4 @@ TEST(PeriodicPairing, ZeroPlaneFacesAndBulgedFaceThrow) {
         pairing.hi = {1.0, 1.0, 1.0};
         EXPECT_THROW(ms::MeshAdjacency(*d.pmesh, pairing), std::runtime_error);
     }
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

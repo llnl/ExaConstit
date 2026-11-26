@@ -1195,6 +1195,8 @@ TEST(GeodesicFim, ExactTieGoesToLowerSeedId) {
 
 // ----- Quadric metric (labeling/geodesic_metric.hpp): paths measured with a tensor A -----
 
+namespace {
+
 /** S^T S for a row-major stretch S, as [Axx, Ayy, Azz, Ayz, Axz, Axy]. */
 std::array<double, 6> TensorOfStretch(const std::array<double, 9>& s) {
     auto a = [&](int r, int c) {
@@ -1275,6 +1277,8 @@ MismatchStats CompareWithExact(const mfem::Mesh& mesh,
     }
     return stats;
 }
+
+} // namespace
 
 // The stretch builders: S^T S reproduces the tensor (Cholesky of a tilted SPD tensor, and the
 // regularized columnar / lamellar forms built directly), non positive definite tensors and
@@ -1550,6 +1554,8 @@ TEST(GeodesicFim, ColumnarUShapeDoesNotCrossTheGap) {
 
 // ----- Weighted metrics (labeling/geodesic_weighted.hpp): seed lists per node -----
 
+namespace {
+
 /**
  * Like CompareWithExact for the Laguerre / weighted Quadric rule f_i = d_i^2 - w_i (d_i the
  * A-length): the gap of a mismatch is reported as a distance shift, (f_label - f_best) /
@@ -1587,6 +1593,8 @@ MismatchStats CompareWithExactWeighted(const mfem::Mesh& mesh,
     }
     return stats;
 }
+
+} // namespace
 
 // Heavy seed: seeds at the two end centers of a 1 x 1 x 10 strut (4 x 4 x 40 hexes, h = 1/4),
 // w0 = 0 and w1 = 20. Laguerre with path lengths: z^2 = (10 - z)^2 - 20 gives the boundary z = 4,
@@ -1844,11 +1852,4 @@ TEST(GeodesicWeighted, PerSeedTensorsMatchExactLabels) {
     }
     EXPECT_LE(differ, grid.mesh.GetNE() / 200);
     EXPECT_EQ(a.report.max_list_length, b.report.max_list_length);
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

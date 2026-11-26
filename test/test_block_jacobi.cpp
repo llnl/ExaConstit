@@ -9,6 +9,9 @@
  * smoother to a random vector and compares the result with the blocks inverted by
  * mfem::DenseMatrix, for true dofs ordered by nodes and by vdim. It also checks that y may be
  * the same vector as x.
+ *
+ * In exaconstit_tests (test/exaconstit_tests.hpp):
+ *     exaconstit_tests --gtest_filter='Orderings/BlockJacobiTest.*'
  */
 
 #include "fem_operators/mechanics_operator_ext.hpp"
@@ -111,11 +114,3 @@ INSTANTIATE_TEST_SUITE_P(Orderings,
                          });
 
 } // namespace
-
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
-}

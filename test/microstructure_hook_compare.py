@@ -22,7 +22,7 @@ order or refinement), so byte-identical record files are not expected:
       file with one grain id per line (the tool's <basename>.grains for an auto mesh, in serial
       element order). Grain ids are compared as numbers: both writers number grains in the same
       seed order, so equal ids mean the same grain when the seed sets are equal (check "seeds").
-      If COMMAND is given, it is run only when ALL labels agree (e.g. a --compare-mechanics run,
+      If COMMAND is given, it is run only when ALL labels agree (e.g. a parallel_mesh_compare run,
       whose results can only be expected to match for identical microstructures) and its exit
       status decides; otherwise the comparison is reported as skipped.
 

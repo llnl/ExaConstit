@@ -13,5 +13,5 @@ ms_add_gtest(NAME          test_connected
              NUM_MPI_TASKS 1 2 3 4)
 
 # The U-shaped mesh lives in the source tree; its path is resolved from here
-target_compile_definitions(test_connected PRIVATE
-                           MS_CONNECTED_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_connected
+                            MS_CONNECTED_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")

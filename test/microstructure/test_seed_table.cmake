@@ -9,6 +9,5 @@ ms_add_gtest(NAME          test_seed_table
              DEPENDS_ON    ms_io ms_seeding ms_mesh
              NUM_MPI_TASKS 1 2 3 4)
 
-target_compile_definitions(
-    test_seed_table PRIVATE
+ms_test_compile_definitions(test_seed_table
     MS_SEED_TABLE_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data/microstructure/seed_tables")

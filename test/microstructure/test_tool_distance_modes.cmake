@@ -40,8 +40,8 @@
 #      (ms_connected_ushape_np2, ms_geodesic_fim_ushape_np1/np2). A test passes when mechanics
 #      exits normally.
 #   5. test_microstructure_e2e_distance_modes_compare_geodesic_fim_ranks: the geodesic_fim_ushape
-#      mechanics results at 1 and at 2 ranks compared with test_parallel_mesh_input
-#      --compare-mechanics (the test_mechanics.py tolerances).
+#      mechanics results at 1 and at 2 ranks compared with the parallel_mesh_compare
+#      tool of exaconstit_tests (the test_mechanics.py tolerances).
 # mechanics writes per-rank log files into its working directory, so RESOURCE_LOCK keeps CTest
 # from running two mechanics steps of this chain at the same time under ctest -j.
 #------------------------------------------------------------------------------
@@ -230,10 +230,10 @@ if(TARGET mechanics AND TARGET microstructure_generator
     endforeach()
 
     # Step 5: the same geodesic microstructure at 1 and at 2 ranks gives the same mechanics result
-    if(TARGET test_parallel_mesh_input)
+    if(TARGET exaconstit_tests)
         set(_test test_microstructure_e2e_distance_modes_compare_geodesic_fim_ranks)
         blt_add_test(NAME          ${_test}
-                     COMMAND       $<TARGET_FILE:test_parallel_mesh_input> --compare-mechanics
+                     COMMAND       $<TARGET_FILE:exaconstit_tests> --tool parallel_mesh_compare
                                    ${_dm_dir}/np2/results/ms_geodesic_fim_ushape_np1
                                    ${_dm_dir}/np2/results/ms_geodesic_fim_ushape_np2
                      NUM_MPI_TASKS 1)

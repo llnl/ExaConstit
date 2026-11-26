@@ -14,5 +14,5 @@ ms_add_gtest(NAME          test_driver_conformal
              NUM_MPI_TASKS 1 2 3 4)
 
 # The U-shaped mesh lives in the source tree
-target_compile_definitions(test_driver_conformal PRIVATE
-                           MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_driver_conformal
+                            MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")

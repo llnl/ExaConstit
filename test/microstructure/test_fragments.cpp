@@ -843,6 +843,8 @@ TEST(FragmentCleanup, RandomVoronoiRankInvariance) {
 // Split large / merge tiny (the generator's default policy)
 // ---------------------------------------------------------------------------------------------
 
+namespace {
+
 /**
  * A strip of 41 x 6 x 1 hex cells. Along x: grain 1 on cells i < 20 (100 elements in rows
  * j < 5), grain 2 on i = 20, grain 1 on 21 <= i < 24 (15 elements), grain 2 on i = 24, grain 1
@@ -859,6 +861,8 @@ std::vector<int> ThreePieceLabels(const GridMesh& grid) {
     }
     return label;
 }
+
+} // namespace
 
 // Tiny pieces are classified once, against the grain as labeled. With the defaults (8 elements,
 // 10%) the threshold is 0.1 x 195 = 19.5 elements: the 80-piece is large and split off, the
@@ -975,12 +979,16 @@ TEST(FragmentCleanup, FallbackMergesOnePieceIntoMovingNeighbor) {
 // Periodic face pairing
 // ---------------------------------------------------------------------------------------------
 
+namespace {
+
 /** Periodic parameters of the unit cube with all axes periodic. */
 ms::PeriodicFaceParameters UnitCubePairing() {
     ms::PeriodicFaceParameters pairing;
     pairing.periodic = {true, true, true};
     return pairing;
 }
+
+} // namespace
 
 // A tet mesh (MFEM's 6-tet split of a 3^3 box, the same split in every cell, so opposite faces
 // match): every tet has 4 face neighbors when all axes are periodic, 3 x 9 x 2 = 54 face pairs,
@@ -1136,11 +1144,4 @@ TEST(FragmentCleanup, InvalidInputThrowsOnAllRanks) {
     // And valid input still works afterwards (all ranks stayed in step)
     const ms::FragmentCleanupResult ok = ms::CleanupFragments(adjacency, local, 2, {}, params);
     EXPECT_EQ(ok.num_grains, 1); // grain 2 has no element and is dropped by the renumbering
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

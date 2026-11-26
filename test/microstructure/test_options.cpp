@@ -1996,11 +1996,3 @@ TEST(MicrostructureOptions, OptionsTemplateDocumentsTheDefaults) {
     EXPECT_EQ(po.grain_adjacency, eo.grain_adjacency);
     EXPECT_EQ(po.microstructure_file, eo.microstructure_file);
 }
-
-// MPI must be initialized because the options code prints warnings through WARNING_0_OPT, which
-// asks MPI for the rank.
-int main(int argc, char* argv[]) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

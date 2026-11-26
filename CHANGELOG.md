@@ -32,6 +32,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - A user `initialize_function` no longer runs on a restart, like the built-in state variable initialization: the checkpoint has the state.
 - The install scripts and CI use the `expt/carson16/no_team` branches of SNLS and ExaCMech and the MFEM fork's `new_perf_updates` branch; CI builds SNLS on its own (RAJA only) instead of ExaCMech's submodule.
 - Regenerated the `voce_full_cyclic*` and `multi_material*` regression baselines with that ExaCMech (values differ by at most 1e-9 relative to each file's largest value, 2e-8 in one kurtosis file); five header lines of `multi_material_test` (histogram bin edges, two surface reference normals) also change, from 1e-17 and 1e-33 round-off to exact zeros.
+- The C++ tests added on top of `exaconstit-dev` share one executable, `exaconstit_tests`, run with a `--gtest_filter` per test, instead of one executable each, which keeps build directories small.
 
 ### Removed
 - The `thermal` UMAT option: it was read but had no effect. Input files that still set it get a warning.

@@ -11,8 +11,8 @@ ms_add_gtest(NAME          test_labeling
              NUM_MPI_TASKS 1 2 3 4)
 
 # cube_tet.mesh lives in the source tree; its path is resolved from here
-target_compile_definitions(test_labeling PRIVATE
-                           MS_LABELING_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_labeling
+                            MS_LABELING_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
 
 #------------------------------------------------------------------------------
 # End to end: generator outputs run through ExaConstit's mechanics driver
@@ -38,8 +38,8 @@ target_compile_definitions(test_labeling PRIVATE
 #   3. test_microstructure_e2e_mechanics_*: mechanics on each deck (auto at 1 and 2 ranks, the
 #      serial tet mesh at 1 and 2 ranks, the 2-part decomposition with type = "parallel" at 2
 #      ranks). A test passes when mechanics exits normally.
-#   4. test_microstructure_e2e_compare_*: result files compared with test_parallel_mesh_input
-#      --compare-mechanics (the test_mechanics.py tolerances):
+#   4. test_microstructure_e2e_compare_*: result files compared with the parallel_mesh_compare
+#      tool of exaconstit_tests (the test_mechanics.py tolerances):
 #      - tet_parallel: serial file vs 2-part decomposition, both at 2 ranks;
 #      - auto_ranks, tet_ranks: the same deck at 1 and at 2 ranks.
 # mechanics writes per-rank log files into its working directory, so RESOURCE_LOCK keeps CTest
@@ -157,9 +157,9 @@ if(TARGET mechanics AND TARGET microstructure_generator)
     endforeach()
 
     # Step 4: serial file vs parallel decomposition (needs the 2-rank runs and the comparison
-    # helper of test/test_parallel_mesh_input.cpp)
+    # tool of test/test_parallel_mesh_input.cpp)
     # Each entry is <name>:<deck a>:<deck b>
-    if(TARGET test_parallel_mesh_input AND NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+    if(TARGET exaconstit_tests AND NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
         set(_ms_e2e_comparisons tet_parallel:ms_tet_np2:ms_tet_parallel_np2
                                 auto_ranks:ms_auto_np1:ms_auto_np2
                                 tet_ranks:ms_tet_np1:ms_tet_np2)
@@ -169,7 +169,7 @@ if(TARGET mechanics AND TARGET microstructure_generator)
             list(GET _fields 1 _deck_a)
             list(GET _fields 2 _deck_b)
             blt_add_test(NAME          test_microstructure_e2e_compare_${_name}
-                         COMMAND       $<TARGET_FILE:test_parallel_mesh_input> --compare-mechanics
+                         COMMAND       $<TARGET_FILE:exaconstit_tests> --tool parallel_mesh_compare
                                        ${_ms_e2e_dir}/results/${_deck_a}
                                        ${_ms_e2e_dir}/results/${_deck_b}
                          NUM_MPI_TASKS 1)

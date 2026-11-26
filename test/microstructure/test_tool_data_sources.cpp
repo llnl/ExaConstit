@@ -284,10 +284,3 @@ TEST(EndToEndInputs, SpparksDump) {
     }
     EXPECT_EQ(count, (std::map<int, int>{{0, 1}, {1, 126}, {2, 128}, {3, 128}, {4, 129}}));
 }
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

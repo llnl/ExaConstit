@@ -432,11 +432,3 @@ TEST(DriverConformal, PassthroughPlate) {
     EXPECT_EQ(moved_off_plate, 0);
     EXPECT_NEAR(GrainVolume(run, plate), 0.25, 1e-14);
 }
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    mfem::Hypre::Init();
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

@@ -13,5 +13,5 @@ ms_add_gtest(NAME          test_sampling_modes
              NUM_MPI_TASKS 1 2 3 4)
 
 # cube_tet.mesh lives in the source tree; its path is resolved from here
-target_compile_definitions(test_sampling_modes PRIVATE
-                           MS_SAMPLING_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_sampling_modes
+                            MS_SAMPLING_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")

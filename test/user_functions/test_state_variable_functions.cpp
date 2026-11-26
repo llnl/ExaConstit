@@ -3,7 +3,7 @@
  * @brief Checks that the [Materials.State_Vars] user functions take effect
  *
  * The test reads the "success" input deck written from user_functions.toml.in (its path is the
- * first command line argument), builds the SimulationState and the material model
+ * first argument after gtest's flags), builds the SimulationState and the material model
  * (MultiExaModel) exactly as the mechanics driver does, and checks the result of the user
  * functions in libtest_user_functions (test_user_functions.cpp):
  * - register_function: the named state variables of each region, in registration order.
@@ -14,12 +14,17 @@
  * - initialize_function: on ranks that own elements of region 1, "state_var_beg" and
  *   "state_var_end" both hold 0.5 + k in state variable slot k at every point.
  *
- * The user library is loaded into this test executable, so the executable exports its symbols
- * (ENABLE_EXPORTS in test/CMakeLists.txt), as the mechanics executable does.
+ * The user library is loaded into the test executable, exaconstit_tests
+ * (test/exaconstit_tests.hpp), so it exports its symbols and holds the built-in UMAT
+ * (ENABLE_EXPORTS and exaconstit_builtin_umat in test/user_functions/CMakeLists.txt), as the
+ * mechanics executable does.
  *
  * Part of the extensive suite (EXACONSTIT_ENABLE_EXTENSIVE_TESTS). Run with 1 or 2 ranks:
- *     mpirun -np 2 ./test_state_variable_functions <build>/test/user_functions/success.toml
+ *     mpirun -np 2 exaconstit_tests --gtest_filter='StateVariableFunctions.*' \
+ *         <build>/test/user_functions/success.toml
  */
+
+#include "exaconstit_tests.hpp"
 
 #include "models/mechanics_multi_model.hpp"
 #include "options/option_parser_v2.hpp"
@@ -36,9 +41,6 @@
 #include <gtest/gtest.h>
 
 namespace {
-
-/** @brief Input deck path, from the command line */
-std::string g_deck_path;
 
 /** @brief Named state variables of a region: (name, (offset, length)) in registration order */
 using StatePairs = std::vector<std::pair<std::string, std::pair<int, int>>>;
@@ -66,11 +68,16 @@ void ExpectInitialValues(const mfem::expt::PartialQuadratureFunction& values,
 }
 
 TEST(StateVariableFunctions, RegisterAndInitialize) {
+    // The input deck is the first argument after gtest's flags
+    const auto& arguments = exaconstit::test::Arguments();
+    ASSERT_GE(arguments.size(), 1u) << "usage: exaconstit_tests "
+                                       "--gtest_filter='StateVariableFunctions.*' <input deck>";
+    const std::string& deck_path = arguments[0];
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 
     ExaOptions options;
-    options.parse_options(g_deck_path, rank);
+    options.parse_options(deck_path, rank);
     auto sim_state = std::make_shared<SimulationState>(options);
     // The constructor runs the built-in model setup and then the user functions
     auto model = std::make_shared<MultiExaModel>(sim_state, options);
@@ -116,17 +123,3 @@ TEST(StateVariableFunctions, RegisterAndInitialize) {
 
 } // namespace
 
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    mfem::Hypre::Init();
-    ::testing::InitGoogleTest(&argc, argv);
-    int result = 1;
-    if (argc < 2) {
-        std::cerr << "usage: test_state_variable_functions <input deck>" << std::endl;
-    } else {
-        g_deck_path = argv[1];
-        result = RUN_ALL_TESTS();
-    }
-    MPI_Finalize();
-    return result;
-}

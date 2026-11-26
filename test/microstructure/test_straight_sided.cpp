@@ -234,10 +234,3 @@ TEST(StraightSided, SameSeedsAndLabelsAsWithoutNodes) {
         EXPECT_GE(curved_report.seeding.sampling_hi[2], 1.2);
     }
 }
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}

@@ -366,6 +366,8 @@ TEST(GrainStatistics, TetMeshMatchesBruteForce) {
     }
 }
 
+namespace {
+
 /**
  * Area of face f of `mesh` as MFEM computes it from the stored face orientation (quadrature of
  * the face transformation's area element, as MeshAdjacency does for linear meshes).
@@ -381,6 +383,8 @@ double StoredOrientationFaceArea(const mfem::Mesh& mesh, int f) {
     }
     return area;
 }
+
+} // namespace
 
 // The shared face areas must not depend on how a mesh stores its faces. Two copies of
 // cube_tet.mesh are built with identical vertices (moved by a small smooth non-dyadic
@@ -647,11 +651,4 @@ TEST(OutputWriter, PhaseFillerAndFeatureColumns) {
     EXPECT_THROW(ms::WriteGrainTable(dir / "bad.csv", table), std::invalid_argument);
     EXPECT_FALSE(fs::exists(dir / "bad.csv"));
     fs::remove_all(dir);
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

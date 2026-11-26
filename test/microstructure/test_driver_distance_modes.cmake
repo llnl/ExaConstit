@@ -15,5 +15,5 @@ ms_add_gtest(NAME          test_driver_distance_modes
              NUM_MPI_TASKS 1 2 3 4)
 
 # The example options files and the U-shaped mesh live in the source tree
-target_compile_definitions(test_driver_distance_modes PRIVATE
-                           MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_driver_distance_modes
+                            MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")

@@ -18,7 +18,7 @@
 #------------------------------------------------------------------------------
 # Dependencies (mirrors src/CMakeLists.txt)
 #
-# MICROSTRUCTURE_DEPENDS is the third-party list every ms_* library, the tool and the tests link.
+# MICROSTRUCTURE_DEPENDS is the third-party list every ms_* library and the tool link.
 # exaconstit_fill_depends_list adds each package only if it was found/enabled.
 #------------------------------------------------------------------------------
 set(MICROSTRUCTURE_DEPENDS)
@@ -59,12 +59,10 @@ if(UNIX AND NOT APPLE AND TARGET Threads::Threads)
 endif()
 
 message(STATUS "MICROSTRUCTURE_DEPENDS: ${MICROSTRUCTURE_DEPENDS}")
-# Exported to the parent scope because test/microstructure passes the list straight to its test
-# executables: BLT compiles a source file as CUDA/HIP only when blt::cuda/blt::hip is a direct
-# dependency of its target, and GPU kernels in a test must be compiled as device code. For the
-# same reason, because MICROSTRUCTURE_DEPENDS contains blt::cuda / blt::hip, every ms_* source is
-# compiled as device code (nvcc/hipcc) in GPU builds.
-set(MICROSTRUCTURE_DEPENDS ${MICROSTRUCTURE_DEPENDS} PARENT_SCOPE)
+# BLT compiles a source file as CUDA/HIP only when blt::cuda/blt::hip is a direct dependency of
+# its target; MICROSTRUCTURE_DEPENDS contains them, so every ms_* source is compiled as device
+# code (nvcc/hipcc) in GPU builds. (The tests in test/microstructure are compiled into
+# exaconstit_tests, whose exaconstit_add_test_sources does the same for test files.)
 
 # src/ is on the include path so headers are written "microstructure/..." and
 # "utilities/auto_mesh.hpp", as in the rest of ExaConstit

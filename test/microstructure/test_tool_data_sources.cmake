@@ -21,9 +21,9 @@
 #      end_to_end_data_sources, creates inputs/, np1/ and np2/ in it, copies the seed table into
 #      inputs/ and the mechanics decks with their material files (props_cp_voce.txt,
 #      state_cp_voce.txt) into np2/.
-#   2. test_microstructure_e2e_data_sources_inputs: test_tool_data_sources (a gtest executable, 1
-#      rank, working directory inputs/) writes the DREAM.3D file, the build-plate mesh and the
-#      SPPARKS dump, and reads each back to check it.
+#   2. test_microstructure_e2e_data_sources_inputs: the gtest cases of test_tool_data_sources.cpp
+#      (in exaconstit_tests, 1 rank, working directory inputs/) write the DREAM.3D file, the
+#      build-plate mesh and the SPPARKS dump, and read each back to check it.
 #   3. test_microstructure_e2e_data_sources_convert_spparks: the converter turns the dump into
 #      inputs/e2e_spparks.h5 (only when the configured Python has numpy and h5py; otherwise the
 #      converter case is not registered and configure says so).
@@ -44,7 +44,7 @@
 #      [[Materials]] blocks and the region map (decks ms_seed_table_np1/np2,
 #      ms_voxel_dream3d_np2, ms_build_plate_np2). A test passes when mechanics exits normally.
 #   7. test_microstructure_e2e_data_sources_compare_seed_table_ranks: the seed_table results at 1
-#      and at 2 ranks compared with test_parallel_mesh_input --compare-mechanics (the
+#      and at 2 ranks compared with the parallel_mesh_compare tool of exaconstit_tests (the
 #      test_mechanics.py tolerances).
 # mechanics writes per-rank log files into its working directory, so RESOURCE_LOCK keeps CTest
 # from running two mechanics steps of this chain at the same time under ctest -j.
@@ -94,16 +94,16 @@ if(TARGET mechanics AND TARGET microstructure_generator
                          FIXTURES_SETUP ms_ds_case
                          LABELS         "microstructure")
 
-    # Step 2: the input writer (a gtest executable; see test_tool_data_sources.cpp). ctest needs the
-    # working directory to exist when the test starts, and the setup step deletes and recreates
-    # it, so it is also created here at configure time (for `ctest -N` and direct runs).
-    blt_add_executable(NAME       test_tool_data_sources
-                       SOURCES    test_tool_data_sources.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ms_core ms_io ${MICROSTRUCTURE_DEPENDS} gtest)
+    # Step 2: the input writer (gtest cases in exaconstit_tests; see test_tool_data_sources.cpp).
+    # ctest needs the working directory to exist when the test starts, and the setup step deletes
+    # and recreates it, so it is also created here at configure time (for `ctest -N` and direct
+    # runs).
+    exaconstit_add_test_sources(test_tool_data_sources.cpp)
+    target_link_libraries(exaconstit_tests PRIVATE ms_core ms_io)
+    ms_test_filter(_ds_filter test_tool_data_sources.cpp)
     file(MAKE_DIRECTORY ${_ds_dir}/inputs ${_ds_dir}/np1 ${_ds_dir}/np2)
     blt_add_test(NAME              test_microstructure_e2e_data_sources_inputs
-                 COMMAND           test_tool_data_sources
+                 COMMAND           exaconstit_tests --gtest_filter=${_ds_filter}
                  NUM_MPI_TASKS     1
                  WORKING_DIRECTORY ${_ds_dir}/inputs)
     set_tests_properties(test_microstructure_e2e_data_sources_inputs PROPERTIES
@@ -279,10 +279,10 @@ if(TARGET mechanics AND TARGET microstructure_generator
     endforeach()
 
     # Step 7: the same deck at 1 and at 2 ranks gives the same mechanics result
-    if(TARGET test_parallel_mesh_input)
+    if(TARGET exaconstit_tests)
         set(_test test_microstructure_e2e_data_sources_compare_seed_table_ranks)
         blt_add_test(NAME          ${_test}
-                     COMMAND       $<TARGET_FILE:test_parallel_mesh_input> --compare-mechanics
+                     COMMAND       $<TARGET_FILE:exaconstit_tests> --tool parallel_mesh_compare
                                    ${_ds_dir}/np2/results/ms_seed_table_np1
                                    ${_ds_dir}/np2/results/ms_seed_table_np2
                      NUM_MPI_TASKS 1)

@@ -469,13 +469,3 @@ TEST(microstructure_hook, simulation_state_matches_direct_generation) {
         EXPECT_FALSE(fs::exists(record / "hook_unit.regions"));
     }
 }
-
-/** MPI-aware gtest main: initializes MPI and HYPRE, runs every test on every rank. */
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    mfem::Hypre::Init();
-    ::testing::InitGoogleTest(&argc, argv);
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
-}

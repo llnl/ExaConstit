@@ -10,8 +10,8 @@ ms_add_gtest(NAME          test_tool_outputs
              NUM_MPI_TASKS 1 2 3 4)
 
 # cube_tet.mesh lives in the source tree; its path is resolved from here
-target_compile_definitions(test_tool_outputs PRIVATE
-                           MS_TOOL_OUTPUTS_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_tool_outputs
+                            MS_TOOL_OUTPUTS_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
 
 #------------------------------------------------------------------------------
 # End to end, generated seeds: generator -> byte-identical outputs at 1 and 2 ranks -> mechanics
@@ -45,10 +45,10 @@ target_compile_definitions(test_tool_outputs PRIVATE
 #      (decks ms_u_shape_np1/np2, ms_periodic_np1/np2, ms_lognormal_np2, ms_columnar_np1,
 #      ms_johnson_mehl_np2). A test passes when mechanics exits normally.
 #   5. test_microstructure_e2e_generated_seeds_compare_<case>_ranks: the u_shape and periodic
-#      results at 1 and at 2 ranks compared with test_parallel_mesh_input --compare-mechanics (the
-#      test_mechanics.py tolerances). mechanics writes per-rank log files into its working
-#      directory, so RESOURCE_LOCK keeps CTest from running two mechanics steps of this chain at the
-#      same time under ctest -j.
+#      results at 1 and at 2 ranks compared with the parallel_mesh_compare tool of
+#      exaconstit_tests (the test_mechanics.py tolerances). mechanics writes per-rank log files
+#      into its working directory, so RESOURCE_LOCK keeps CTest from running two mechanics steps
+#      of this chain at the same time under ctest -j.
 #      ------------------------------------------------------------------------------
 if(TARGET mechanics AND TARGET microstructure_generator
    AND NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
@@ -191,11 +191,11 @@ if(TARGET mechanics AND TARGET microstructure_generator
     endforeach()
 
     # Step 5: the same deck at 1 and at 2 ranks gives the same mechanics result
-    if(TARGET test_parallel_mesh_input)
+    if(TARGET exaconstit_tests)
         foreach(_case u_shape periodic)
             set(_test test_microstructure_e2e_generated_seeds_compare_${_case}_ranks)
             blt_add_test(NAME          ${_test}
-                         COMMAND       $<TARGET_FILE:test_parallel_mesh_input> --compare-mechanics
+                         COMMAND       $<TARGET_FILE:exaconstit_tests> --tool parallel_mesh_compare
                                        ${_gs_dir}/np2/results/ms_${_case}_np1
                                        ${_gs_dir}/np2/results/ms_${_case}_np2
                          NUM_MPI_TASKS 1)

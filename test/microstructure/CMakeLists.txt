@@ -9,9 +9,12 @@
 #                DEPENDS_ON    ms_mesh            # only the modules under test
 #                NUM_MPI_TASKS 1 2 3 4)           # optional; omit for a serial test
 #
-# With NUM_MPI_TASKS one test test_mesh_np<N> is registered per rank count up to
-# EXACONSTIT_TEST_MAX_MPI_TASKS; without it a single test named NAME runs the executable directly.
-# The executables link gtest but not gtest_main: write a main() that initializes MPI.
+# The sources are compiled into exaconstit_tests, the one executable of the C++ tests (see
+# test/exaconstit_tests.hpp: no main() in a test file, MPI and HYPRE are started by its main).
+# NAME names the ctest entries: with NUM_MPI_TASKS one test test_mesh_np<N> is registered per
+# rank count up to EXACONSTIT_TEST_MAX_MPI_TASKS, without it a single test named NAME. Each
+# entry runs exaconstit_tests with a --gtest_filter selecting the test suites (the first argument
+# of TEST(...)) of the given sources, so a suite name must not be used by another test file.
 #
 # Test gating: these tests belong to the extensive (non-CI) suite. When
 # EXACONSTIT_ENABLE_EXTENSIVE_TESTS is OFF (cmake/ExaConstitOptions.cmake, the default) this file
@@ -34,12 +37,66 @@ if(NOT DEFINED EXACONSTIT_TEST_MAX_MPI_TASKS)
 endif()
 
 #------------------------------------------------------------------------------
-# ms_add_gtest(NAME <exe> SOURCES <src...> [DEPENDS_ON <targets...>] [NUM_MPI_TASKS <n...>])
+# ms_test_filter(<out_var> <src...>)
 #
-# Builds the gtest executable <exe> into TEST_OUTPUT_DIR, linked against ms_core, the listed
-# ms_* modules, MICROSTRUCTURE_DEPENDS (direct, so BLT compiles GPU sources as device code) and
-# gtest, and registers its ctest entries (label "microstructure"). MPI variants above
-# EXACONSTIT_TEST_MAX_MPI_TASKS are skipped.
+# The --gtest_filter value selecting every test suite of the given sources: "Suite.*" for each
+# distinct suite named in a TEST(Suite, Name) line, joined with ":". Stops the configure if a
+# source has no TEST line (its tests would never run). The sources become configure
+# dependencies, so editing one re-runs CMake and the filter follows its suites.
+#------------------------------------------------------------------------------
+function(ms_test_filter OUT_VAR)
+    set(_suites)
+    foreach(_src ${ARGN})
+        get_filename_component(_abs ${_src} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        # Re-run CMake when the file changes, so a new or renamed suite reaches the filter
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_abs})
+        file(STRINGS ${_abs} _test_lines REGEX "^[ \t]*TEST\\([ \t]*[A-Za-z0-9_]+[ \t]*,")
+        if(NOT _test_lines)
+            message(FATAL_ERROR "ms_add_gtest: no TEST(Suite, Name) line found in ${_src}")
+        endif()
+        foreach(_line ${_test_lines})
+            string(REGEX REPLACE "^[ \t]*TEST\\([ \t]*([A-Za-z0-9_]+).*" "\\1" _suite "${_line}")
+            list(APPEND _suites ${_suite})
+        endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES _suites)
+    list(TRANSFORM _suites APPEND ".*")
+    list(JOIN _suites ":" _filter)
+    set(${OUT_VAR} "${_filter}" PARENT_SCOPE)
+endfunction()
+
+#------------------------------------------------------------------------------
+# ms_test_compile_definitions(<name> <definition...>)
+# ms_test_compile_options(<name> <option...>)
+#
+# Compile definitions (for example a data directory) or options for the sources of the test
+# <name> of ms_add_gtest only: they share exaconstit_tests with every other test file, so these
+# are source file properties, not target properties.
+#------------------------------------------------------------------------------
+function(ms_test_compile_definitions NAME)
+    get_property(_sources GLOBAL PROPERTY MS_TEST_SOURCES_${NAME})
+    if(NOT _sources)
+        message(FATAL_ERROR "ms_test_compile_definitions: no ms_add_gtest test named ${NAME}")
+    endif()
+    set_property(SOURCE ${_sources} TARGET_DIRECTORY exaconstit_tests APPEND
+                 PROPERTY COMPILE_DEFINITIONS ${ARGN})
+endfunction()
+
+function(ms_test_compile_options NAME)
+    get_property(_sources GLOBAL PROPERTY MS_TEST_SOURCES_${NAME})
+    if(NOT _sources)
+        message(FATAL_ERROR "ms_test_compile_options: no ms_add_gtest test named ${NAME}")
+    endif()
+    set_property(SOURCE ${_sources} TARGET_DIRECTORY exaconstit_tests APPEND
+                 PROPERTY COMPILE_OPTIONS ${ARGN})
+endfunction()
+
+#------------------------------------------------------------------------------
+# ms_add_gtest(NAME <name> SOURCES <src...> [DEPENDS_ON <targets...>] [NUM_MPI_TASKS <n...>])
+#
+# Compiles the sources into exaconstit_tests, links it against ms_core and the listed ms_*
+# modules, and registers the ctest entries (label "microstructure") that run
+# the sources' test suites. MPI variants above EXACONSTIT_TEST_MAX_MPI_TASKS are skipped.
 #------------------------------------------------------------------------------
 function(ms_add_gtest)
     # Not the usual arg_ prefix: the BLT macros called below parse into arg_* in this scope
@@ -49,25 +106,33 @@ function(ms_add_gtest)
         message(FATAL_ERROR "ms_add_gtest requires NAME and SOURCES")
     endif()
 
-    blt_add_executable(NAME       ${_ms_NAME}
-                       SOURCES    ${_ms_SOURCES}
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ms_core ${_ms_DEPENDS_ON} ${MICROSTRUCTURE_DEPENDS} gtest)
+    exaconstit_add_test_sources(${_ms_SOURCES})
+    # Remembered for ms_test_compile_definitions / ms_test_compile_options
+    set(_abs_sources)
+    foreach(_src ${_ms_SOURCES})
+        get_filename_component(_abs ${_src} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        list(APPEND _abs_sources ${_abs})
+    endforeach()
+    set_property(GLOBAL PROPERTY MS_TEST_SOURCES_${_ms_NAME} ${_abs_sources})
+    # The ms_* libraries bring MICROSTRUCTURE_DEPENDS with them (BLT DEPENDS_ON), and
+    # exaconstit_tests already links ExaConstit's third-party libraries
+    target_link_libraries(exaconstit_tests PRIVATE ms_core ${_ms_DEPENDS_ON})
+    ms_test_filter(_ms_filter ${_ms_SOURCES})
 
     if(_ms_NUM_MPI_TASKS)
         # One ctest entry per rank count; blt_add_test wraps the command in mpirun -np <N>
         foreach(_np ${_ms_NUM_MPI_TASKS})
             if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
                 blt_add_test(NAME          ${_ms_NAME}_np${_np}
-                             COMMAND       ${_ms_NAME}
+                             COMMAND       exaconstit_tests --gtest_filter=${_ms_filter}
                              NUM_MPI_TASKS ${_np})
                 set_tests_properties(${_ms_NAME}_np${_np} PROPERTIES LABELS "microstructure")
             endif()
         endforeach()
     else()
-        # Serial test: run the executable directly
+        # Serial test: run without mpirun
         blt_add_test(NAME    ${_ms_NAME}
-                     COMMAND ${_ms_NAME})
+                     COMMAND exaconstit_tests --gtest_filter=${_ms_filter})
         set_tests_properties(${_ms_NAME} PROPERTIES LABELS "microstructure")
     endif()
 endfunction()
