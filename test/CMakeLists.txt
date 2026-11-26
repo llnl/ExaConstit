@@ -224,13 +224,10 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS)
 
     # Per-point kinematics of the UMAT model (utilities/kinematics_kernels.hpp) against the host
     # strain measures, and exact deformation gradients from ElementJacobians + GradCalc on a
-    # curved element
-    blt_add_executable(NAME       test_kinematics_kernels
-                       SOURCES    test_kinematics_kernels.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+    # curved element. In exaconstit_tests (suite KinematicsKernels).
+    exaconstit_add_test_sources(test_kinematics_kernels.cpp)
     blt_add_test(NAME          test_kinematics_kernels
-                 COMMAND       test_kinematics_kernels
+                 COMMAND       exaconstit_tests --gtest_filter=KinematicsKernels.*
                  NUM_MPI_TASKS 1)
 
     # User functions from shared libraries: [Materials.State_Vars] register_function and
