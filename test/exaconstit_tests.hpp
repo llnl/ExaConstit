@@ -9,13 +9,15 @@
  * executable links all of ExaConstit and its libraries, which takes from tens of MB (CPU builds)
  * to about half a GB (GPU builds), so one shared executable keeps build directories small. Its
  * main (exaconstit_tests_main.cpp) starts MPI and HYPRE, creates the one mfem::Device of the
- * process ("cpu", or the configuration given with --device <config>) and runs the tests that
- * --gtest_filter selects; each ctest entry runs it with the filter of one test file:
+ * process (left unconfigured, which runs on the host, or configured with --device <config>) and
+ * runs the tests that --gtest_filter selects; each ctest entry runs it with the filter of one
+ * test file:
  *     mpirun -np 2 exaconstit_tests --gtest_filter='restart_mesh_roundtrip.*'
  * A filter that matches no test fails.
  *
  * Rules for a test file:
- * - no main, and never initialize or finalize MPI, HYPRE or an mfem::Device (main does, once);
+ * - no main, and never initialize or finalize MPI or HYPRE, or create an mfem::Device (main does,
+ *   once; a test that configures the device itself uses exaconstit::test::Device());
  * - no file-scope objects owning MPI or MFEM resources (they would outlive MPI), and helpers in
  *   an anonymous namespace, since all test files share one program;
  * - read command line input (an input deck, a case name) that follows gtest's flags with
@@ -30,6 +32,10 @@
 #include <string>
 #include <vector>
 
+namespace mfem {
+class Device;
+}
+
 namespace exaconstit::test {
 
 /**
@@ -38,6 +44,15 @@ namespace exaconstit::test {
  * @return The arguments in order, without the program name (empty if there are none)
  */
 const std::vector<std::string>& Arguments();
+
+/**
+ * @brief The process's mfem::Device, owned by main
+ *
+ * @return The device: configured with the --device <config> given on the command line, or else
+ * unconfigured (MFEM then runs on the host), so that a test can configure it. MFEM allows one
+ * Device object per process, configured at most once.
+ */
+mfem::Device& Device();
 
 /// A helper program: called with its own argc / argv (argv[0] is the tool's name)
 using ToolMain = int (*)(int argc, char* argv[]);

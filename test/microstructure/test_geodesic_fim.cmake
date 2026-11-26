@@ -21,12 +21,12 @@ ms_add_gtest(NAME          test_geodesic_fim
              NUM_MPI_TASKS 1 2 3 4)
 
 # u_shape_hex.mesh lives in the source tree; its path is resolved from here
-target_compile_definitions(test_geodesic_fim PRIVATE
-                           MS_GEODESIC_FIM_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_geodesic_fim
+                            MS_GEODESIC_FIM_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
 
 # The serial label reference in the test calls the local solver functions from its own code and
 # compares with the library bitwise; give it the same floating-point contraction rule as the
 # library (src/microstructure/CMakeLists.txt applies -ffp-contract=off when STRICT_FP is ON).
 if(MICROSTRUCTURE_STRICT_FP)
-    target_compile_options(test_geodesic_fim PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
+    ms_test_compile_options(test_geodesic_fim $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
 endif()

@@ -1,3 +1,5 @@
+#include "exaconstit_tests.hpp"
+
 #include "microstructure/exec_dispatch.hpp"
 #include "microstructure/microstructure_options.hpp"
 #include "microstructure/microstructure_types.hpp"
@@ -14,23 +16,22 @@ namespace ms = exaconstit::microstructure;
 
 namespace {
 
-/** @brief The process's mfem::Device, owned by main() (see there). */
-mfem::Device* g_test_device = nullptr;
-
 /**
- * @brief The process's mfem::Device. MFEM allows one Device object to be configured, once, so
- * all tests share this one.
+ * @brief The process's mfem::Device (exaconstit::test::Device(), owned by the main of
+ * exaconstit_tests). MFEM allows one Device object to be configured, once, so all tests share
+ * this one; it is left unconfigured when no --device is given, so the test below can configure
+ * it.
  */
 mfem::Device& TestDevice() {
-    return *g_test_device;
+    return exaconstit::test::Device();
 }
 
 } // namespace
 
 /*
  * Build-system smoke test of the header-only ms_core contracts (exec dispatch, options and
- * result defaults) and of the auto-mesh helper shared with ExaConstit's makeMesh. If this
- * executable compiles, links and runs, the microstructure CMake wiring is sound.
+ * result defaults) and of the auto-mesh helper shared with ExaConstit's makeMesh. If these
+ * tests compile, link and run, the microstructure CMake wiring is sound.
  */
 
 // The `exec` option values are recognized: "cpu" is always available, unknown names (including
@@ -44,7 +45,7 @@ TEST(MicrostructureSkeleton, ExecAvailability) {
     EXPECT_EQ(ms::IsExecAvailable("openmp"), ms::EXEC_OPENMP_AVAILABLE);
     EXPECT_EQ(ms::IsExecAvailable("gpu"), ms::EXEC_GPU_AVAILABLE);
 
-    // These throw before the device is touched, so TestDevice() stays unconfigured
+    // These throw before the device is touched, so TestDevice() stays as it was
     EXPECT_THROW(ms::ConfigureMfemDevice(TestDevice(), "bogus"), std::invalid_argument);
     if (!ms::EXEC_GPU_AVAILABLE) {
         EXPECT_THROW(ms::ConfigureMfemDevice(TestDevice(), "gpu"), std::invalid_argument);
@@ -54,6 +55,10 @@ TEST(MicrostructureSkeleton, ExecAvailability) {
 // With the mfem::Device configured for "cpu", BVH dispatch hands the generic lambda
 // axom::SEQ_EXEC, and BVH arrays use Axom's host allocator (the id Axom reports for SEQ_EXEC).
 TEST(MicrostructureSkeleton, DispatchAxomExecOnCpuDevice) {
+    // MFEM configures a device once: after exaconstit_tests --device, or in a repeated run
+    if (mfem::Device::IsConfigured()) {
+        GTEST_SKIP() << "the mfem::Device is already configured (exaconstit_tests --device?)";
+    }
     ms::ConfigureMfemDevice(TestDevice(), "cpu");
     EXPECT_TRUE(mfem::Device::Allows(mfem::Backend::CPU));
 
@@ -130,18 +135,4 @@ TEST(MicrostructureSkeleton, AutoMesh) {
         }
         EXPECT_EQ(mesh.GetBdrAttribute(i), expected) << "boundary element " << i;
     }
-}
-
-// gtest driver: MFEM's MPI wrapper initializes MPI (the ms_* code is MPI-aware) and finalizes it at
-// exit.
-int main(int argc, char* argv[]) {
-    mfem::Mpi::Init(argc, argv);
-    // The device is a local of main(), as in the generator and mechanics drivers, so it releases
-    // MFEM's memory pools before main() returns. Destroyed at exit instead (a static), it would
-    // release them after Umpire's own objects are gone in a build where MFEM uses Umpire, and the
-    // program would crash after every test passed.
-    mfem::Device device;
-    g_test_device = &device;
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

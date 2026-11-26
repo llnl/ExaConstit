@@ -9,7 +9,7 @@
 # other attributes are tessellated with 8 new seeds into region 1. The grain mesh is written as a
 # parallel decomposition (Output.mesh_format = "parallel"), and ms_hook_pass_read_np2.toml then
 # runs mechanics without the hook on those parts with the record orientation file and region
-# map; the two runs must give the same results (test_parallel_mesh_input --compare-mechanics).
+# map; the two runs must give the same results (exaconstit_tests --tool parallel_mesh_compare).
 Version = "0.10.0"
 basename = "hook_pass_np2"
 

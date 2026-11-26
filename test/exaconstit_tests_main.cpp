@@ -4,7 +4,7 @@
  *
  * See exaconstit_tests.hpp. Usage:
  *     exaconstit_tests [gtest flags] [--device <config>] [test arguments]
- *         run the tests --gtest_filter selects, on the MFEM device <config> (default "cpu")
+ *         run the tests --gtest_filter selects, on the MFEM device <config> (default: the host)
  *     exaconstit_tests --tool <name> [tool arguments]
  *         run a registered helper program
  */
@@ -32,6 +32,9 @@ std::vector<std::string>& StoredArguments() {
     return arguments;
 }
 
+/// The device main creates, while the tests run
+mfem::Device* g_device = nullptr;
+
 /// Registered helper programs, by name (a function-local static, so registrations from other
 /// files' static initializers find it constructed)
 std::map<std::string, ToolMain>& Tools() {
@@ -43,6 +46,14 @@ std::map<std::string, ToolMain>& Tools() {
 
 const std::vector<std::string>& Arguments() {
     return StoredArguments();
+}
+
+mfem::Device& Device() {
+    if (g_device == nullptr) {
+        std::cerr << "exaconstit_tests: Device() called outside the tests" << std::endl;
+        std::abort();
+    }
+    return *g_device;
 }
 
 bool RegisterTool(const char* name, ToolMain tool_main) {
@@ -81,7 +92,7 @@ int main(int argc, char* argv[]) {
 
     ::testing::InitGoogleTest(&argc, argv);
     // What is left after gtest's flags: "--device <config>" here, the rest for the tests
-    std::string device_config = "cpu";
+    std::string device_config;
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
             device_config = argv[++i];
@@ -90,11 +101,19 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // One device for the whole process (MFEM allows one); it lives until the end of main, so
-    // the memory it manages is released before HYPRE and MPI are finalized
-    mfem::Device device(device_config.c_str());
+    // One device for the whole process (MFEM allows one). Without --device it stays
+    // unconfigured: MFEM runs on the host, and a test may configure it once. Once configured
+    // (here or by a test), it releases the memory it manages when main returns, before HYPRE
+    // and MPI are finalized and, in a build where MFEM uses Umpire, before Umpire's own objects
+    // are gone.
+    mfem::Device device;
+    if (!device_config.empty()) {
+        device.Configure(device_config);
+    }
+    exaconstit::test::g_device = &device;
 
     const int result = RUN_ALL_TESTS();
+    exaconstit::test::g_device = nullptr;
     // A filter matching no test (a renamed suite, a file left out of the build) must not pass
     if (::testing::UnitTest::GetInstance()->test_to_run_count() == 0 &&
         !::testing::GTEST_FLAG(list_tests)) {

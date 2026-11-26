@@ -11,7 +11,7 @@
 # All three have the same [Mesh.Microstructure] table (the hook_voronoi grains). Parts A and the
 # reference generate the grains; part B must skip the hook (the grains, orientations and state
 # come from the checkpoint) and log that it did. The chain then requires part A + B to give the
-# reference results (test_parallel_mesh_input --compare-mechanics).
+# reference results (exaconstit_tests --tool parallel_mesh_compare).
 Version = "0.10.0"
 basename = "hook_restart_full"
 

@@ -253,17 +253,16 @@ endif()
 #     ctest -R microstructure_hook --output-on-failure
 if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS AND ENABLE_MICROSTRUCTURE)
     # Unit test: both table forms, every refusal, and a SimulationState whose grains and
-    # orientations equal a direct GenerateMicrostructure call (test_microstructure_hook.cpp)
-    blt_add_executable(NAME       test_microstructure_hook
-                       SOURCES    test_microstructure_hook.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
-    target_compile_definitions(test_microstructure_hook PRIVATE
-                               EXACONSTIT_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/test/data")
+    # orientations equal a direct GenerateMicrostructure call (test_microstructure_hook.cpp, in
+    # exaconstit_tests: suite microstructure_hook)
+    exaconstit_add_test_sources(test_microstructure_hook.cpp)
+    set_source_files_properties(test_microstructure_hook.cpp TARGET_DIRECTORY exaconstit_tests
+                                PROPERTIES COMPILE_DEFINITIONS
+                                EXACONSTIT_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/test/data")
     foreach(_np 1 2)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             blt_add_test(NAME          test_microstructure_hook_np${_np}
-                         COMMAND       test_microstructure_hook
+                         COMMAND       exaconstit_tests --gtest_filter=microstructure_hook.*
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
@@ -279,8 +278,8 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS AND ENABLE_MICROSTRUCTURE)
     #      (ms_auto_np1.toml); mechanics with the hook at 1 rank (form 1, an options file) and at 2
     #      ranks (form 2, inline tables). Hook vs tool: same seeds, >= 99% equal labels, and equal
     #      mechanics results when the labels are identical. Hook np1 vs np2: byte-identical record
-    #      files and equal mechanics results (test_parallel_mesh_input --compare-mechanics, the
-    #      test_mechanics.py tolerances).
+    #      files and equal mechanics results (the parallel_mesh_compare tool of
+    #      exaconstit_tests, the test_mechanics.py tolerances).
     #   3. hook_two_phase: phase fractions with 2 regions and 2 [[Materials]] blocks (1 rank),
     #      compared with the tool path (seeds, labels, results when the labels are identical).
     #   4. hook_restart: an uninterrupted 5-step hook run, and a 3-step hook run that writes a
@@ -305,7 +304,7 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS AND ENABLE_MICROSTRUCTURE)
     # expected text (PASS_REGULAR_EXPRESSION alone would ignore the exit status). mechanics writes
     # per-rank log files into its working directory, so RESOURCE_LOCK keeps CTest from running
     # two steps of this chain at the same time under ctest -j.
-    if(TARGET microstructure_generator AND TARGET test_parallel_mesh_input
+    if(TARGET microstructure_generator AND TARGET exaconstit_tests
        AND NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
         set(_hk_dir  ${CMAKE_CURRENT_BINARY_DIR}/microstructure_hook_e2e)
         set(_hk_data ${CMAKE_SOURCE_DIR}/test/data)
@@ -400,11 +399,11 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS AND ENABLE_MICROSTRUCTURE)
                                  LABELS            "microstructure")
         endfunction()
 
-        # One --compare-mechanics step between two result directories (relative to _hk_dir)
+        # One parallel_mesh_compare step between two result directories (relative to _hk_dir)
         function(ms_hook_compare)
             cmake_parse_arguments(_c "" "NAME;DIR_A;DIR_B" "NEEDS" ${ARGN})
             blt_add_test(NAME          ${_c_NAME}
-                         COMMAND       $<TARGET_FILE:test_parallel_mesh_input> --compare-mechanics
+                         COMMAND       $<TARGET_FILE:exaconstit_tests> --tool parallel_mesh_compare
                                        ${_hk_dir}/${_c_DIR_A} ${_hk_dir}/${_c_DIR_B}
                          NUM_MPI_TASKS 1)
             set_tests_properties(${_c_NAME} PROPERTIES
@@ -433,8 +432,8 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS AND ENABLE_MICROSTRUCTURE)
                                  LABELS            "microstructure")
         endfunction()
 
-        # The --compare-mechanics command line, for the conditional comparisons
-        set(_hk_compare_mechanics $<TARGET_FILE:test_parallel_mesh_input> --compare-mechanics)
+        # The parallel_mesh_compare command line, for the conditional comparisons
+        set(_hk_compare_mechanics $<TARGET_FILE:exaconstit_tests> --tool parallel_mesh_compare)
 
         # Step 2: hook_vs_tool. The tool writes voronoi_auto.{grains,ori,_grains.csv} into the
         # working directory; ms_auto_np1.toml reads the first two.

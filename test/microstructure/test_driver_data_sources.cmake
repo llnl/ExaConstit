@@ -16,5 +16,5 @@ ms_add_gtest(NAME          test_driver_data_sources
              NUM_MPI_TASKS 1 2 3 4)
 
 # The example options files and their seed table live in the source tree
-target_compile_definitions(test_driver_data_sources PRIVATE
-                           MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_driver_data_sources
+                            MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")

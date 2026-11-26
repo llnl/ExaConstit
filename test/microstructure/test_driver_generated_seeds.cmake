@@ -14,5 +14,5 @@ ms_add_gtest(NAME          test_driver_generated_seeds
              NUM_MPI_TASKS 1 2 3 4)
 
 # cube_tet.mesh and the example options files live in the source tree
-target_compile_definitions(test_driver_generated_seeds PRIVATE
-                           MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")
+ms_test_compile_definitions(test_driver_generated_seeds
+                            MS_DRIVER_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data")

@@ -638,8 +638,9 @@ half a GB in GPU builds, so the C++ tests added on top of `exaconstit-dev` share
 add a test file:
 - write gtest `TEST`s with a suite name of their own and no `main`. The shared one
   (`test/exaconstit_tests_main.cpp`) starts MPI and HYPRE and creates the process's one
-  `mfem::Device` (`"cpu"`, or the configuration given with `--device <config>`), so a test never
-  initializes or finalizes MPI, HYPRE or a device itself;
+  `mfem::Device` (unconfigured, which runs on the host, or configured with `--device <config>`),
+  so a test never initializes or finalizes MPI or HYPRE or creates a device itself (a test that
+  configures the device gets it from `exaconstit::test::Device()`);
 - add the file with `exaconstit_add_test_sources(my_test.cpp)` (in `test/CMakeLists.txt` or a
   test subdirectory; unlike a bare `target_sources`, it has GPU builds compile the file as
   CUDA / HIP), and register each run with the filter of its suite:

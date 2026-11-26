@@ -449,13 +449,16 @@ The tests are registered with `-DEXACONSTIT_ENABLE_EXTENSIVE_TESTS=ON` and carry
 
 ```bash
 ctest -L microstructure --output-on-failure            # everything
-ctest -R test_geodesic_fim --output-on-failure        # one executable, all rank counts
+ctest -R test_geodesic_fim --output-on-failure        # one test file, all rank counts
 ```
 
-`ms_add_gtest` (`test/microstructure/CMakeLists.txt`) builds one gtest executable per file and
-registers one CTest entry per rank count (`<name>_np1` ... `_np4`, limited by
-`EXACONSTIT_TEST_MAX_MPI_TASKS`). Each test file's `.cmake` lists its rank counts. MPI-dependent
-tests compare their results across rank counts or against a serial reference, so every
+The tests are compiled into `exaconstit_tests`, the one executable of ExaConstit's C++ tests (see
+"Adding a C++ Test" in `developers_guide.md`). `ms_add_gtest` (`test/microstructure/CMakeLists.txt`)
+adds a test file's sources to it and registers one CTest entry per rank count
+(`<name>_np1` ... `_np4`, limited by `EXACONSTIT_TEST_MAX_MPI_TASKS`), each running
+`exaconstit_tests` with a `--gtest_filter` that selects the file's test suites; the
+`--output-on-failure` log shows the exact command. Each test file's `.cmake` lists its rank
+counts. MPI-dependent tests compare their results across rank counts or against a serial reference, so every
 partition-independence claim is checked.
 
 ### Unit and module tests (`test/microstructure/`)

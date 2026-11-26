@@ -443,6 +443,8 @@ TEST(SizeTargets, SeedCountAndValidation) {
     EXPECT_DOUBLE_EQ(from.volume[1], 1.5);
 }
 
+namespace {
+
 /**
  * Runs FitWeights on the distributed mesh and on the serial mesh alone (the np = 1 reference)
  * with quadrature samples of the given order (negative: exact default); returns the distributed
@@ -468,6 +470,8 @@ ms::WeightFitResult FitBothWays(mfem::Mesh& serial,
     ExpectSameOnAllRanks(got.weight);
     return got;
 }
+
+} // namespace
 
 // Equal target volumes for 8 random seeds on a 12^3 hex cube (8 quadrature points per element,
 // so the smallest volume step is 1/13824 of the cube): the fit must reach the 2 % tolerance,
@@ -774,11 +778,4 @@ TEST(Lloyd, CentroidalPowerKeepsTargets) {
     EXPECT_LE(MaxRelativeError(m.volume, targets.volume), 0.02 + 1e-12);
     ExpectBitwiseEqual(got.x, ref.x);
     ExpectBitwiseEqual(got.weight, ref.weight);
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

@@ -761,7 +761,7 @@ void ExpectExcludingMatchesBrute(const ms::SeedSet& seeds,
 // with a global and with per-seed tensors), with coincident seeds and random exclusion lists, the
 // result must be exactly the brute-force minimum over the non-excluded seeds, because excluded
 // seeds are skipped only at evaluation and the pruning bounds are true lower bounds.
-TEST(SeedIndex, FindBestExcludingMatchesBruteForce) {
+TEST(SeedIndexExcluding, FindBestExcludingMatchesBruteForce) {
     for (const int n : {1, 2, 300}) {
         std::mt19937_64 gen(77 + n);
         std::uniform_real_distribution<double> uni(0.0, 1.0);
@@ -911,6 +911,8 @@ TEST(ConnectedLabeler, BodyWithoutSeedIsExempt) {
     }
 }
 
+namespace {
+
 /** Number of elements carrying each label (labels 0..num_labels-1). */
 std::vector<int> CountLabels(const std::vector<int>& label, int num_labels) {
     std::vector<int> count(static_cast<std::size_t>(num_labels), 0);
@@ -919,6 +921,8 @@ std::vector<int> CountLabels(const std::vector<int>& label, int num_labels) {
     }
     return count;
 }
+
+} // namespace
 
 // Laguerre f_i = |x - s_i|^2 - w_i.
 // - Seed 0 sits at the centroid of its containing element (0.375)^3, where f_0 = 0, but seed 1
@@ -1253,11 +1257,4 @@ TEST(ConnectedLabeler, InvalidInputThrowsOnAllRanks) {
     const ms::ConnectedLabelReport report = ms::ConstrainToConnectedCells(
         *d.pmesh, MPI_COMM_WORLD, adjacency, seeds, tess, labels, params);
     EXPECT_EQ(report.unresolved_elements, 0);
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

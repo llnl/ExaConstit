@@ -603,6 +603,8 @@ TEST(SeedIndex, BuildRejectsInvalidInput) {
 // Lower bound property
 // -------------------------------------------------------------------------------------------------
 
+namespace {
+
 /**
  * @brief For random boxes and random seeds inside them, with a BinBound summarizing those seeds,
  * expects LowerBound(squared_distance(x, box), bound) <= Eval(i, x) for every seed and many
@@ -686,6 +688,8 @@ void ExpectLowerBoundProperty(bool quadric_per_seed, double weight_scale, const 
         }
     }
 }
+
+} // namespace
 
 // LowerBound <= f for all metrics, including weights of both signs and (Quadric) per-seed
 // tensors, a third of them semidefinite (mu_min = 0).
@@ -989,11 +993,4 @@ TEST(MetricFunctors, DispatchMetricSelectsType) {
             EXPECT_EQ(decltype(metric)::TYPE, t);
         });
     }
-}
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char* argv[]) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

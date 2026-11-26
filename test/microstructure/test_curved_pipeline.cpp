@@ -249,10 +249,3 @@ TEST(CurvedPipeline, HexMatrix) {
 TEST(CurvedPipeline, TetMatrix) {
     RunMatrix(mfem::Element::TETRAHEDRON);
 }
-
-/** MPI-aware gtest main: MPI is initialized before the tests and finalized at exit by mfem::Mpi. */
-int main(int argc, char** argv) {
-    mfem::Mpi::Init(argc, argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}
