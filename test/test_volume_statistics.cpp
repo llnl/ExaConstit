@@ -12,7 +12,9 @@
  * update formulas (including the M2 / M3 cross terms) contributes. StatisticRow() and
  * HistogramRow() are checked against the textbook definitions on the same data.
  *
- * Part of the extensive suite (EXACONSTIT_ENABLE_EXTENSIVE_TESTS).
+ * Part of the extensive suite (EXACONSTIT_ENABLE_EXTENSIVE_TESTS), in exaconstit_tests
+ * (test/exaconstit_tests.hpp):
+ *     exaconstit_tests --gtest_filter='VolumeStatistics.*'
  */
 #include "postprocessing/volume_statistics.hpp"
 
@@ -191,11 +193,3 @@ TEST(VolumeStatistics, ConstantFieldHasNoShape) {
 }
 
 } // namespace
-
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
-}

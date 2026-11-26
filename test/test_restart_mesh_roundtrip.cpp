@@ -43,7 +43,8 @@
 // orientations is not guaranteed; on 2 or more ranks it is typically 0.1 or larger for hexes at
 // order >= 3, against ~1e-15 for the real writer.
 //
-// Run with any number of ranks, for example `mpirun -np 3 ./test_restart_mesh_roundtrip`.
+// Run with any number of ranks, for example
+// `mpirun -np 3 ./exaconstit_tests --gtest_filter='restart_mesh_roundtrip.*'`.
 // Scratch files go to restart_roundtrip_np<ranks>_<case>/ in the working directory.
 
 using axom::sidre::DataStore;
@@ -524,13 +525,4 @@ TEST(restart_mesh_roundtrip, tet_parallel_refinement) {
 
 TEST(restart_mesh_roundtrip, empty_ranks) {
     RunRoundTripCase("empty_ranks", mfem::Element::HEXAHEDRON, 3, 0, true);
-}
-
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    mfem::Hypre::Init();
-    ::testing::InitGoogleTest(&argc, argv);
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
 }

@@ -4,6 +4,8 @@
 
 #include "mfem.hpp"
 
+#include "RAJA/RAJA.hpp"
+
 /**
  * @brief Construct standard B-matrix for finite element strain-displacement relations.
  *

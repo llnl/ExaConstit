@@ -20,6 +20,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 ### Changed
 - ExaCMech materials need no `num_vars`, `floc` or `values` in `[Materials.State_Vars]`: ExaCMech sets every starting state variable itself (the orientations come from `[Materials.Grain]`), so those values were never used. `num_vars` defaults to the count the model requires, and `floc` / `values`, if given, are ignored with a note. An `initialize_function` (function or class) runs after ExaCMech's initialization and is how a run starts from other values.
 - A user `initialize_function` no longer runs on a restart, like the built-in state variable initialization: the checkpoint has the state.
+- The C++ tests added on top of `exaconstit-dev` share one executable, `exaconstit_tests`, run with a `--gtest_filter` per test, instead of one executable each, which keeps build directories small.
 
 ### Fixed
 - Visualization output hung at startup in multi-material runs when an MPI rank owned no element of a material: that material's output spaces, built collectively, were only built on the ranks owning its elements.
