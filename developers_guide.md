@@ -631,6 +631,31 @@ cd test/data
 mpirun -np 4 ../../build/mechanics -opt example.toml
 ```
 
+### Adding a C++ Test
+Every test executable links all of ExaConstit and its libraries, tens of MB on the CPU and about
+half a GB in GPU builds, so the C++ tests added on top of `exaconstit-dev` share one executable,
+`exaconstit_tests`, instead of one each (`test_grad_oper`, the original test, keeps its own). To
+add a test file:
+- write gtest `TEST`s with a suite name of their own and no `main`. The shared one
+  (`test/exaconstit_tests_main.cpp`) starts MPI and HYPRE and creates the process's one
+  `mfem::Device` (`"cpu"`, or the configuration given with `--device <config>`), so a test never
+  initializes or finalizes MPI, HYPRE or a device itself;
+- add the file with `exaconstit_add_test_sources(my_test.cpp)` (in `test/CMakeLists.txt` or a
+  test subdirectory; unlike a bare `target_sources`, it has GPU builds compile the file as
+  CUDA / HIP), and register each run with the filter of its suite:
+  `blt_add_test(NAME my_test_np2 COMMAND exaconstit_tests --gtest_filter=my_suite.* NUM_MPI_TASKS 2)`.
+  A filter that matches no test fails, so a renamed suite is noticed;
+- read command line input (an input deck, a case name) after the gtest flags with
+  `exaconstit::test::Arguments()`, and register a helper program the test needs with
+  `EXACONSTIT_TEST_TOOL("name", main_function)`, run as `exaconstit_tests --tool name ...`
+  (both in `test/exaconstit_tests.hpp`). A tool runs before MPI is started and initializes MPI
+  itself if it needs it;
+- keep the file's helpers in an anonymous namespace, since all test files share one program,
+  and keep MPI or MFEM objects out of file-scope variables (they would outlive MPI).
+
+To run one test by hand, from the build directory:
+`mpirun -np 2 ./bin/exaconstit_tests --gtest_filter='my_suite.*'`.
+
 ### Long Tests
 Some tests take too long for CI and are only registered when configured with
 `-DEXACONSTIT_ENABLE_LONG_TESTS=ON`. They currently cover the checkpoint/restart code on real

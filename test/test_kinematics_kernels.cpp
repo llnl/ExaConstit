@@ -13,7 +13,9 @@
  *   quadrature point (to round-off), and the reference Jacobians must match MFEM's element
  *   transformation.
  *
- * Part of the extensive suite (EXACONSTIT_ENABLE_EXTENSIVE_TESTS).
+ * Part of the extensive suite (EXACONSTIT_ENABLE_EXTENSIVE_TESTS), in exaconstit_tests
+ * (test/exaconstit_tests.hpp):
+ *     exaconstit_tests --gtest_filter='KinematicsKernels.*'
  */
 #include "utilities/kinematics_kernels.hpp"
 #include "utilities/mechanics_kernels.hpp"
@@ -371,11 +373,3 @@ TEST(KinematicsKernels, ExactDeformationGradientOnCurvedElement) {
 }
 
 } // namespace
-
-int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
-    ::testing::InitGoogleTest(&argc, argv);
-    const int result = RUN_ALL_TESTS();
-    MPI_Finalize();
-    return result;
-}

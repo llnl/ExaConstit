@@ -5,7 +5,7 @@
 #
 # libtest_user_functions (test_user_functions.cpp) plays the part of a user's library: it is
 # built against the ExaConstit and MFEM headers but NOT linked with them. The functions it calls
-# are found in the program that loads it (mechanics, or test_state_variable_functions), which
+# are found in the program that loads it (mechanics, or the test executable exaconstit_tests), which
 # exports its symbols (ENABLE_EXPORTS). Linking ExaConstit or MFEM into the library would give
 # it its own copy of their global data (for example MFEM's memory manager), which is wrong.
 #     ctest -R user_functions --output-on-failure
@@ -115,16 +115,13 @@ endforeach()
 # ------------------------------------------------------------------------------------------------
 # Success: the register and initialize functions take effect (in-process check)
 # ------------------------------------------------------------------------------------------------
-blt_add_executable(NAME       test_state_variable_functions
-                   SOURCES    test_state_variable_functions.cpp
-                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
-# The user library calls back into this executable, as it does into mechanics, and the decks'
-# UMAT region uses the built-in UMAT, which is found by symbol name, so it is added here as in
-# mechanics
-target_sources(test_state_variable_functions PRIVATE $<TARGET_OBJECTS:exaconstit_builtin_umat>)
-set_target_properties(test_state_variable_functions PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(test_state_variable_functions test_user_functions test_user_classes)
+# In exaconstit_tests (suite StateVariableFunctions). The user library calls back into the test
+# executable, as it does into mechanics, and the decks' UMAT region uses the built-in UMAT, which
+# is found by symbol name, so it is added here as in mechanics
+exaconstit_add_test_sources(test_state_variable_functions.cpp)
+target_sources(exaconstit_tests PRIVATE $<TARGET_OBJECTS:exaconstit_builtin_umat>)
+set_target_properties(exaconstit_tests PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(exaconstit_tests test_user_functions test_user_classes)
 # The same check for both forms: the classes register the same names and set the same values
 foreach(_uf_form success class_success)
     string(REPLACE "success" "state_vars" _uf_name "${_uf_form}")
@@ -132,7 +129,8 @@ foreach(_uf_form success class_success)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             set(_uf_test test_user_functions_${_uf_name}_np${_np})
             blt_add_test(NAME              ${_uf_test}
-                         COMMAND           test_state_variable_functions
+                         COMMAND           exaconstit_tests
+                                           --gtest_filter=StateVariableFunctions.*
                                            ${CMAKE_CURRENT_BINARY_DIR}/${_uf_form}/${_uf_form}.toml
                          NUM_MPI_TASKS     ${_np}
                          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${_uf_form})
@@ -147,12 +145,9 @@ endforeach()
 # of libtest_user_functions, variant "doubled"), after ExaCMech's initialization (in-process
 # check, as above)
 # ------------------------------------------------------------------------------------------------
-blt_add_executable(NAME       test_example_crystal_state
-                   SOURCES    test_example_crystal_state.cpp
-                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
-set_target_properties(test_example_crystal_state PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(test_example_crystal_state example_user_classes test_user_functions)
+# In exaconstit_tests (suite ExampleCrystalState), which exports its symbols (above)
+exaconstit_add_test_sources(test_example_crystal_state.cpp)
+add_dependencies(exaconstit_tests example_user_classes)
 # Grain per element of the 5x5x5 auto mesh (x fastest, then y, then z): (ix + iy + iz) mod 3 + 1,
 # so each of the 3 grains spreads through the whole cube and, on 2 ranks, over both of them
 set(EXAMPLE_GRAIN_FILE ${CMAKE_CURRENT_BINARY_DIR}/grains_three.txt)
@@ -207,7 +202,8 @@ foreach(EXAMPLE_VARIANT hardened_layer grain_scatter doubled hardened_layer_floc
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             set(_uf_test test_user_classes_example_${EXAMPLE_VARIANT}_np${_np})
             blt_add_test(NAME              ${_uf_test}
-                         COMMAND           test_example_crystal_state
+                         COMMAND           exaconstit_tests
+                                           --gtest_filter=ExampleCrystalState.*
                                            ${_uf_ex_dir}/example.toml ${EXAMPLE_VARIANT}
                          NUM_MPI_TASKS     ${_np}
                          WORKING_DIRECTORY ${_uf_ex_dir})
@@ -376,16 +372,15 @@ if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
     file(WRITE ${STATS_REGION_MAP} "1 1\n2 2\n")
 
     # The 2-part decomposition of the same mesh: part 0 holds the elements numbered before the
-    # first element of material 2, part 1 the rest
-    blt_add_executable(NAME       write_statistics_mesh
-                       SOURCES    write_statistics_mesh.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS})
+    # first element of material 2, part 1 the rest (tool write_statistics_mesh of
+    # exaconstit_tests)
+    exaconstit_add_test_sources(write_statistics_mesh.cpp)
     set(_uf_st_mesh_dir ${CMAKE_CURRENT_BINARY_DIR}/statistics_mesh)
     file(MAKE_DIRECTORY ${_uf_st_mesh_dir})
     set(_uf_st_mesh_prefix ${_uf_st_mesh_dir}/corner_np2.mesh.)
     blt_add_test(NAME          test_user_functions_statistics_mesh
-                 COMMAND       write_statistics_mesh ${STATS_GRAIN_FILE} 5 5 5
+                 COMMAND       exaconstit_tests --tool write_statistics_mesh
+                               ${STATS_GRAIN_FILE} 5 5 5
                                ${_uf_st_mesh_prefix} 2
                  NUM_MPI_TASKS 1)
     set_tests_properties(test_user_functions_statistics_mesh PROPERTIES

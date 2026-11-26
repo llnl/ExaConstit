@@ -29,6 +29,7 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 - UMAT energies `SSE`, `SPD`, `SCD` are kept from step to step (per-region quadrature functions `umat_sse`, `umat_spd`, `umat_scd` with beginning- and end-of-step copies, written to restart files) instead of starting at 0 in every call, so UMATs that accumulate them, for example damage models driven by elastic energy or dissipation, get the accumulated values Abaqus would pass. A restart from a checkpoint written before this change starts them from 0.
 - ExaCMech materials need no `num_vars`, `floc` or `values` in `[Materials.State_Vars]`: ExaCMech sets every starting state variable itself (the orientations come from `[Materials.Grain]`), so those values were never used. `num_vars` defaults to the count the model requires, and `floc` / `values`, if given, are ignored with a note. An `initialize_function` (function or class) runs after ExaCMech's initialization and is how a run starts from other values.
 - A user `initialize_function` no longer runs on a restart, like the built-in state variable initialization: the checkpoint has the state.
+- The C++ tests added on top of `exaconstit-dev` share one executable, `exaconstit_tests`, run with a `--gtest_filter` per test, instead of one executable each, which keeps build directories small.
 
 ### Removed
 - The `thermal` UMAT option: it was read but had no effect. Input files that still set it get a warning.

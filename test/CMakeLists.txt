@@ -49,16 +49,64 @@ blt_add_test(NAME    test_gradient_operation
 
 # MPI tests never use more ranks than the machine has cores, so the suite does not
 # oversubscribe small machines such as the 4-core CI runners (Open MPI refuses to start more
-# ranks than slots by default). The default is the number of logical cores CMake detects;
-# set EXACONSTIT_TEST_MAX_MPI_TASKS to override it. Rank counts above the cap are skipped.
-# It is defined here, outside if(ENABLE_AXOM), because the restart tests, the parallel mesh
-# tests below and test/microstructure all use it.
-cmake_host_system_information(RESULT _detected_cores QUERY NUMBER_OF_LOGICAL_CORES)
+# ranks than slots by default). Open MPI counts physical cores as slots, not hardware threads,
+# so the default is the number of physical cores CMake detects (falling back to logical cores
+# if that is unknown); set EXACONSTIT_TEST_MAX_MPI_TASKS to override it. Rank counts above the
+# cap are skipped. It is defined here, outside if(ENABLE_AXOM), because the restart tests, the
+# parallel mesh tests below and test/microstructure all use it.
+cmake_host_system_information(RESULT _detected_cores QUERY NUMBER_OF_PHYSICAL_CORES)
+if(NOT _detected_cores OR _detected_cores LESS 1)
+    cmake_host_system_information(RESULT _detected_cores QUERY NUMBER_OF_LOGICAL_CORES)
+endif()
 if(NOT _detected_cores OR _detected_cores LESS 1)
     set(_detected_cores 1)
 endif()
 set(EXACONSTIT_TEST_MAX_MPI_TASKS ${_detected_cores} CACHE STRING
-    "Largest number of MPI ranks any test may use (default: detected logical cores)")
+    "Largest number of MPI ranks any test may use (default: detected physical cores)")
+
+####################################
+# exaconstit_tests: one executable for the C++ tests
+####################################
+# Every test executable links all of ExaConstit and its libraries (tens of MB each on the CPU,
+# about half a GB in GPU builds), so the C++ tests added on top of exaconstit-dev (all but
+# test_grad_oper) share one executable, exaconstit_tests (see exaconstit_tests.hpp). A test file
+# adds itself, also from the test subdirectories (added after this point), with
+#     exaconstit_add_test_sources(my_test.cpp)
+# and registers its runs with the filter of its suites:
+#     blt_add_test(NAME my_test COMMAND exaconstit_tests --gtest_filter=my_suite.* ...)
+# Helper programs the tests run are registered in a test file with EXACONSTIT_TEST_TOOL and run
+# as `exaconstit_tests --tool <name> ...`.
+blt_add_executable(NAME       exaconstit_tests
+                   SOURCES    exaconstit_tests_main.cpp
+                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
+                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+# So that test files in the subdirectories find exaconstit_tests.hpp
+target_include_directories(exaconstit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# Adds test files to exaconstit_tests. BLT compiles the SOURCES given to blt_add_executable as
+# CUDA / HIP in GPU builds (device lambdas, and Axom's device arrays, need it), but not files
+# added later, so this does the same for them. Source file properties belong to a directory,
+# hence TARGET_DIRECTORY: the files may be added from a test subdirectory.
+function(exaconstit_add_test_sources)
+    set(_files)
+    foreach(_file ${ARGN})
+        get_filename_component(_abs ${_file} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        list(APPEND _files ${_abs})
+    endforeach()
+    target_sources(exaconstit_tests PRIVATE ${_files})
+    if(ENABLE_CUDA AND NOT BLT_ENABLE_CLANG_CUDA)
+        set_source_files_properties(${_files} TARGET_DIRECTORY exaconstit_tests
+                                    PROPERTIES LANGUAGE CUDA)
+        if(CUDA_SEPARABLE_COMPILATION)
+            set_source_files_properties(${_files} TARGET_DIRECTORY exaconstit_tests
+                                        PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+        endif()
+    elseif(ENABLE_HIP)
+        set_source_files_properties(${_files} TARGET_DIRECTORY exaconstit_tests
+                                    PROPERTIES LANGUAGE HIP)
+    endif()
+endfunction()
+
 
 ####################################
 # Parallel mesh decomposition input ([Mesh] type = "parallel")
@@ -71,21 +119,21 @@ set(EXACONSTIT_TEST_MAX_MPI_TASKS ${_detected_cores} CACHE STRING
 if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS)
     # test_parallel_mesh_input checks the options (type = "parallel", floc as prefix), compares
     # the makeMesh PARALLEL branch with the serial FILE read rank by rank, and checks that
-    # ref_ser/ref_par give the same refined mesh. It also has two helper modes used by the
+    # ref_ser/ref_par give the same refined mesh. It also has two helper tools used by the
     # mechanics comparison below (see the comment at the top of test_parallel_mesh_input.cpp).
-    blt_add_executable(NAME       test_parallel_mesh_input
-                       SOURCES    test_parallel_mesh_input.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
-    target_compile_definitions(test_parallel_mesh_input PRIVATE
-                               EXACONSTIT_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/test/data")
+    # In exaconstit_tests: suite ParallelMeshInput, tools parallel_mesh_write_case and
+    # parallel_mesh_compare.
+    exaconstit_add_test_sources(test_parallel_mesh_input.cpp)
+    set_source_files_properties(test_parallel_mesh_input.cpp TARGET_DIRECTORY exaconstit_tests
+                                PROPERTIES COMPILE_DEFINITIONS
+                                EXACONSTIT_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/test/data")
 
     # A decomposition always has as many parts as ranks, so each rank count tests a different
     # partition (the test writes its own decomposition for the rank count it runs with)
     foreach(_np 1 2 3 4)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             blt_add_test(NAME          test_parallel_mesh_input_np${_np}
-                         COMMAND       test_parallel_mesh_input
+                         COMMAND       exaconstit_tests --gtest_filter=ParallelMeshInput.*
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
@@ -112,7 +160,7 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS)
         endif()
     endforeach()
     blt_add_test(NAME              test_parallel_mesh_mechanics_setup
-                 COMMAND           test_parallel_mesh_input --write-mechanics-case
+                 COMMAND           exaconstit_tests --tool parallel_mesh_write_case
                                    ${_pmi_case_dir} ${_pmi_rank_counts}
                  NUM_MPI_TASKS     1)
     set_tests_properties(test_parallel_mesh_mechanics_setup PROPERTIES
@@ -129,7 +177,7 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS)
                                  RESOURCE_LOCK     parallel_mesh_case)
         endforeach()
         blt_add_test(NAME    test_parallel_mesh_mechanics_compare_np${_np}
-                     COMMAND test_parallel_mesh_input --compare-mechanics
+                     COMMAND exaconstit_tests --tool parallel_mesh_compare
                              ${_pmi_case_dir}/results/serial_np${_np}
                              ${_pmi_case_dir}/results/parallel_np${_np}
                      NUM_MPI_TASKS 1)
@@ -156,37 +204,30 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS)
 
     # VizPointMap: which quadrature point value each visualization node receives, for zone and
     # quadrature output, on curved hex and tet meshes with a partial (one material) region.
-    blt_add_executable(NAME       test_viz_point_map
-                       SOURCES    test_viz_point_map.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+    # In exaconstit_tests (parameterized suite HexAndTet/VizPointMapTest)
+    exaconstit_add_test_sources(test_viz_point_map.cpp)
     foreach(_np 1 2)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             blt_add_test(NAME          test_viz_point_map_np${_np}
-                         COMMAND       test_viz_point_map
+                         COMMAND       exaconstit_tests --gtest_filter=HexAndTet/VizPointMapTest.*
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
 
     # Volume statistics: the exact combination of region statistics (CombineStatistics) and
     # the statistics / histogram rows, against a direct computation on random weighted samples
-    blt_add_executable(NAME       test_volume_statistics
-                       SOURCES    test_volume_statistics.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+    # In exaconstit_tests (suite VolumeStatistics)
+    exaconstit_add_test_sources(test_volume_statistics.cpp)
     blt_add_test(NAME          test_volume_statistics
-                 COMMAND       test_volume_statistics
+                 COMMAND       exaconstit_tests --gtest_filter=VolumeStatistics.*
                  NUM_MPI_TASKS 1)
 
     # Per-point kinematics of the UMAT model (utilities/kinematics_kernels.hpp) against the host
     # strain measures, and exact deformation gradients from ElementJacobians + GradCalc on a
-    # curved element
-    blt_add_executable(NAME       test_kinematics_kernels
-                       SOURCES    test_kinematics_kernels.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+    # curved element. In exaconstit_tests (suite KinematicsKernels).
+    exaconstit_add_test_sources(test_kinematics_kernels.cpp)
     blt_add_test(NAME          test_kinematics_kernels
-                 COMMAND       test_kinematics_kernels
+                 COMMAND       exaconstit_tests --gtest_filter=KinematicsKernels.*
                  NUM_MPI_TASKS 1)
 
     # User functions from shared libraries: [Materials.State_Vars] register_function and
@@ -671,38 +712,15 @@ endif()
 # Checkpoint/restart tests (Axom Sidre)
 ####################################
 if(ENABLE_AXOM)
-    # Mesh round trip through the checkpoint mesh I/O, including a case with empty ranks
-    blt_add_executable(NAME       test_restart_mesh_roundtrip
-                       SOURCES    test_restart_mesh_roundtrip.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
-
-    # SimulationState checkpoint, delete the input files, restart, compare bitwise
-    blt_add_executable(NAME       test_restart_e2e
-                       SOURCES    test_restart_e2e.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
-
-    # MPI tests never use more ranks than the machine has cores, so the suite does not
-    # oversubscribe small machines such as the 4-core CI runners (Open MPI refuses to start more
-    # ranks than slots by default). Open MPI counts physical cores as slots, not hardware
-    # threads, so the default is the number of physical cores CMake detects (falling back to
-    # logical cores if that is unknown); set EXACONSTIT_TEST_MAX_MPI_TASKS to override it. Rank
-    # counts above the cap are skipped.
-    cmake_host_system_information(RESULT _detected_cores QUERY NUMBER_OF_PHYSICAL_CORES)
-    if(NOT _detected_cores OR _detected_cores LESS 1)
-        cmake_host_system_information(RESULT _detected_cores QUERY NUMBER_OF_LOGICAL_CORES)
-    endif()
-    if(NOT _detected_cores OR _detected_cores LESS 1)
-        set(_detected_cores 1)
-    endif()
-    set(EXACONSTIT_TEST_MAX_MPI_TASKS ${_detected_cores} CACHE STRING
-        "Largest number of MPI ranks any test may use (default: detected physical cores)")
+    # In exaconstit_tests: the mesh round trip through the checkpoint mesh I/O, including a case
+    # with empty ranks (suite restart_mesh_roundtrip), and the SimulationState checkpoint: write,
+    # delete the input files, restart, compare bitwise (suite restart_simulation_state)
+    exaconstit_add_test_sources(test_restart_mesh_roundtrip.cpp test_restart_e2e.cpp)
 
     foreach(_np 1 2 3 4)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             blt_add_test(NAME          test_restart_mesh_roundtrip_np${_np}
-                         COMMAND       test_restart_mesh_roundtrip
+                         COMMAND       exaconstit_tests --gtest_filter=restart_mesh_roundtrip.*
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
@@ -710,7 +728,7 @@ if(ENABLE_AXOM)
     foreach(_np 2 3)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             blt_add_test(NAME          test_restart_e2e_np${_np}
-                         COMMAND       test_restart_e2e
+                         COMMAND       exaconstit_tests --gtest_filter=restart_simulation_state.*
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
