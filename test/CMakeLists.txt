@@ -48,20 +48,56 @@ blt_add_test(NAME    test_gradient_operation
              COMMAND test_grad_oper)
 
 ####################################
+# exaconstit_tests: one executable for the C++ tests
+####################################
+# Every test executable links all of ExaConstit and its libraries (tens of MB each on the CPU,
+# about half a GB in GPU builds), so the C++ tests added on top of exaconstit-dev (all but
+# test_grad_oper) share one executable, exaconstit_tests (see exaconstit_tests.hpp). A test file
+# adds itself, also from the test subdirectories (added after this point), with
+#     exaconstit_add_test_sources(my_test.cpp)
+# and registers its runs with the filter of its suites:
+#     blt_add_test(NAME my_test COMMAND exaconstit_tests --gtest_filter=my_suite.* ...)
+# Helper programs the tests run are registered in a test file with EXACONSTIT_TEST_TOOL and run
+# as `exaconstit_tests --tool <name> ...`.
+blt_add_executable(NAME       exaconstit_tests
+                   SOURCES    exaconstit_tests_main.cpp
+                   OUTPUT_DIR ${TEST_OUTPUT_DIR}
+                   DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+# So that test files in the subdirectories find exaconstit_tests.hpp
+target_include_directories(exaconstit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# Adds test files to exaconstit_tests. BLT compiles the SOURCES given to blt_add_executable as
+# CUDA / HIP in GPU builds (device lambdas, and Axom's device arrays, need it), but not files
+# added later, so this does the same for them. Source file properties belong to a directory,
+# hence TARGET_DIRECTORY: the files may be added from a test subdirectory.
+function(exaconstit_add_test_sources)
+    set(_files)
+    foreach(_file ${ARGN})
+        get_filename_component(_abs ${_file} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        list(APPEND _files ${_abs})
+    endforeach()
+    target_sources(exaconstit_tests PRIVATE ${_files})
+    if(ENABLE_CUDA AND NOT BLT_ENABLE_CLANG_CUDA)
+        set_source_files_properties(${_files} TARGET_DIRECTORY exaconstit_tests
+                                    PROPERTIES LANGUAGE CUDA)
+        if(CUDA_SEPARABLE_COMPILATION)
+            set_source_files_properties(${_files} TARGET_DIRECTORY exaconstit_tests
+                                        PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+        endif()
+    elseif(ENABLE_HIP)
+        set_source_files_properties(${_files} TARGET_DIRECTORY exaconstit_tests
+                                    PROPERTIES LANGUAGE HIP)
+    endif()
+endfunction()
+
+####################################
 # Checkpoint/restart tests (Axom Sidre)
 ####################################
 if(ENABLE_AXOM)
-    # Mesh round trip through the checkpoint mesh I/O, including a case with empty ranks
-    blt_add_executable(NAME       test_restart_mesh_roundtrip
-                       SOURCES    test_restart_mesh_roundtrip.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
-
-    # SimulationState checkpoint, delete the input files, restart, compare bitwise
-    blt_add_executable(NAME       test_restart_e2e
-                       SOURCES    test_restart_e2e.cpp
-                       OUTPUT_DIR ${TEST_OUTPUT_DIR}
-                       DEPENDS_ON ${EXACONSTIT_TEST_DEPENDS} gtest)
+    # In exaconstit_tests: the mesh round trip through the checkpoint mesh I/O, including a case
+    # with empty ranks (suite restart_mesh_roundtrip), and the SimulationState checkpoint: write,
+    # delete the input files, restart, compare bitwise (suite restart_simulation_state)
+    exaconstit_add_test_sources(test_restart_mesh_roundtrip.cpp test_restart_e2e.cpp)
 
     # MPI tests never use more ranks than the machine has cores, so the suite does not
     # oversubscribe small machines such as the 4-core CI runners (Open MPI refuses to start more
@@ -82,7 +118,7 @@ if(ENABLE_AXOM)
     foreach(_np 1 2 3 4)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             blt_add_test(NAME          test_restart_mesh_roundtrip_np${_np}
-                         COMMAND       test_restart_mesh_roundtrip
+                         COMMAND       exaconstit_tests --gtest_filter=restart_mesh_roundtrip.*
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
@@ -90,7 +126,7 @@ if(ENABLE_AXOM)
     foreach(_np 2 3)
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
             blt_add_test(NAME          test_restart_e2e_np${_np}
-                         COMMAND       test_restart_e2e
+                         COMMAND       exaconstit_tests --gtest_filter=restart_simulation_state.*
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
