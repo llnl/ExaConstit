@@ -5,6 +5,9 @@ Entries for releases before v0.10.0 were reconstructed from the release tag note
 
 ## [Unreleased]
 
+### Changed
+- The C++ tests added on top of `exaconstit-dev` share one executable, `exaconstit_tests`, run with a `--gtest_filter` per test, instead of one executable each, which keeps build directories small.
+
 ### Fixed
 - Volume-average output headers mislabeled columns (values were correct): stress is `Sxx Syy Szz Syz Sxz Sxy`, and the deformation gradient is column-major `F11 F21 F31 F12 F22 F32 F13 F23 F33`.
 
