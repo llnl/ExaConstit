@@ -13,7 +13,9 @@
 
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
+#include "periodic_bcs/periodic_amgf.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
+#include "periodic_bcs/periodic_warm_start.hpp"
 #include "periodic_bcs/saddle_point_preconditioner.hpp"
 /**
  * @brief Primary driver class for ExaConstit's velocity-based finite element simulations.
@@ -122,6 +124,10 @@ private:
     std::unique_ptr<exaconstit::periodic::PeriodicConstraints> m_periodic;
     std::shared_ptr<exaconstit::periodic::ConstrainedMechOperator> m_periodic_operator;
     std::shared_ptr<exaconstit::periodic::SaddlePointPreconditioner> m_periodic_prec;
+#if defined(MFEM_USE_SUPERLU)
+    /// AMGF on the velocity block (`preconditioner = "AMGF"`), the subspace from C
+    std::shared_ptr<exaconstit::periodic::PeriodicAMGF> m_periodic_amgf;
+#endif
     mutable mfem::Vector m_lambda;
     mfem::Vector m_lambda_start;
     ///@}
@@ -146,6 +152,9 @@ private:
     mfem::DenseMatrix MacroscopicVelocityGradient() const;
 
     /// The constraint right-hand side g = C (Lbar F_bar X) for the start of the current step
+    void PeriodicRightHandSide(mfem::Vector& g) const;
+
+    /// Hand PeriodicRightHandSide() to the constrained operator (fixed for the step's Newton)
     void UpdatePeriodicRightHandSide() const;
 
 public:

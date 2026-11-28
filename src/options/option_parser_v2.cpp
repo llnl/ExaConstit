@@ -791,6 +791,17 @@ bool ExaOptions::validate() {
  */
 bool ExaOptions::validate_periodic_bcs() const {
     const auto& bcs = boundary_conditions;
+    if (solvers.linear_solver.preconditioner == PreconditionerType::AMGF) {
+        if (!mesh.periodicity || solvers.assembly != AssemblyType::FULL) {
+            WARNING_0_OPT("Error: the AMGF preconditioner needs `Mesh.periodicity = true` and "
+                          "`Solvers.assembly = \"FULL\"`");
+            return false;
+        }
+#if !defined(MFEM_USE_SUPERLU)
+        WARNING_0_OPT("Error: the AMGF preconditioner needs MFEM built with SuperLU_DIST");
+        return false;
+#endif
+    }
     if (!mesh.periodicity) {
         if (!bcs.periodic_bcs.empty()) {
             WARNING_0_OPT("Error: `BCs.periodic_bcs` is given but `Mesh.periodicity` is false");
@@ -1145,6 +1156,9 @@ void ExaOptions::print_solver_options() const {
         break;
     case PreconditionerType::CHEBYSHEV:
         std::cout << "CHEBYSHEV\n";
+        break;
+    case PreconditionerType::AMGF:
+        std::cout << "AMGF\n";
         break;
     default:
         std::cout << "Unknown\n";

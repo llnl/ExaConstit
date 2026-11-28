@@ -50,6 +50,20 @@
 
 namespace exaconstit::periodic {
 
+/**
+ * @brief Boolean matrix that selects some columns' entries: row k has a 1 in global column
+ *        first_col + selected_local[k] (collective)
+ *
+ * Applied to a vector of the column space it gathers the selected entries; its transpose injects
+ * a vector of the selected entries back (AMGF's subspace transfer). Rows are owned by the rank
+ * that selected them.
+ */
+std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
+                                                   const mfem::Array<int>& selected_local,
+                                                   HYPRE_BigInt first_col,
+                                                   HYPRE_BigInt global_cols,
+                                                   HYPRE_BigInt* col_starts);
+
 class PeriodicConstraints {
 public:
     /**

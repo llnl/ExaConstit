@@ -8,10 +8,6 @@
 
 namespace exaconstit::periodic {
 
-namespace {
-
-/// Boolean matrix selecting the rows of a parallel vector space whose marker is set: one row per
-/// selected entry, rows numbered by a prefix sum over the ranks (collective)
 std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
                                                    const mfem::Array<int>& selected_local,
                                                    HYPRE_BigInt first_col,
@@ -41,8 +37,6 @@ std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
                                                   row_starts,
                                                   col_starts);
 }
-
-} // namespace
 
 PeriodicConstraints::PeriodicConstraints(mfem::ParFiniteElementSpace& velocity_fes,
                                          const mfem::ParGridFunction& ref_coords,

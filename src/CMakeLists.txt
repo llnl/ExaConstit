@@ -44,6 +44,8 @@ set(EXACONSTIT_HEADERS
     periodic_bcs/constrained_mech_operator.hpp
     periodic_bcs/saddle_point_preconditioner.hpp
     periodic_bcs/block_vector_utils.hpp
+    periodic_bcs/periodic_warm_start.hpp
+    periodic_bcs/periodic_amgf.hpp
     sim_state/simulation_state.hpp
     sim_state/microstructure_hook.hpp
     sim_state/exa_sidre_parmesh.hpp
@@ -108,6 +110,8 @@ set(EXACONSTIT_SOURCES
     periodic_bcs/periodic_constraints.cpp
     periodic_bcs/constrained_mech_operator.cpp
     periodic_bcs/saddle_point_preconditioner.cpp
+    periodic_bcs/periodic_warm_start.cpp
+    periodic_bcs/periodic_amgf.cpp
     sim_state/simulation_state.cpp
     sim_state/microstructure_hook.cpp
     sim_state/exa_sidre_parmesh.cpp

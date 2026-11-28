@@ -35,7 +35,9 @@
 
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
+#include "periodic_bcs/periodic_amgf.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
+#include "periodic_bcs/periodic_warm_start.hpp"
 #include "periodic_bcs/periodicity_mask.hpp"
 #include "periodic_bcs/saddle_point_preconditioner.hpp"
 #include <gtest/gtest.h>
@@ -75,6 +77,9 @@ struct MeshVariant {
     bool graded = false;
     /// Box edge length (the length unit must not matter)
     double length = 1.0;
+    /// AMGF (periodic_amgf.hpp) instead of AMG on the velocity block, with the augmented
+    /// (gamma = 3) block-triangular preconditioner
+    bool amgf = false;
 };
 
 struct PatchResult {
@@ -176,10 +181,22 @@ PatchResult RunPatch(mfem::Element::Type type,
     constraints.RightHandSide(F_minus_I, g);
     op.SetConstraintRightHandSide(g);
 
-    auto amg = std::make_shared<mfem::HypreBoomerAMG>();
-    amg->SetSystemsOptions(3, true);
-    amg->SetPrintLevel(0);
-    SaddlePointPreconditioner prec(constraints, amg);
+    std::shared_ptr<mfem::Solver> tangent;
+    bool upper_triangular = false;
+    double gamma = 0.0;
+    if (variant.amgf) {
+#if defined(MFEM_USE_SUPERLU)
+        tangent = std::make_shared<PeriodicAMGF>(constraints, 3, true, 0);
+        upper_triangular = true;
+        gamma = SaddlePointPreconditioner::DEFAULT_GAMMA;
+#endif
+    } else {
+        auto amg = std::make_shared<mfem::HypreBoomerAMG>();
+        amg->SetSystemsOptions(3, true);
+        amg->SetPrintLevel(0);
+        tangent = amg;
+    }
+    SaddlePointPreconditioner prec(constraints, tangent, upper_triangular, gamma);
     mfem::GMRESSolver gmres(MPI_COMM_WORLD);
     // Relative tolerances only: an absolute one would depend on the length unit of the mesh
     gmres.SetRelTol(1e-13);
@@ -440,6 +457,158 @@ TEST(PeriodicPatchPreconditioner, DefiningIdentities) {
             << (triangular ? "triangular" : "diagonal") << ": velocity block";
     }
 }
+
+TEST(PeriodicPatchWarmStart, LinearStepIsExact) {
+    // Theory manual (13.2c), periodic_warm_start.hpp: for a linear material the warm start from
+    // (v = 0, any lambda) to new corner values is the exact solution of the step, so the full
+    // residual [K v + C_e^T lambda; C v - g] must vanish once the corners take their values.
+    const int n = 4;
+    mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(
+        n, n, n, mfem::Element::HEXAHEDRON, 1.0, 1.0, 1.0, false);
+    for (int e = 0; e < serial.GetNE(); e++) {
+        mfem::Vector c;
+        serial.GetElementCenter(e, c);
+        const int count = (c(0) > 0.5) + (c(1) > 0.5) + (c(2) > 0.5);
+        serial.SetAttribute(e, (count % 2 == 0) ? 1 : 2);
+    }
+    serial.SetAttributes();
+    mfem::ParMesh mesh(MPI_COMM_WORLD, serial);
+    mesh.SetCurvature(1, false, 3, mfem::Ordering::byNODES);
+    mfem::H1_FECollection fec(1, 3);
+    mfem::ParFiniteElementSpace fes(&mesh, &fec, 3, mfem::Ordering::byNODES);
+    mfem::ParGridFunction X(&fes);
+    mesh.GetNodes(X);
+    mfem::Vector lambda_v(2), mu_v(2);
+    const double E[2] = {70.0e3, 350.0e3}, nu = 0.3;
+    for (int a = 0; a < 2; a++) {
+        lambda_v(a) = E[a] * nu / ((1 + nu) * (1 - 2 * nu));
+        mu_v(a) = E[a] / (2 * (1 + nu));
+    }
+    mfem::PWConstCoefficient lam(lambda_v), mu(mu_v);
+    mfem::ParBilinearForm form(&fes);
+    form.AddDomainIntegrator(new mfem::ElasticityIntegrator(lam, mu));
+    form.Assemble();
+    form.Finalize();
+    std::unique_ptr<mfem::HypreParMatrix> K(form.ParallelAssemble());
+
+    mfem::DenseMatrix F_minus_I(3);
+    F_minus_I = 0.0;
+    F_minus_I(0, 0) = 0.2;
+    F_minus_I(1, 1) = -0.05;
+    F_minus_I(2, 2) = -0.05;
+    F_minus_I(0, 1) = 0.03;
+    mfem::VectorFunctionCoefficient affine(3, [&](const mfem::Vector& x, mfem::Vector& u) {
+        F_minus_I.Mult(x, u);
+    });
+    mfem::ParGridFunction u_lin_gf(&fes);
+    u_lin_gf.ProjectCoefficient(affine);
+    mfem::Vector u_lin(fes.GetTrueVSize());
+    u_lin_gf.GetTrueDofs(u_lin);
+
+    PeriodicConstraints constraints(fes, X);
+    LinearElasticOperator elastic(*K, constraints.GetCornerTrueDofs());
+    ConstrainedMechOperator op(elastic, constraints);
+    mfem::Vector g;
+    constraints.RightHandSide(F_minus_I, g);
+    op.SetConstraintRightHandSide(g);
+    const int num_v = fes.GetTrueVSize(), num_l = constraints.NumRows();
+
+    // deltaF: the new corner values (v_prev = 0); force = K_full deltaF, essential rows zeroed
+    mfem::Vector delta_F(num_v), force(num_v);
+    delta_F = 0.0;
+    {
+        double* d_h = delta_F.HostReadWrite();
+        const double* u_h = u_lin.HostRead();
+        for (int t : constraints.GetCornerTrueDofs()) {
+            d_h[t] = u_h[t];
+        }
+    }
+    K->Mult(delta_F, force);
+    force.SetSubVector(constraints.GetCornerTrueDofs(), 0.0);
+
+    auto amg = std::make_shared<mfem::HypreBoomerAMG>();
+    amg->SetSystemsOptions(3, true);
+    amg->SetPrintLevel(0);
+    SaddlePointPreconditioner prec(constraints, amg, true);
+    mfem::GMRESSolver gmres(MPI_COMM_WORLD);
+    gmres.SetRelTol(1e-14);
+    gmres.SetAbsTol(0.0);
+    gmres.SetMaxIter(2000);
+    gmres.SetKDim(200);
+    gmres.SetPreconditioner(prec);
+    mfem::Vector r0(num_v + num_l);
+    {
+        // residual at the start (v = deltaF, lambda = 0), the scale of the check
+        mfem::Vector start(num_v + num_l);
+        start = 0.0;
+        exaconstit::periodic::CopyIntoBlock(start, 0, delta_F);
+        op.Mult(start, r0);
+    }
+    // Start from arbitrary multipliers: the step is linear, so the result must not depend on
+    // them, and the C_e^T lambda term of the force block is exercised
+    mfem::Vector lambda(num_l), dv;
+    lambda.Randomize(5);
+    lambda *= 100.0;
+    exaconstit::periodic::SolvePeriodicWarmStart(
+        constraints,
+        elastic.GetGradient(delta_F),
+        force,
+        delta_F,
+        g,
+        lambda,
+        dv,
+        [&](mfem::Operator& A, const mfem::Vector& rhs, mfem::Vector& sol) {
+            gmres.SetOperator(A);
+            gmres.Mult(rhs, sol);
+        });
+    ASSERT_TRUE(gmres.GetConverged());
+
+    // v = v_prev - dv = -dv, then the corners take their new values
+    mfem::Vector v(dv);
+    v.Neg();
+    {
+        double* v_h = v.HostReadWrite();
+        const double* u_h = u_lin.HostRead();
+        for (int t : constraints.GetCornerTrueDofs()) {
+            v_h[t] = u_h[t];
+        }
+    }
+    mfem::Vector x(num_v + num_l), r(num_v + num_l);
+    exaconstit::periodic::CopyIntoBlock(x, 0, v);
+    exaconstit::periodic::CopyIntoBlock(x, num_v, lambda);
+    op.Mult(x, r);
+    const double r_norm = mfem::GlobalLpNorm(mfem::infinity(), r.Normlinf(), MPI_COMM_WORLD);
+    const double r0_norm = mfem::GlobalLpNorm(mfem::infinity(), r0.Normlinf(), MPI_COMM_WORLD);
+    if (mfem::Mpi::Root()) {
+        std::cout << "  warm start: ||R|| " << r0_norm << " -> " << r_norm << "\n";
+    }
+    EXPECT_GT(r0_norm, 0.0);
+    EXPECT_LT(r_norm, 1e-10 * r0_norm);
+}
+
+#if defined(MFEM_USE_SUPERLU)
+TEST(PeriodicPatchAmgf, SolvesHeterogeneousRve) {
+    // AMGF on the augmented velocity block (SuperLU_DIST on the constraint DOFs) must solve the
+    // heterogeneous patch problems to the same answer as AMG, on any rank count
+    for (const Pattern pattern : {Pattern::STRIP, Pattern::CHECKERBOARD}) {
+        for (const bool perturb : {false, true}) {
+            MeshVariant amgf;
+            amgf.amgf = true;
+            const PatchResult a = RunPatch(mfem::Element::HEXAHEDRON,
+                                           1,
+                                           pattern,
+                                           perturb,
+                                           PeriodicityMask::Full(),
+                                           nullptr,
+                                           amgf);
+            const PatchResult b = RunPatch(mfem::Element::HEXAHEDRON, 1, pattern, perturb);
+            EXPECT_LT(a.constraint_res, 1e-9);
+            EXPECT_LT(a.average_F_error, 1e-9);
+            EXPECT_NEAR(a.fluctuation, b.fluctuation, 1e-9 * b.fluctuation);
+        }
+    }
+}
+#endif
 
 class PeriodicPatchMeshTest : public ::testing::TestWithParam<mfem::Element::Type> {};
 

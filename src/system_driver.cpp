@@ -320,6 +320,9 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
             auto J_hypreSmoother = std::make_shared<mfem::HypreSmoother>();
             J_hypreSmoother->SetType(mfem::HypreSmoother::Chebyshev);
             J_prec = J_hypreSmoother;
+        } else if (linear_solvers.preconditioner == PreconditionerType::AMGF) {
+            // Periodic BCs only (options validation): built in SetupPeriodic(), which knows C
+            J_prec = nullptr;
         } else {
             auto J_hypreSmoother = std::make_shared<mfem::HypreSmoother>();
             J_hypreSmoother->SetType(mfem::HypreSmoother::l1Jacobi);
@@ -344,7 +347,9 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
     J_solver->SetAbsTol(linear_solvers.abs_tol);
     J_solver->SetMaxIter(linear_solvers.max_iter);
     J_solver->SetPrintLevel(linear_solvers.print_level);
-    J_solver->SetPreconditioner(*J_prec);
+    if (J_prec) { // AMGF: set in SetupPeriodic()
+        J_solver->SetPreconditioner(*J_prec);
+    }
 
     auto nonlinear_solver = options.solvers.nonlinear_solver;
     newton_iter = nonlinear_solver.iter;
@@ -476,6 +481,16 @@ void SystemDriver::SetupPeriodic() {
                                                        PeriodicMaskOfEntry(m_periodic_entry),
                                                        options.mesh.periodic_tolerance);
     m_periodic_operator = std::make_shared<ConstrainedMechOperator>(*mech_operator, *m_periodic);
+#if defined(MFEM_USE_SUPERLU)
+    if (options.solvers.linear_solver.preconditioner == PreconditionerType::AMGF) {
+        m_periodic_amgf = std::make_shared<PeriodicAMGF>(*m_periodic,
+                                                         fe_space->GetVDim(),
+                                                         fe_space->GetOrdering() ==
+                                                             mfem::Ordering::byNODES,
+                                                         options.solvers.linear_solver.print_level);
+        J_prec = m_periodic_amgf;
+    }
+#endif
     // GMRES: block upper-triangular preconditioner; MINRES: block diagonal (symmetric)
     const bool gmres = options.solvers.linear_solver.solver_type == LinearSolverType::GMRES;
     m_periodic_prec = std::make_shared<SaddlePointPreconditioner>(
@@ -483,6 +498,12 @@ void SystemDriver::SetupPeriodic() {
     J_solver->SetPreconditioner(*m_periodic_prec);
     m_lambda.UseDevice(true);
     UpdatePeriodicBCs(); // essential DOFs (corners and velocity_bcs), sizes, lambda = 0
+#if defined(MFEM_USE_SUPERLU)
+    if (m_periodic_amgf && m_sim_state->GetMPIID() == 0) {
+        std::cout << "Periodic BCs: AMGF subspace of " << m_periodic_amgf->GetSubspaceSize()
+                  << " of " << fe_space->GlobalTrueVSize() << " velocity DOFs\n";
+    }
+#endif
     if (m_sim_state->GetMPIID() == 0) {
         std::cout << "Periodic BCs: " << m_periodic->NumElementsWithoutMultiplier()
                   << " boundary elements without a multiplier, "
@@ -524,6 +545,11 @@ void SystemDriver::UpdatePeriodicBCs() {
     // entry, new velocity_bcs DOFs, or both)
     m_periodic->SetMaskAndOtherEssentialTrueDofs(mask, velocity_tdofs);
     m_periodic_entry = entry;
+#if defined(MFEM_USE_SUPERLU)
+    if (m_periodic_amgf) {
+        m_periodic_amgf->UpdateConstraints();
+    }
+#endif
     mech_operator->UpdateEssTDofs(m_periodic->GetEssentialTrueDofs(), true);
     m_periodic_operator->UpdateSizes();
     m_periodic_prec->UpdateConstraints();
@@ -557,14 +583,18 @@ mfem::DenseMatrix SystemDriver::MacroscopicVelocityGradient() const {
     return L;
 }
 
-void SystemDriver::UpdatePeriodicRightHandSide() const {
+void SystemDriver::PeriodicRightHandSide(mfem::Vector& g) const {
     // g = C (Fbar_dot X) with Fbar_dot = Lbar Fbar, Fbar exact from the corners at the start of
     // the step (theory manual (3.8)); constant within the step so Newton has a fixed target
     mfem::DenseMatrix F_bar, F_bar_dot(3);
     m_periodic->MacroscopicDeformationGradient(*m_sim_state->GetTimeStartCoords(), F_bar);
     mfem::Mult(MacroscopicVelocityGradient(), F_bar, F_bar_dot);
-    mfem::Vector g;
     m_periodic->RightHandSide(F_bar_dot, g);
+}
+
+void SystemDriver::UpdatePeriodicRightHandSide() const {
+    mfem::Vector g;
+    PeriodicRightHandSide(g);
     m_periodic_operator->SetConstraintRightHandSide(g);
 }
 
@@ -702,47 +732,25 @@ void SystemDriver::SolveInit() const {
     }
     mfem::Operator& oper = mech_operator->GetUpdateBCsAction(*x_prev, deltaF, b);
     if (m_periodic) {
-        // Warm start with the periodic constraint (theory manual (13.2c)): solve
-        //   [K_e  C_e^T] [dv]   [R + K_full deltaF + C_e^T lambda]
-        //   [C_e    0  ] [dl] = [C (v_prev + deltaF) - g          ]
-        // (b already holds R + K_full deltaF with the essential rows zeroed), then
-        // v = v_prev - dv and lambda = lambda - dl; the corners get their new values in
-        // UpdateVelocity().
-        const mfem::Array<int>& offsets = m_periodic_operator->GetBlockOffsets();
-        mfem::HypreParMatrix& C_e = m_periodic->GetJacobianBlock();
-        exaconstit::periodic::SaddlePointJacobian J(*m_periodic);
-        J.SetVelocityBlock(oper);
-        using exaconstit::periodic::CopyFromBlock;
-        using exaconstit::periodic::CopyIntoBlock;
-        const int num_v = offsets[1], num_lambda = offsets[2] - offsets[1];
-        // Force block: R + K_full deltaF + C_e^T lambda
-        mfem::Vector force(b);
-        force.UseDevice(true);
-        C_e.MultTranspose(1.0, m_lambda, 1.0, force);
-        // Constraint block: C (v_prev + deltaF) - g, the residual at the new corner values
+        // Warm start with the periodic constraint (theory manual (13.2c),
+        // periodic_bcs/periodic_warm_start.hpp); b holds R + K_full deltaF with the essential rows
+        // zeroed. Gives dv (the new velocity is x_prev - dv, below) and updates lambda.
         mfem::Vector v_target(*x_prev);
         v_target.UseDevice(true);
         v_target += deltaF;
-        mfem::Vector constraint(num_lambda);
-        constraint.UseDevice(true);
-        m_periodic->Mult(v_target, constraint);
-        mfem::DenseMatrix F_bar, F_bar_dot(3);
-        m_periodic->MacroscopicDeformationGradient(*m_sim_state->GetTimeStartCoords(), F_bar);
-        mfem::Mult(MacroscopicVelocityGradient(), F_bar, F_bar_dot);
         mfem::Vector g;
-        m_periodic->RightHandSide(F_bar_dot, g);
-        constraint -= g;
-        mfem::Vector rhs(offsets[2]), sol(offsets[2]), dlambda(num_lambda);
-        rhs.UseDevice(true);
-        sol.UseDevice(true);
-        dlambda.UseDevice(true);
-        CopyIntoBlock(rhs, 0, force);
-        CopyIntoBlock(rhs, num_v, constraint);
-        sol = 0.0;
-        newton_solver->CGSolver(J, rhs, sol);
-        CopyFromBlock(sol, 0, *x);
-        CopyFromBlock(sol, num_v, dlambda);
-        m_lambda.Add(-1.0, dlambda);
+        PeriodicRightHandSide(g);
+        exaconstit::periodic::SolvePeriodicWarmStart(
+            *m_periodic,
+            oper,
+            b,
+            v_target,
+            g,
+            m_lambda,
+            *x,
+            [this](mfem::Operator& A, const mfem::Vector& rhs, mfem::Vector& sol) {
+                newton_solver->CGSolver(A, rhs, sol);
+            });
     } else {
         x->operator=(0.0);
         // This will give us our -change in velocity

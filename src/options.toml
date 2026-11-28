@@ -750,6 +750,10 @@ grain_file = "grains.txt"
         # - "L1GS" = advanced smoother (can help with multi-material systems with contrasting properties)
         # - "CHEBYSHEV" = polynomial smoother (good for problems with multiple material scales)
         # With FULL, try ILU / L1GS / CHEBYSHEV if JACOBI convergence is too slow
+        # - "AMGF" = AMG with filtering, periodic BCs only (FULL assembly, MFEM built with
+        #   SuperLU_DIST): AMG plus an exact SuperLU_DIST solve on the DOFs the periodic
+        #   constraint couples (the box surface). The fastest choice for periodic RVEs;
+        #   its factorization grows with the surface (n^2 DOFs for an n^3 mesh).
         preconditioner = "JACOBI"
 
         # Periodic BCs ([Mesh] periodicity = true) with FULL assembly only: the
@@ -1467,10 +1471,13 @@ grain_file = "grains.txt"
     #     box face (otherwise the run aborts);
     #   - [Solvers.Krylov] solver = "GMRES" or "MINRES" (CG cannot solve the
     #     saddle-point system and is refused);
-    #   - every [Solvers.Krylov] preconditioner works on the velocity block (AMG,
-    #     ILU, L1GS, CHEBYSHEV, JACOBI for full assembly; the EA / PA ones
-    #     otherwise). With full assembly it is built from the augmented matrix
-    #     K + gamma C^T S^-1 C (see periodic_augmentation in [Solvers.Krylov]).
+    #   - preconditioner (velocity block): with FULL assembly use "AMGF" (best;
+    #     needs SuperLU_DIST) or "AMG" with solver = "GMRES"; "L1GS" works but
+    #     is slower; "ILU", "CHEBYSHEV" and "JACOBI" stall on large polycrystals.
+    #     With full assembly the preconditioner is built from the augmented
+    #     matrix K + gamma C^T S^-1 C (periodic_augmentation in [Solvers.Krylov]).
+    #     EA / PA assembly (Jacobi only) works for small RVEs; large ones need the
+    #     condensed solver of a later phase.
     # Which faces / components are periodic: [[BCs.periodic_bcs]] (default: all).
     # periodicity = false
 

@@ -114,6 +114,8 @@ enum class PreconditionerType {
     ILU,          /**< Incomplete LU factorization preconditioner (Full assembly only) */
     L1GS,         /**< l1-scaled block Gauss-Seidel/SSOR preconditioner (Full assembly only) */
     CHEBYSHEV,    /**< Chebyshev preconditioner (Full assembly only) */
+    AMGF,         /**< AMG with filtering on the periodic-constraint DOFs (periodic BCs, Full
+                     assembly and an MFEM built with SuperLU_DIST only) */
     NOTYPE        /**< Uninitialized or invalid preconditioner type */
 };
 
