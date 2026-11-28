@@ -39,6 +39,10 @@ MeshOptions MeshOptions::from_toml(const toml::value& toml_input) {
         options.periodicity = toml::find<bool>(toml_input, "periodicity");
     }
 
+    if (toml_input.contains("periodic_tolerance")) {
+        options.periodic_tolerance = toml::find<double>(toml_input, "periodic_tolerance");
+    }
+
     // Handle Auto mesh section
     if (options.mesh_type == MeshType::AUTO) {
         auto auto_section = toml::find(toml_input, "Auto");

@@ -13,8 +13,6 @@
  * tolerance then becomes 1e-10 of the element size, whatever the length unit of the mesh. The
  * result is mapped back to the original coordinates. Both polygons are made counter-clockwise first
  * (opposite faces seen in one plane have opposite orientations).
- *
- * Needs ExaConstit built with Axom; without it, every function aborts.
  */
 
 namespace exaconstit::periodic {

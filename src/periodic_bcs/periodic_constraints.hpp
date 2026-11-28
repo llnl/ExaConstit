@@ -58,10 +58,12 @@ public:
      * @param velocity_fes The velocity space (vector H1)
      * @param ref_coords   Reference coordinates (SimulationState::GetRefCoords())
      * @param mask         Active face pairs and components
+     * @param relative_tolerance Box face / edge / corner tolerance, relative to the box diagonal
      */
     PeriodicConstraints(mfem::ParFiniteElementSpace& velocity_fes,
                         const mfem::ParGridFunction& ref_coords,
-                        const PeriodicityMask& mask = PeriodicityMask::Full());
+                        const PeriodicityMask& mask = PeriodicityMask::Full(),
+                        double relative_tolerance = 1.0e-10);
 
     ~PeriodicConstraints();
 
@@ -79,6 +81,10 @@ public:
      * @param tdofs Local velocity true DOFs (the list ExaConstit's BC code produces)
      */
     void SetOtherEssentialTrueDofs(const mfem::Array<int>& tdofs);
+
+    /// SetMask() and SetOtherEssentialTrueDofs() together, with one re-assembly (collective)
+    void SetMaskAndOtherEssentialTrueDofs(const PeriodicityMask& mask,
+                                          const mfem::Array<int>& tdofs);
 
     /// All essential true DOFs the mechanics operator must eliminate: the pinned corners and the
     /// other BCs' DOFs (sorted, unique)
@@ -154,7 +160,13 @@ public:
         return m_num_elements_without_multiplier;
     }
 
+    /// Extra corner pins that block rigid rotations nothing else holds (0 to 3; partial masks)
+    int NumRotationPins() const {
+        return m_num_rotation_pins;
+    }
+
 private:
+    int m_num_rotation_pins = 0;
     /// Assemble C for m_mask and build every derived quantity (collective)
     void Assemble();
 

@@ -16,6 +16,7 @@
 
 #include <iostream>
 #include <limits>
+#include <map>
 
 /**
  * @brief Dirichlet boundary condition function for MFEM integration
@@ -218,13 +219,14 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
     vgrad_origin.SetSize(space_dim, mfem::Device::GetMemoryType());
     vgrad_origin.UseDevice(true);
     if (vgrad_origin_flag) {
-        vgrad_origin.HostReadWrite();
-        vgrad_origin = 0.0;
+        // Written on the host through HostWrite(): `vgrad_origin = 0.0` would run on the device
+        // (UseDevice) and leave the host copy stale for the element writes below.
         // already checked if this exists
         auto origin = sim_state->GetOptions().boundary_conditions.vgrad_bcs[0].origin;
-        vgrad_origin(0) = (*origin)[0];
-        vgrad_origin(1) = (*origin)[1];
-        vgrad_origin(2) = (*origin)[2];
+        double* origin_h = vgrad_origin.HostWrite();
+        origin_h[0] = (*origin)[0];
+        origin_h[1] = (*origin)[1];
+        origin_h[2] = (*origin)[2];
     }
 
     // Set things to the initial step
@@ -404,6 +406,166 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
         newton_solver->SetAdaptiveLinearTolerance(linear_solvers.rel_tol,
                                                   linear_solvers.max_rel_tol);
     }
+
+    if (options.mesh.periodicity) {
+        SetupPeriodic();
+    }
+}
+
+exaconstit::periodic::PeriodicityMask SystemDriver::PeriodicMaskOfEntry(int entry) const {
+    using namespace exaconstit::periodic;
+    const auto& options = m_sim_state->GetOptions();
+    const auto& periodic_bcs = options.boundary_conditions.periodic_bcs;
+    if (periodic_bcs.empty()) {
+        return PeriodicityMask::Full();
+    }
+    // Attribute -> box face from the geometry; both faces of a pair need the same code
+    PeriodicityMask mask;
+    PeriodicBox box(*m_sim_state->GetRefCoords(), options.mesh.periodic_tolerance);
+    std::array<int, 6> code_of_face = {-1, -1, -1, -1, -1, -1};
+    const auto& bc = periodic_bcs[entry];
+    for (size_t i = 0; i < bc.essential_ids.size(); i++) {
+        const int face = box.GetFaceOfAttribute(bc.essential_ids[i]);
+        MFEM_VERIFY(face >= 0,
+                    "BCs.periodic_bcs: boundary attribute " << bc.essential_ids[i]
+                                                            << " is not on a box face");
+        MFEM_VERIFY(code_of_face[face] < 0 || code_of_face[face] == bc.essential_comps[i],
+                    "BCs.periodic_bcs: one box face listed with two component codes");
+        code_of_face[face] = bc.essential_comps[i];
+    }
+    for (int axis = 0; axis < 3; axis++) {
+        const int lo = code_of_face[2 * axis], hi = code_of_face[2 * axis + 1];
+        MFEM_VERIFY(lo == hi,
+                    "BCs.periodic_bcs: both faces of the pair normal to axis "
+                        << axis << " must be listed, with the same component code");
+        std::array<bool, 3> comps = {false, false, false};
+        if (lo > 0) {
+            BCData::GetComponents(lo, comps);
+        }
+        mask.face_pair[axis] = comps;
+    }
+    return mask;
+}
+
+int SystemDriver::PeriodicEntryOfCurrentStep() const {
+    // Entry k of [[BCs.periodic_bcs]] is active from update_steps[k] on (one entry: all steps)
+    const auto& bcs = m_sim_state->GetOptions().boundary_conditions;
+    if (bcs.periodic_bcs.size() <= 1) {
+        return 0;
+    }
+    const int step = std::max(1, BCManager::GetInstance().GetCurrentStep());
+    int entry = 0;
+    for (size_t k = 0; k < bcs.update_steps.size() && k < bcs.periodic_bcs.size(); k++) {
+        if (bcs.update_steps[k] <= step) {
+            entry = static_cast<int>(k);
+        }
+    }
+    return entry;
+}
+
+void SystemDriver::SetupPeriodic() {
+    CALI_CXX_MARK_SCOPE("system_driver_periodic_setup");
+    using namespace exaconstit::periodic;
+    const auto& options = m_sim_state->GetOptions();
+    auto fe_space = m_sim_state->GetMeshParFiniteElementSpace();
+    auto ref_coords = m_sim_state->GetRefCoords();
+
+    m_periodic_entry = PeriodicEntryOfCurrentStep();
+    m_periodic = std::make_unique<PeriodicConstraints>(*fe_space,
+                                                       *ref_coords,
+                                                       PeriodicMaskOfEntry(m_periodic_entry),
+                                                       options.mesh.periodic_tolerance);
+    m_periodic_operator = std::make_shared<ConstrainedMechOperator>(*mech_operator, *m_periodic);
+    // GMRES: block upper-triangular preconditioner; MINRES: block diagonal (symmetric)
+    const bool gmres = options.solvers.linear_solver.solver_type == LinearSolverType::GMRES;
+    m_periodic_prec = std::make_shared<SaddlePointPreconditioner>(
+        *m_periodic, J_prec, gmres, options.solvers.linear_solver.periodic_augmentation);
+    J_solver->SetPreconditioner(*m_periodic_prec);
+    m_lambda.UseDevice(true);
+    UpdatePeriodicBCs(); // essential DOFs (corners and velocity_bcs), sizes, lambda = 0
+    if (m_sim_state->GetMPIID() == 0) {
+        std::cout << "Periodic BCs: " << m_periodic->NumElementsWithoutMultiplier()
+                  << " boundary elements without a multiplier, "
+                  << m_periodic->NumExtendedElements()
+                  << " covered by an extended neighbouring multiplier\n";
+    }
+}
+
+void SystemDriver::UpdatePeriodicBCs() {
+    // The essential DOFs are the pinned box corners and the [[BCs.velocity_bcs]] DOFs, which may
+    // only act on faces / components that are not periodic. A node fixed by velocity_bcs that is
+    // also tied (the perimeter of a non-periodic face) gives up its multiplier in that component.
+    const int entry = PeriodicEntryOfCurrentStep();
+    const exaconstit::periodic::PeriodicityMask mask = PeriodicMaskOfEntry(entry);
+    {
+        exaconstit::periodic::PeriodicBox box(*m_sim_state->GetRefCoords(),
+                                              m_sim_state->GetOptions().mesh.periodic_tolerance);
+        const auto& vel_marker = ess_bdr["ess_vel"];
+        const auto& vel_comps = ess_bdr_component["ess_vel"];
+        for (int a = 0; a < vel_marker.Size(); a++) {
+            const int face = vel_marker[a] ? box.GetFaceOfAttribute(a + 1) : -1;
+            for (int c = 0; face >= 0 && c < 3; c++) {
+                MFEM_VERIFY(!(vel_comps(a, c) && mask.face_pair[face / 2][c]),
+                            "BCs.velocity_bcs on boundary attribute "
+                                << a + 1 << " fixes velocity component " << c
+                                << ", which is periodic on that face (BCs.periodic_bcs)");
+            }
+        }
+    }
+    mfem::Array<int> velocity_tdofs;
+    if (ess_bdr["ess_vel"].Sum() > 0) {
+        m_sim_state->GetMeshParFiniteElementSpace()->GetEssentialTrueDofs(
+            ess_bdr["ess_vel"], velocity_tdofs, ess_bdr_component["ess_vel"]);
+    }
+
+    const mfem::Array<int> old_rows = m_periodic->GetRowTrueDofs();
+    mfem::Vector old_lambda(m_lambda);
+    // One re-assembly of C from the cached pairing and integrals (a new [[BCs.periodic_bcs]]
+    // entry, new velocity_bcs DOFs, or both)
+    m_periodic->SetMaskAndOtherEssentialTrueDofs(mask, velocity_tdofs);
+    m_periodic_entry = entry;
+    mech_operator->UpdateEssTDofs(m_periodic->GetEssentialTrueDofs(), true);
+    m_periodic_operator->UpdateSizes();
+    m_periodic_prec->UpdateConstraints();
+    newton_solver->SetOperator(m_periodic_operator);
+
+    // Carry lambda over to the rows that still exist (same multiplier true DOF)
+    const mfem::Array<int>& new_rows = m_periodic->GetRowTrueDofs();
+    std::map<int, double> previous;
+    old_lambda.HostRead();
+    for (int r = 0; r < old_rows.Size() && r < old_lambda.Size(); r++) {
+        previous[old_rows[r]] = old_lambda(r);
+    }
+    m_lambda.SetSize(new_rows.Size());
+    m_lambda.HostWrite();
+    for (int r = 0; r < new_rows.Size(); r++) {
+        const auto it = previous.find(new_rows[r]);
+        m_lambda(r) = it != previous.end() ? it->second : 0.0;
+    }
+    m_lambda_start = m_lambda;
+}
+
+mfem::DenseMatrix SystemDriver::MacroscopicVelocityGradient() const {
+    // ess_velocity_gradient holds L row by row (see the affine field in UpdateVelocity)
+    mfem::DenseMatrix L(3);
+    const double* v = ess_velocity_gradient.HostRead();
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            L(i, j) = v[3 * i + j];
+        }
+    }
+    return L;
+}
+
+void SystemDriver::UpdatePeriodicRightHandSide() const {
+    // g = C (Fbar_dot X) with Fbar_dot = Lbar Fbar, Fbar exact from the corners at the start of
+    // the step (theory manual (3.8)); constant within the step so Newton has a fixed target
+    mfem::DenseMatrix F_bar, F_bar_dot(3);
+    m_periodic->MacroscopicDeformationGradient(*m_sim_state->GetTimeStartCoords(), F_bar);
+    mfem::Mult(MacroscopicVelocityGradient(), F_bar, F_bar_dot);
+    mfem::Vector g;
+    m_periodic->RightHandSide(F_bar_dot, g);
+    m_periodic_operator->SetConstraintRightHandSide(g);
 }
 
 const mfem::Array<int>& SystemDriver::GetEssTDofList() {
@@ -414,6 +576,35 @@ const mfem::Array<int>& SystemDriver::GetEssTDofList() {
 void SystemDriver::Solve() {
     mfem::Vector zero;
     auto x = m_sim_state->GetPrimalField();
+    // Periodic: the velocity at the start of the step holds this step's corner (and velocity_bcs)
+    // values; RestartCycle() restores the previous step's velocity, so a retry starts from this
+    // copy instead
+    mfem::Vector x_start;
+    if (m_periodic) {
+        m_lambda_start = m_lambda;
+        UpdatePeriodicRightHandSide();
+        x_start.SetSize(x->Size());
+        x_start.UseDevice(true);
+        x_start = *x;
+    }
+    // One Newton solve. With periodic BCs the unknowns are [v; lambda]; every attempt of the step
+    // (also a retried, smaller time step) starts from the multipliers of the start of the step.
+    auto run_newton = [&]() {
+        if (!m_periodic) {
+            newton_solver->Mult(zero, *x);
+            return;
+        }
+        using exaconstit::periodic::CopyFromBlock;
+        using exaconstit::periodic::CopyIntoBlock;
+        const mfem::Array<int>& offsets = m_periodic_operator->GetBlockOffsets();
+        mfem::Vector xb(offsets[2]);
+        xb.UseDevice(true);
+        CopyIntoBlock(xb, 0, *x);
+        CopyIntoBlock(xb, offsets[1], m_lambda_start);
+        newton_solver->Mult(zero, xb);
+        CopyFromBlock(xb, 0, *x);
+        CopyFromBlock(xb, offsets[1], m_lambda);
+    };
     // Global convergence status across all ranks
     bool converged = false;
     if (auto_time) {
@@ -426,7 +617,7 @@ void SystemDriver::Solve() {
         bool succeed_t = false;
         bool succeed = false;
         try {
-            newton_solver->Mult(zero, *x);
+            run_newton();
             succeed_t = newton_solver->GetConverged();
         } catch (const std::exception& exc) {
             // catch anything thrown within try block that derives from std::exception
@@ -445,8 +636,11 @@ void SystemDriver::Solve() {
                     m_sim_state->PrintRetrialTimeStats();
                 }
                 m_sim_state->RestartCycle();
+                if (m_periodic) {
+                    *x = x_start;
+                }
                 try {
-                    newton_solver->Mult(zero, *x);
+                    run_newton();
                     succeed_t = newton_solver->GetConverged();
                 } catch (...) {
                     succeed_t = false;
@@ -464,7 +658,7 @@ void SystemDriver::Solve() {
         // We provide an initial guess for what our current coordinates will look like
         // based on what our last time steps solution was for our velocity field.
         // The end nodes are updated before the 1st step of the solution here so we're good.
-        newton_solver->Mult(zero, *x);
+        run_newton();
         m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), true);
         converged = newton_solver->GetConverged();
     }
@@ -507,10 +701,54 @@ void SystemDriver::SolveInit() const {
         });
     }
     mfem::Operator& oper = mech_operator->GetUpdateBCsAction(*x_prev, deltaF, b);
-    x->operator=(0.0);
-    // This will give us our -change in velocity
-    // So, we want to add the previous velocity terms to it
-    newton_solver->CGSolver(oper, b, *x);
+    if (m_periodic) {
+        // Warm start with the periodic constraint (theory manual (13.2c)): solve
+        //   [K_e  C_e^T] [dv]   [R + K_full deltaF + C_e^T lambda]
+        //   [C_e    0  ] [dl] = [C (v_prev + deltaF) - g          ]
+        // (b already holds R + K_full deltaF with the essential rows zeroed), then
+        // v = v_prev - dv and lambda = lambda - dl; the corners get their new values in
+        // UpdateVelocity().
+        const mfem::Array<int>& offsets = m_periodic_operator->GetBlockOffsets();
+        mfem::HypreParMatrix& C_e = m_periodic->GetJacobianBlock();
+        exaconstit::periodic::SaddlePointJacobian J(*m_periodic);
+        J.SetVelocityBlock(oper);
+        using exaconstit::periodic::CopyFromBlock;
+        using exaconstit::periodic::CopyIntoBlock;
+        const int num_v = offsets[1], num_lambda = offsets[2] - offsets[1];
+        // Force block: R + K_full deltaF + C_e^T lambda
+        mfem::Vector force(b);
+        force.UseDevice(true);
+        C_e.MultTranspose(1.0, m_lambda, 1.0, force);
+        // Constraint block: C (v_prev + deltaF) - g, the residual at the new corner values
+        mfem::Vector v_target(*x_prev);
+        v_target.UseDevice(true);
+        v_target += deltaF;
+        mfem::Vector constraint(num_lambda);
+        constraint.UseDevice(true);
+        m_periodic->Mult(v_target, constraint);
+        mfem::DenseMatrix F_bar, F_bar_dot(3);
+        m_periodic->MacroscopicDeformationGradient(*m_sim_state->GetTimeStartCoords(), F_bar);
+        mfem::Mult(MacroscopicVelocityGradient(), F_bar, F_bar_dot);
+        mfem::Vector g;
+        m_periodic->RightHandSide(F_bar_dot, g);
+        constraint -= g;
+        mfem::Vector rhs(offsets[2]), sol(offsets[2]), dlambda(num_lambda);
+        rhs.UseDevice(true);
+        sol.UseDevice(true);
+        dlambda.UseDevice(true);
+        CopyIntoBlock(rhs, 0, force);
+        CopyIntoBlock(rhs, num_v, constraint);
+        sol = 0.0;
+        newton_solver->CGSolver(J, rhs, sol);
+        CopyFromBlock(sol, 0, *x);
+        CopyFromBlock(sol, num_v, dlambda);
+        m_lambda.Add(-1.0, dlambda);
+    } else {
+        x->operator=(0.0);
+        // This will give us our -change in velocity
+        // So, we want to add the previous velocity terms to it
+        newton_solver->CGSolver(oper, b, *x);
+    }
     auto X = x->ReadWrite();
     auto XPREV = x_prev->Read();
     mfem::forall(x->Size(), [=] MFEM_HOST_DEVICE(int i) {
@@ -523,7 +761,13 @@ void SystemDriver::UpdateEssBdr() {
     if (!mono_def_flag) {
         BCManager::GetInstance().UpdateBCData(
             ess_bdr, ess_bdr_scale, ess_velocity_gradient, ess_bdr_component);
-        mech_operator->UpdateEssTDofs(ess_bdr["total"], mono_def_flag);
+        if (m_periodic) {
+            // Periodic: the essential DOFs are the pinned corners and the velocity_bcs DOFs; the
+            // velocity gradient BC acts through the corners and the constraint, not its faces
+            UpdatePeriodicBCs();
+        } else {
+            mech_operator->UpdateEssTDofs(ess_bdr["total"], mono_def_flag);
+        }
     }
 }
 
@@ -543,7 +787,7 @@ void SystemDriver::UpdateVelocity() {
         GetTrueDofsParallel(*velocity, *vel_tdofs);
     }
 
-    if (ess_bdr["ess_vgrad"].Sum() > 0) {
+    if (ess_bdr["ess_vgrad"].Sum() > 0 || m_periodic) {
         // Just scoping variable usage so we can reuse variables if we'd want to
         {
             const auto nodes = mesh->GetNodes();
@@ -632,7 +876,26 @@ void SystemDriver::UpdateVelocity() {
             GetTrueDofsParallel(*velocity, vel_tdof_tmp);
 
             mfem::Array<int> ess_tdofs(mech_operator->GetEssentialTrueDofs());
-            if (!mono_def_flag) {
+            if (m_periodic) {
+                // Only the pinned corners follow the affine field v = Lbar (x - x0), except in
+                // components a velocity_bcs table fixes there (those keep its value)
+                mfem::Array<int> velocity_tdofs;
+                if (ess_bdr["ess_vel"].Sum() > 0) {
+                    fe_space->GetEssentialTrueDofs(
+                        ess_bdr["ess_vel"], velocity_tdofs, ess_bdr_component["ess_vel"]);
+                }
+                velocity_tdofs.Sort();
+                // Host reads through HostRead(): these arrays are also read on the device
+                const mfem::Array<int>& corners = m_periodic->GetCornerTrueDofs();
+                const int* corner_h = corners.HostRead();
+                mfem::Array<int> pinned;
+                for (int k = 0; k < corners.Size(); k++) {
+                    if (velocity_tdofs.FindSorted(corner_h[k]) < 0) {
+                        pinned.Append(corner_h[k]);
+                    }
+                }
+                ess_tdofs = pinned;
+            } else if (!mono_def_flag) {
                 fe_space->GetEssentialTrueDofs(
                     ess_bdr["ess_vgrad"], ess_tdofs, ess_bdr_component["ess_vgrad"]);
             }

@@ -172,6 +172,11 @@ public:
         }
     }
 
+    /// The last update step made current by GetUpdateStep() (0 before the first)
+    int GetCurrentStep() const {
+        return step;
+    }
+
 private:
     /**
      * @brief Private constructor for singleton pattern

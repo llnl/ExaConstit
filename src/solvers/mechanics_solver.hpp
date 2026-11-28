@@ -19,7 +19,8 @@
  * Key features:
  * - Device-compatible implementation for CPU/GPU execution
  * - Integration with MFEM's operator and linear solver framework
- * - Specialized handling for NonlinearForm operators in solid mechanics
+ * - Any nonlinear operator with a GetGradient(): the mechanics NonlinearForm, or a block operator
+ *   built on it (periodic boundary conditions)
  * - Automatic scaling factor adjustment for convergence improvement
  * - Caliper performance profiling integration
  *
@@ -35,8 +36,9 @@ protected:
     /** @brief Correction vector for Newton iterations */
     mutable mfem::Vector c;
 
-    /** @brief Pointer to the mechanics nonlinear form operator */
-    std::shared_ptr<mfem::NonlinearForm> oper_mech;
+    /** @brief The nonlinear operator F(x) being solved: the mechanics NonlinearForm, or a block
+     *  operator built on it (e.g. the periodic saddle-point operator [v; lambda]) */
+    std::shared_ptr<mfem::Operator> oper_mech;
 
     /** @brief Pointer to the preconditioner */
     std::shared_ptr<mfem::Solver> prec_mech;
@@ -182,18 +184,16 @@ public:
     virtual void SetOperator(const mfem::Operator& op);
 
     /**
-     * @brief Set the nonlinear form operator to be solved
+     * @brief Set the nonlinear operator to be solved
      *
-     * @param op The nonlinear form representing the mechanics problem
+     * @param op The nonlinear operator: Mult() evaluates the residual F(x) and GetGradient(x)
+     *           returns its Jacobian. The mechanics NonlinearForm (NonlinearMechOperator), or an
+     *           operator built on it such as the periodic saddle-point operator.
      *
-     * @details Specialized version for MFEM NonlinearForm operators, which are commonly used
-     * in finite element mechanics problems. This method stores both the general operator
-     * interface and the specific NonlinearForm pointer for specialized mechanics operations.
-     *
-     * @pre The NonlinearForm must be square (height == width)
+     * @pre The operator must be square (height == width)
      * @post Both oper and oper_mech pointers are set, internal vectors are initialized
      */
-    virtual void SetOperator(const std::shared_ptr<mfem::NonlinearForm> op);
+    virtual void SetOperator(const std::shared_ptr<mfem::Operator> op);
 
     /**
      * @brief Set the linear solver for inverting the Jacobian

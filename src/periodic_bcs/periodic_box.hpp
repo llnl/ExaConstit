@@ -100,8 +100,11 @@ public:
      * of one face (MapBoundaryAttributesToFaces()).
      *
      * @param ref_coords Reference nodal coordinates (SimulationState::GetRefCoords())
+     * @param relative_tolerance Tolerance for "on a face / edge / corner", relative to the box
+     *        diagonal (`[Mesh] periodic_tolerance`)
      */
-    explicit PeriodicBox(const mfem::ParGridFunction& ref_coords);
+    explicit PeriodicBox(const mfem::ParGridFunction& ref_coords,
+                         double relative_tolerance = 1.0e-10);
 
     /// Minimum reference coordinate along an axis
     double GetLower(int axis) const {
@@ -161,7 +164,7 @@ private:
     std::array<double, 3> m_lower;
     /// Box maximum per axis
     std::array<double, 3> m_upper;
-    /// Absolute coordinate tolerance: 1e-10 of the box diagonal
+    /// Absolute coordinate tolerance: relative_tolerance x the box diagonal
     double m_tol;
     /// Box face of each boundary attribute (index attribute - 1), size = largest attribute
     std::vector<int> m_face_of_attribute;

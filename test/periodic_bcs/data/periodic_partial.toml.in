@@ -1,0 +1,96 @@
+# Regression deck of partial periodicity (test/periodic_bcs/CMakeLists.txt): the
+# periodic_voce_ea.toml.in box, periodic in x and y only. The z faces are ordinary boundaries:
+# z = 0 held and z = 1 pulled in z by BCs.velocity_bcs, free in x and y. The velocity gradient
+# drives the corners and the periodic constraint (lateral contraction of the x and y pairs).
+# The average stress is compared between 1 and 2 ranks and against
+# periodic_partial_avg_stress.txt (no prototype oracle: the mortar_pbcs branch diverges on this
+# case; the average deformation gradient was checked to follow the imposed motion,
+# F11 = F22 = exp(-0.0005 t), F33 = 1 + 0.001 t).
+Version = "0.9.0"
+basename = "periodic_partial"
+
+[Properties]
+    temperature = 298
+    [Properties.Matl_Props]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/props_cp_voce.txt"
+        num_props = 17
+    [Properties.State_Vars]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/state_cp_voce.txt"
+        num_vars = 24
+    [Properties.Grain]
+        ori_state_var_loc = 9
+        ori_stride = 4
+        ori_type = "quat"
+        num_grains = 500
+        ori_floc = "@EXACONSTIT_TEST_DATA_DIR@/voce_quats.ori"
+        grain_floc = "@EXACONSTIT_TEST_DATA_DIR@/grains.txt"
+
+[BCs]
+    [BCs.time_info]
+        cycle_dependent = true
+        cycles = [1]
+    # Auto mesh attributes: 1 / 4 the z faces, 2 / 5 the x faces, 3 / 6 the y faces
+    [[BCs.periodic_bcs]]
+        essential_ids = [2, 3, 5, 6]
+        essential_comps = 7
+    [[BCs.velocity_bcs]]
+        essential_ids = [1, 4]
+        essential_comps = [3, 3]
+        essential_vals = [0.0, 0.0, 0.0, 0.0, 0.0, 0.001]
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [2, 3, 5, 6]
+        essential_comps = [7, 7, 7, 7]
+        velocity_gradient = [[-0.0005, 0.0, 0.0],
+                             [0.0, -0.0005, 0.0],
+                             [0.0, 0.0, 0.001]]
+        origin = [0.0, 0.0, 0.0]
+
+[Model]
+    mech_type = "exacmech"
+    cp = true
+    [Model.ExaCMech]
+        xtal_type = "fcc"
+        slip_type = "powervoce"
+
+[Time]
+    [Time.Fixed]
+        dt = 1.0
+        t_final = 5.0
+
+[Visualizations]
+    steps = 1
+    visit = false
+    conduit = false
+    paraview = false
+    adios2 = false
+
+[Solvers]
+    assembly = "EA"
+    rtmodel = "CPU"
+    [Solvers.NR]
+        iter = 25
+        rel_tol = 5e-5
+        abs_tol = 5e-10
+    [Solvers.Krylov]
+        iter = 2000
+        rel_tol = 1e-10
+        abs_tol = 1e-27
+        solver = "MINRES"
+        preconditioner = "JACOBI"
+
+[Mesh]
+    ref_ser = 0
+    ref_par = 0
+    p_refinement = 1
+    type = "auto"
+    periodicity = true
+    [Mesh.Auto]
+        length = [1.0, 1.0, 1.0]
+        ncuts = [5, 5, 5]
+
+[PostProcessing]
+    [PostProcessing.volume_averages]
+        enabled = true
+        stress = true
+        def_grad = true
+        output_directory = "./results"

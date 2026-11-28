@@ -10,6 +10,11 @@
 #include "mfem.hpp"
 
 #include <memory>
+
+#include "periodic_bcs/block_vector_utils.hpp"
+#include "periodic_bcs/constrained_mech_operator.hpp"
+#include "periodic_bcs/periodic_constraints.hpp"
+#include "periodic_bcs/saddle_point_preconditioner.hpp"
 /**
  * @brief Primary driver class for ExaConstit's velocity-based finite element simulations.
  *
@@ -107,6 +112,41 @@ private:
 
     /// @brief Reference to simulation state containing mesh, fields, and configuration data
     std::shared_ptr<SimulationState> m_sim_state;
+
+    /** @name Periodic boundary conditions (`[Mesh] periodicity = true`)
+     *  The constraint C v = g, the nonlinear operator on [v; lambda] the Newton solver uses, the
+     *  saddle-point preconditioner, and the Lagrange multipliers carried from step to step (and
+     *  their value at the start of the step, restored when a time step is retried).
+     */
+    ///@{
+    std::unique_ptr<exaconstit::periodic::PeriodicConstraints> m_periodic;
+    std::shared_ptr<exaconstit::periodic::ConstrainedMechOperator> m_periodic_operator;
+    std::shared_ptr<exaconstit::periodic::SaddlePointPreconditioner> m_periodic_prec;
+    mutable mfem::Vector m_lambda;
+    mfem::Vector m_lambda_start;
+    ///@}
+
+    /// Build the periodic constraint and switch the Newton solver to the saddle-point system
+    void SetupPeriodic();
+
+    /// Switch to the [[BCs.periodic_bcs]] entry of the current BC step, if it changed: new
+    /// constraint rows, essential corner DOFs and sizes; keeps lambda of the rows that remain
+    void UpdatePeriodicBCs();
+
+    /// Face pairs and components of [[BCs.periodic_bcs]] entry `entry` (full without the table)
+    exaconstit::periodic::PeriodicityMask PeriodicMaskOfEntry(int entry) const;
+
+    /// The [[BCs.periodic_bcs]] entry active at BCManager's current step
+    int PeriodicEntryOfCurrentStep() const;
+
+    /// Index of the [[BCs.periodic_bcs]] entry the constraint was built for
+    int m_periodic_entry = 0;
+
+    /// The macroscopic velocity gradient Lbar of the current BCs (row i, column j)
+    mfem::DenseMatrix MacroscopicVelocityGradient() const;
+
+    /// The constraint right-hand side g = C (Lbar F_bar X) for the start of the current step
+    void UpdatePeriodicRightHandSide() const;
 
 public:
     /**

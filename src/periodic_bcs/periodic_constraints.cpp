@@ -46,11 +46,12 @@ std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
 
 PeriodicConstraints::PeriodicConstraints(mfem::ParFiniteElementSpace& velocity_fes,
                                          const mfem::ParGridFunction& ref_coords,
-                                         const PeriodicityMask& mask)
+                                         const PeriodicityMask& mask,
+                                         double relative_tolerance)
     : m_velocity_fes(velocity_fes), m_ref_coords(ref_coords), m_mask(mask) {
     CALI_CXX_MARK_SCOPE("periodic_constraints_setup");
     MPI_Comm_dup(velocity_fes.GetComm(), &m_comm);
-    m_box = std::make_unique<PeriodicBox>(ref_coords);
+    m_box = std::make_unique<PeriodicBox>(ref_coords, relative_tolerance);
     m_surface = std::make_unique<PeriodicSurface>(*m_box, velocity_fes, ref_coords);
     m_pairing = PairMortarElements(*m_box, *m_surface, m_comm);
     m_integrals = std::make_unique<SurfaceIntegrals>(IntegrateSurface(*m_surface, m_pairing));
@@ -67,6 +68,13 @@ void PeriodicConstraints::SetMask(const PeriodicityMask& mask) {
 }
 
 void PeriodicConstraints::SetOtherEssentialTrueDofs(const mfem::Array<int>& tdofs) {
+    m_other_essential_tdofs = tdofs;
+    Assemble();
+}
+
+void PeriodicConstraints::SetMaskAndOtherEssentialTrueDofs(const PeriodicityMask& mask,
+                                                           const mfem::Array<int>& tdofs) {
+    m_mask = mask;
     m_other_essential_tdofs = tdofs;
     Assemble();
 }
@@ -124,23 +132,96 @@ void PeriodicConstraints::Assemble() {
     m_row_tdofs = active;
     m_row_integrals.SetSize(active.Size());
     m_row_component.SetSize(active.Size());
-    for (int r = 0; r < active.Size(); r++) {
-        m_row_integrals(r) = ac.row_integrals(active[r]);
-        m_row_component[r] = component_of_tdof[active[r]];
-        MFEM_VERIFY(m_row_component[r] >= 0, "Constraint row without a velocity component");
+    {
+        // Host writes through HostWrite(): both arrays are read on the device (RightHandSide), and
+        // a reassembly after a mask change must not leave a stale device copy behind
+        double* integrals_h = m_row_integrals.HostWrite();
+        int* component_h = m_row_component.HostWrite();
+        const double* row_integrals_l = ac.row_integrals.HostRead();
+        for (int r = 0; r < active.Size(); r++) {
+            integrals_h[r] = row_integrals_l[active[r]];
+            component_h[r] = component_of_tdof[active[r]];
+            MFEM_VERIFY(component_h[r] >= 0, "Constraint row without a velocity component");
+        }
     }
 
     // Corners: scan this rank's velocity nodes (the owner of a corner true DOF need not hold a
-    // boundary element at that corner, so the surface nodes are not enough).
-    m_ref_coords.HostRead();
-    m_corner_tdofs.SetSize(0);
+    // boundary element at that corner, so the surface nodes are not enough). The member arrays
+    // are built as fresh local arrays and then assigned: after the first assembly they may be
+    // device-valid (read by kernels), and Array::operator= copies through the memory manager.
+    mfem::Array<int> corner_tdofs;
     for (auto& corner : m_reference_corner_vdofs) {
         corner = {-1, -1, -1};
     }
+    // Rigid rotations the corner pins and the constraint leave free (theory manual §12.3). The
+    // rotation about axis a, w_a(x) = e_a x (x - x_0) with x_0 the anchor, moves only the two other
+    // components b and c. It is held when
+    //  - b or c is periodic on some face pair: then every corner is pinned in that component, and
+    //    the rotation moves it at the corners away from the axis; or
+    //  - another BC table fixes a DOF where w_a is non-zero (e.g. v_y on the faces z = z_min and
+    //    z_max: the face z = z_max holds the rotation about x, the face z = z_min alone does not).
+    // A free rotation gets one extra pin: component c at the corner one box length from the anchor
+    // along b (where w_a moves c), set to the affine value like every corner pin. Components
+    // without periodicity have no constraint rows, so the extra pin never conflicts with C.
+    std::array<int, 3> rotation_held = {0, 0, 0};
+    for (int axis = 0; axis < 3; axis++) {
+        for (int c : PeriodicBox::OtherAxes(axis)) {
+            if (m_mask.face_pair[0][c] || m_mask.face_pair[1][c] || m_mask.face_pair[2][c]) {
+                rotation_held[axis] = 1;
+            }
+        }
+    }
+    {
+        // Reference position of every true DOF's node (true vector of the coordinates)
+        mfem::Vector X_true(m_velocity_fes.GetTrueVSize());
+        m_ref_coords.GetTrueDofs(X_true);
+        const double* X_h = X_true.HostRead();
+        const int num_nodes = m_velocity_fes.GetTrueVSize() / 3;
+        const bool by_nodes = m_velocity_fes.GetOrdering() == mfem::Ordering::byNODES;
+        auto true_dof = [&](int node, int c) {
+            return by_nodes ? c * num_nodes + node : 3 * node + c;
+        };
+        const int* other_h = m_other_essential_tdofs.HostRead();
+        for (int i = 0; i < m_other_essential_tdofs.Size(); i++) {
+            const int t = other_h[i];
+            const int c = by_nodes ? t / num_nodes : t % 3;
+            const int node = by_nodes ? t % num_nodes : t / 3;
+            double r[3];
+            for (int d = 0; d < 3; d++) {
+                r[d] = X_h[true_dof(node, d)] - m_box->GetLower(d);
+            }
+            for (int axis = 0; axis < 3; axis++) {
+                if (axis == c) {
+                    continue;
+                }
+                // (e_axis x r)_c = eps(c, axis, k) r_k with k the remaining axis
+                const int k = 3 - axis - c;
+                const double sign = ((c + 1) % 3 == axis) ? 1.0 : -1.0;
+                if (std::abs(sign * r[k]) > m_box->GetTolerance()) {
+                    rotation_held[axis] = 1;
+                }
+            }
+        }
+        MPI_Allreduce(MPI_IN_PLACE, rotation_held.data(), 3, MPI_INT, MPI_MAX, m_comm);
+    }
+    // rotation_pin[corner][c]: extra pin of component c at that corner
+    std::array<std::array<bool, 3>, 8> rotation_pin{};
+    m_num_rotation_pins = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        const auto other = PeriodicBox::OtherAxes(axis);
+        if (!rotation_held[axis]) {
+            const int corner = 1 << other[0]; // the anchor + L along other[0]
+            rotation_pin[corner][other[1]] = true;
+            m_num_rotation_pins++;
+        }
+    }
+
+    // Host pointer taken here, after every device use of the coordinates above
+    const double* ref_h = m_ref_coords.HostRead();
     for (int node = 0; node < m_velocity_fes.GetNDofs(); node++) {
         double X[3];
         for (int c = 0; c < 3; c++) {
-            X[c] = m_ref_coords(m_velocity_fes.DofToVDof(node, c));
+            X[c] = ref_h[m_velocity_fes.DofToVDof(node, c)];
         }
         const BoxLocation loc = m_box->Locate(X);
         if (loc.NumFaces() != 3) {
@@ -160,22 +241,30 @@ void PeriodicConstraints::Assemble() {
             if (reference_index >= 0) {
                 m_reference_corner_vdofs[reference_index][c] = vdof;
             }
-            if (m_mask.CornerPinned(corner, c)) {
-                m_corner_tdofs.Append(t);
+            if (m_mask.CornerPinned(corner, c) || rotation_pin[corner][c]) {
+                corner_tdofs.Append(t);
             }
         }
     }
-    m_corner_tdofs.Sort();
-    m_essential_tdofs = m_corner_tdofs;
-    m_essential_tdofs.Append(m_other_essential_tdofs);
-    m_essential_tdofs.Sort();
-    m_essential_tdofs.Unique();
-    m_reference_corner_vdof_list.SetSize(12);
-    for (int i = 0; i < 4; i++) {
-        for (int c = 0; c < 3; c++) {
-            m_reference_corner_vdof_list[3 * i + c] = m_reference_corner_vdofs[i][c];
+    corner_tdofs.Sort();
+    mfem::Array<int> essential_tdofs(corner_tdofs);
+    {
+        const int* other_h = m_other_essential_tdofs.HostRead();
+        for (int i = 0; i < m_other_essential_tdofs.Size(); i++) {
+            essential_tdofs.Append(other_h[i]);
         }
     }
+    essential_tdofs.Sort();
+    essential_tdofs.Unique();
+    mfem::Array<int> reference_corner_vdof_list(12);
+    for (int i = 0; i < 4; i++) {
+        for (int c = 0; c < 3; c++) {
+            reference_corner_vdof_list[3 * i + c] = m_reference_corner_vdofs[i][c];
+        }
+    }
+    m_corner_tdofs = corner_tdofs;
+    m_essential_tdofs = essential_tdofs;
+    m_reference_corner_vdof_list = reference_corner_vdof_list;
 
     // G_k = C X_k with all columns, then split C into C_e (corner columns removed) and C_c
     // EliminateCols takes the list of local column (true DOF) indices, not a marker
@@ -187,7 +276,7 @@ void PeriodicConstraints::Assemble() {
         for (int node = 0; node < m_velocity_fes.GetNDofs(); node++) {
             // Relative to the box minimum: C kills constants, so G_k does not change, but large
             // absolute coordinates would cost digits
-            const double x = m_ref_coords(m_velocity_fes.DofToVDof(node, k)) - m_box->GetLower(k);
+            const double x = ref_h[m_velocity_fes.DofToVDof(node, k)] - m_box->GetLower(k);
             for (int c = 0; c < 3; c++) {
                 Xk(m_velocity_fes.DofToVDof(node, c)) = x;
             }

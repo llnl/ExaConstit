@@ -1,0 +1,87 @@
+# Regression deck of the periodic boundary conditions (test/periodic_bcs/CMakeLists.txt):
+# a 5 x 5 x 5 box of 125 FCC Voce grains (one per element), fully periodic, driven by an
+# isochoric velocity gradient (extension along z at 1e-3 / s) for 5 steps into the elastic-plastic
+# transition. Element assembly, MINRES with ExaConstit's EA preconditioner on the velocity block.
+# The average stress is compared between 1 and 2 ranks and against
+# periodic_voce_ea_avg_stress.txt (reference made with the new code and checked against the
+# mortar_pbcs prototype branch, see gpu_audit/mortar_pbc/AUDIT_LOG.md).
+Version = "0.9.0"
+basename = "periodic_voce_ea"
+
+[Properties]
+    temperature = 298
+    [Properties.Matl_Props]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/props_cp_voce.txt"
+        num_props = 17
+    [Properties.State_Vars]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/state_cp_voce.txt"
+        num_vars = 24
+    [Properties.Grain]
+        ori_state_var_loc = 9
+        ori_stride = 4
+        ori_type = "quat"
+        num_grains = 500
+        ori_floc = "@EXACONSTIT_TEST_DATA_DIR@/voce_quats.ori"
+        grain_floc = "@EXACONSTIT_TEST_DATA_DIR@/grains.txt"
+
+[BCs]
+    [BCs.time_info]
+        cycle_dependent = true
+        cycles = [1]
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = [7, 7, 7, 7, 7, 7]
+        velocity_gradient = [[-0.0005, 0.0, 0.0],
+                             [0.0, -0.0005, 0.0],
+                             [0.0, 0.0, 0.001]]
+        origin = [0.0, 0.0, 0.0]
+
+[Model]
+    mech_type = "exacmech"
+    cp = true
+    [Model.ExaCMech]
+        xtal_type = "fcc"
+        slip_type = "powervoce"
+
+[Time]
+    [Time.Fixed]
+        dt = 1.0
+        t_final = 5.0
+
+[Visualizations]
+    steps = 1
+    visit = false
+    conduit = false
+    paraview = false
+    adios2 = false
+
+[Solvers]
+    assembly = "EA"
+    rtmodel = "CPU"
+    [Solvers.NR]
+        iter = 25
+        rel_tol = 5e-5
+        abs_tol = 5e-10
+    [Solvers.Krylov]
+        iter = 2000
+        rel_tol = 1e-10
+        abs_tol = 1e-27
+        solver = "MINRES"
+        preconditioner = "JACOBI"
+
+[Mesh]
+    ref_ser = 0
+    ref_par = 0
+    p_refinement = 1
+    type = "auto"
+    periodicity = true
+    [Mesh.Auto]
+        length = [1.0, 1.0, 1.0]
+        ncuts = [5, 5, 5]
+
+[PostProcessing]
+    [PostProcessing.volume_averages]
+        enabled = true
+        stress = true
+        def_grad = true
+        output_directory = "./results"

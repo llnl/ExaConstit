@@ -2319,17 +2319,21 @@ Under a reduced specification the corner pinning must change. An *anchor* corner
 one at the minimum coordinate in every axis) is pinned in all three components
 unconditionally, which removes rigid-body translation regardless of which pairs are
 active. The remaining corners are pinned only in active components and only if they are
-incident to an active face. This is enough to remove translation in every case, but it
-is **not** guaranteed to remove rigid-body rotation under a sub-XYZ specification: full
-periodicity removes rotation as a byproduct of the multi-corner pinning (§10.4), but a
-reduced set (X-only, XY, etc.) can leave a rotation about an unpinned axis free. The
-symptom of an un-removed rotation mode is Newton stagnation (the iteration cannot
-converge because the solution is determined only up to a rotation), rather than a clean
-error. The remedy is to add an explicit corner-component pin that removes the residual
-mode; automatic detection of unconstrained rotation modes is a possible future
-addition. For the common case of axis-aligned uniaxial tension (an X-only patch test),
-the configuration happens to be rotation-mode-free, so the default works without an
-extra pin.
+incident to an active face. This is enough to remove translation in every case. Rotation is a different matter.
+The rigid rotation about axis $a$ moves only the two other velocity components $b$ and $c$.
+A component that is active on any face pair is pinned at every corner, which already blocks
+every rotation that moves it. So a rotation about $a$ survives only when **neither $b$ nor $c$
+is active on any pair** and no other boundary condition table fixes either of them. That is a
+specification with a single active component, such as X-only, with nothing else on $y$ and
+$z$. Any specification with two or more active components is rotation-free.
+
+The symptom of a surviving rotation would be a singular saddle-point system and Newton
+stagnation, rather than a clean error. The code therefore detects these cases at assembly
+(one reduction of three flags) and adds one corner pin per free rotation: component $c$ at
+the corner one box length from the anchor along $b$, set to its affine value like every
+corner pin. That is a 3-2-1 support of the remaining rigid motion. Component $c$ has no
+active constraint rows, so the extra pin never conflicts with $C$. It also costs nothing at
+run time.
 
 ## §12.4 Operational note on mid-run changes
 
@@ -2473,26 +2477,35 @@ everywhere except at the essential TDOFs, where it equals
 $\delta_F=v^{(n+1)}_{\text{ess}}-v^{(n)}_{\text{ess}}$ (the corner jump). Decompose the
 sought Newton increment as $\Delta v=\delta_F+\Delta\tilde v$, where $\Delta\tilde v$ is
 the free-DOF correction (zero at the corners, since $\delta_F$ already supplies the full
-corner change). Linearizing equilibrium about the step-$n$ state, with leftover residual
-$R^{(n)}$ (zero if step $n$ converged cleanly),
+corner change). The unknowns are the total velocity and the multipliers (§5.2), so the
+step-$n$ state enters with its reaction. Linearizing equilibrium about
+$(v^{(n)},\lambda^{(n)})$, with leftover internal-force residual $R^{(n)}$ (zero if step $n$
+converged cleanly),
 $$
-R^{(n)}+K(\delta_F+\Delta\tilde v)+C^T\Delta\lambda=0
+R^{(n)}+C_e^T\lambda^{(n)}+K(\delta_F+\Delta\tilde v)+C_e^T\Delta\lambda=0
 \quad\Longrightarrow\quad
-K\,\Delta\tilde v+C^T\Delta\lambda=-R^{(n)}-K\,\delta_F,
+K_e\,\Delta\tilde v+C_e^T\Delta\lambda=-\big(R^{(n)}+K_{\text{full}}\,\delta_F+C_e^T\lambda^{(n)}\big).
 \tag{13.2a}
 $$
-and linearizing the constraint $C(v^{(n)}+\Delta v)=0$ using $Cv^{(n)}=0$,
+The constraint of the new step is $C v=g^{(n+1)}$, and $g$ changes from step to step
+(§5.2), so $C v^{(n)}=g^{(n+1)}$ does not hold. Linearizing $C(v^{(n)}+\delta_F+\Delta\tilde v)=g^{(n+1)}$,
+with $C\,\Delta\tilde v=C_e\,\Delta\tilde v$ because $\Delta\tilde v$ is zero at the corners,
 $$
-C\,\Delta\tilde v=-C\,\delta_F.
+C_e\,\Delta\tilde v=-\big(C(v^{(n)}+\delta_F)-g^{(n+1)}\big).
 \tag{13.2b}
 $$
-Stacking (13.2a)–(13.2b) into the saddle-point form (13.1) gives the warm-start solve
+Stacking (13.2a)–(13.2b) gives the warm-start solve
 $$
-\begin{bmatrix}K_e&C^T\\ C&0\end{bmatrix}
+\begin{bmatrix}K_e&C_e^T\\ C_e&0\end{bmatrix}
 \begin{bmatrix}\Delta\tilde v\\ \Delta\lambda\end{bmatrix}
-=-\begin{bmatrix}R^{(n)}+K_{\text{full}}\,\delta_F\\ C\,\delta_F\end{bmatrix}.
+=-\begin{bmatrix}R^{(n)}+K_{\text{full}}\,\delta_F+C_e^T\lambda^{(n)}\\ C(v^{(n)}+\delta_F)-g^{(n+1)}\end{bmatrix}.
 \tag{13.2c}
 $$
+The code (`SystemDriver::SolveInit`) solves this system for the negated increments: it
+uses ExaConstit's sign convention, with the right-hand side unnegated. It then sets
+$v=v^{(n)}-(\ldots)$ and $\lambda=\lambda^{(n)}-(\ldots)$. The corner entries get their new
+values in the following velocity update.
+
 The **same full-versus-eliminated distinction as §5.3 appears here**, for the same
 reason: the top-left block uses the corner-eliminated $K_e$ (with the corner Dirichlet
 built into its identity rows), but the term $K\,\delta_F$ on the right-hand side must be

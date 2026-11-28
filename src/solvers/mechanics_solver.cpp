@@ -34,20 +34,17 @@ void ExaNewtonSolver::SetOperator(const mfem::Operator& op) {
 }
 
 /**
- * @brief Set operator implementation for NonlinearForm
+ * @brief Set the nonlinear operator (shared ownership)
  *
- * @details This specialized implementation:
- * 1. Stores both the NonlinearForm reference and base Operator interface
- * 2. Enables specialized mechanics operations through oper_mech pointer
- * 3. Provides same setup as general Operator version
- * 4. Allows access to mechanics-specific functionality
+ * @details Stores the operator for the residual and Jacobian evaluations of the solve, and sizes
+ * the work vectors like the general Operator version.
  */
-void ExaNewtonSolver::SetOperator(const std::shared_ptr<mfem::NonlinearForm> op) {
+void ExaNewtonSolver::SetOperator(const std::shared_ptr<mfem::Operator> op) {
     oper_mech = op;
     oper = op.get();
     height = op->Height();
     width = op->Width();
-    MFEM_ASSERT_0(height == width, "square NonlinearForm is required.");
+    MFEM_ASSERT_0(height == width, "square nonlinear operator is required.");
 
     r.SetSize(width, mfem::Device::GetMemoryType());
     r.UseDevice(true);

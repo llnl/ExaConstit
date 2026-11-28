@@ -113,7 +113,7 @@ BoundaryAttributeFaces MapBoundaryAttributesToFaces(const mfem::ParGridFunction&
     return result;
 }
 
-PeriodicBox::PeriodicBox(const mfem::ParGridFunction& ref_coords) {
+PeriodicBox::PeriodicBox(const mfem::ParGridFunction& ref_coords, double relative_tolerance) {
     CALI_CXX_MARK_SCOPE("periodic_box_setup");
     const mfem::ParFiniteElementSpace& fes = *ref_coords.ParFESpace();
     MFEM_VERIFY(fes.GetVDim() == 3 && fes.GetParMesh()->Dimension() == 3,
@@ -141,7 +141,7 @@ PeriodicBox::PeriodicBox(const mfem::ParGridFunction& ref_coords) {
                     "Periodic box has zero length along axis " << axis);
         diagonal += GetLength(axis) * GetLength(axis);
     }
-    m_tol = 1.0e-10 * std::sqrt(diagonal);
+    m_tol = relative_tolerance * std::sqrt(diagonal);
 
     BoundaryAttributeFaces faces = MapBoundaryAttributesToFaces(
         ref_coords, m_lower, m_upper, m_tol);

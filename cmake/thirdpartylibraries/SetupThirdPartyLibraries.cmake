@@ -137,7 +137,7 @@ if(SNLS_USE_RAJA_PORT_SUITE)
 endif() # End SNLS_USE_RAJA_PORT_SUITE check
 
 ################################
-# Axom (optional)
+# Axom (required: periodic boundary conditions, microstructure generation, Sidre restarts)
 ################################
 # Axom installs a proper CMake package config (axom-config.cmake under
 # ${AXOM_DIR}/lib/cmake/axom). find_package CONFIG mode picks it up
@@ -169,7 +169,7 @@ if (DEFINED AXOM_DIR)
         message(FATAL_ERROR "Unable to find Axom with given path ${AXOM_DIR}")
     endif()
 else()
-    message(STATUS "Axom support disabled")
+    message(FATAL_ERROR "ExaConstit requires Axom: set AXOM_DIR to an Axom install")
 endif()
 
 

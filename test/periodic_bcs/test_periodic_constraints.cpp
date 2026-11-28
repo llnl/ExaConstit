@@ -22,6 +22,7 @@
 #include <cmath>
 #include <memory>
 #include <tuple>
+#include <utility>
 
 #include "periodic_bcs/periodic_constraints.hpp"
 #include <gtest/gtest.h>
@@ -181,7 +182,11 @@ TEST_P(PeriodicConstraintsTest, MasksAndRoundTrip) {
     PeriodicityMask x_only;
     x_only.face_pair = {{{true, false, false}, {false, false, false}, {false, false, false}}};
     pc.SetMask(x_only);
-    EXPECT_EQ(GlobalCount(pc.GetCornerTrueDofs().Size()), 3 + 7) << "anchor + x of 7 corners";
+    // Only v_x is periodic: the rotation about x (moving v_y, v_z) is held by nothing else, so
+    // one extra pin (v_z at the corner +L_y from the anchor) removes it (theory manual §12.3)
+    EXPECT_EQ(pc.NumRotationPins(), 1);
+    EXPECT_EQ(GlobalCount(pc.GetCornerTrueDofs().Size()), 3 + 7 + 1)
+        << "anchor + x of 7 corners + the rotation pin";
     for (int r = 0; r < pc.NumRows(); r++) {
         EXPECT_EQ(pc.GetRowComponents()[r], 0);
     }
@@ -190,9 +195,44 @@ TEST_P(PeriodicConstraintsTest, MasksAndRoundTrip) {
     PeriodicityMask xy;
     xy.face_pair = {{{true, true, false}, {true, true, false}, {false, false, false}}};
     pc.SetMask(xy);
+    EXPECT_EQ(pc.NumRotationPins(), 0) << "two periodic components block every rotation";
     EXPECT_EQ(GlobalCount(pc.GetCornerTrueDofs().Size()), 3 + 7 * 2);
 
+    // x-only again, but an ordinary BC fixes v_y on the y faces: that blocks the rotation
+    {
+        mfem::Array<int> y_faces(s.mesh->bdr_attributes.Max());
+        y_faces = 0;
+        y_faces[1] = 1; // MakeCartesian3D: attribute 2 = y min, 4 = y max
+        y_faces[3] = 1;
+        mfem::Array<int> vy_tdofs;
+        s.fes->GetEssentialTrueDofs(y_faces, vy_tdofs, 1);
+        pc.SetMask(x_only);
+        pc.SetOtherEssentialTrueDofs(vy_tdofs);
+        EXPECT_EQ(pc.NumRotationPins(), 0) << "v_y fixed elsewhere holds the rotation about x";
+        pc.SetOtherEssentialTrueDofs(mfem::Array<int>());
+    }
+    // v_y fixed only on z = z_min (through the anchor): the rotation about x does not move v_y
+    // there, so it stays free and needs its pin; on z = z_max it is held
+    for (const auto& [attribute, pins] : {std::pair<int, int>{1, 1}, std::pair<int, int>{6, 0}}) {
+        mfem::Array<int> face(s.mesh->bdr_attributes.Max());
+        face = 0;
+        face[attribute - 1] = 1; // MakeCartesian3D: attribute 1 = z min, 6 = z max
+        mfem::Array<int> vy_tdofs;
+        s.fes->GetEssentialTrueDofs(face, vy_tdofs, 1);
+        pc.SetMask(x_only);
+        pc.SetOtherEssentialTrueDofs(vy_tdofs);
+        EXPECT_EQ(pc.NumRotationPins(), pins) << "v_y fixed on boundary attribute " << attribute;
+        pc.SetOtherEssentialTrueDofs(mfem::Array<int>());
+    }
+
+    // Component x periodic on every pair: still only v_x, still one free rotation (about x)
+    PeriodicityMask x_component;
+    x_component.face_pair = {{{true, false, false}, {true, false, false}, {true, false, false}}};
+    pc.SetMask(x_component);
+    EXPECT_EQ(pc.NumRotationPins(), 1);
+
     pc.SetMask(PeriodicityMask::Full());
+    EXPECT_EQ(pc.NumRotationPins(), 0);
     ASSERT_EQ(GlobalCount(pc.NumRows()), full_rows);
     mfem::Vector Cv(pc.NumRows());
     pc.Mult(v, Cv);

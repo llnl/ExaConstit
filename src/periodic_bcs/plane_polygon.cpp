@@ -2,12 +2,10 @@
 
 #include "mfem.hpp"
 
-#if defined(EXACONSTIT_USE_AXOM)
-#include "axom/primal.hpp"
-#endif
-
 #include <algorithm>
 #include <cmath>
+
+#include "axom/primal.hpp"
 
 namespace exaconstit::periodic {
 
@@ -28,7 +26,6 @@ double ElementArea(const PlanePoints& a, int na) {
 
 std::vector<std::array<double, 2>>
 OverlapPolygon(const PlanePoints& a, int na, const PlanePoints& b, int nb) {
-#if defined(EXACONSTIT_USE_AXOM)
     using Polygon = axom::primal::Polygon<double, 2, axom::primal::PolygonArray::Static, 12>;
     // Length scale and origin of the non-mortar element
     const std::array<double, 2> origin = a[0];
@@ -54,10 +51,6 @@ OverlapPolygon(const PlanePoints& a, int na, const PlanePoints& b, int nb) {
         result.push_back({origin[0] + scale * overlap[k][0], origin[1] + scale * overlap[k][1]});
     }
     return result;
-#else
-    MFEM_ABORT("Periodic boundary conditions need ExaConstit built with Axom (AXOM_DIR)");
-    return {};
-#endif
 }
 
 } // namespace exaconstit::periodic

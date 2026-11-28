@@ -790,7 +790,7 @@ You'll need to manually build all dependencies first:
 10. **MFEM** (`new_perf_updates` branch of https://github.com/rcarson3/mfem for this development branch; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the optional Conduit visualization output (`[Visualizations] conduit = true`; without it such runs skip the Conduit files with a note), which needs a fork commit newer than `74ded90` (the one that makes `ConduitDataCollection` compile again and write ranks without elements)
 11. **SNLS** (`expt/carson16/no_team` branch; v0.4.4 for v0.10.x) - built with `USE_BATCH_SOLVERS=ON` (CI's CPU-only build, which has no Umpire or CHAI, uses `USE_RAJA_ONLY=ON`)
 12. **ExaCMech** (`expt/carson16/no_team` branch; v0.4.3 for v0.10.x) - built against the standalone SNLS via `SNLS_DIR` (its CMake config is in `share/snls/cmake` of the SNLS install)
-13. **Axom** (v0.14.0) - with Sidre (optional for ExaConstit; enabled when `AXOM_DIR` is given)
+13. **Axom** (v0.14.0) - with Sidre; required (`AXOM_DIR`): periodic boundary conditions (polygon clipping), the microstructure generator and restarts use it
 
 See the `scripts/install/common/build_functions_*.sh` files for the exact build commands and CMake options.
 

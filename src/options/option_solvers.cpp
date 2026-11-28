@@ -53,6 +53,13 @@ LinearSolverOptions LinearSolverOptions::from_toml(const toml::value& toml_input
             toml::find<std::string>(toml_input, "preconditioner"));
     }
 
+    if (toml_input.contains("periodic_augmentation")) {
+        // Accept an integer as well as a float (periodic_augmentation = 10)
+        const auto& value = toml::find(toml_input, "periodic_augmentation");
+        options.periodic_augmentation = value.is_integer() ? static_cast<double>(value.as_integer())
+                                                           : toml::get<double>(value);
+    }
+
     if (toml_input.contains("abs_tol")) {
         options.abs_tol = toml::find<double>(toml_input, "abs_tol");
     }

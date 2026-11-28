@@ -225,9 +225,16 @@ struct MeshOptions {
     int order = 1;
 
     /**
-     * @brief Whether to enforce periodic boundary conditions
+     * @brief Whether to enforce periodic boundary conditions (mortar method, see
+     * doc/periodic_bcs_theory.md); the mesh must be an axis-aligned box
      */
     bool periodicity = false;
+
+    /**
+     * @brief Tolerance for deciding that a node lies on a face, edge or corner of the periodic box,
+     * relative to the box diagonal
+     */
+    double periodic_tolerance = 1.0e-10;
 
     /**
      * @brief The [Mesh.Microstructure] table as written in the input deck, or empty when the
@@ -816,6 +823,13 @@ struct LinearSolverOptions {
     PreconditionerType preconditioner = PreconditionerType::AMG;
 
     /**
+     * @brief Periodic BCs with full assembly: weight gamma of the augmented velocity block
+     * K_e + gamma C^T S^-1 C the preconditioner is built from (0 = off; see
+     * periodic_bcs/saddle_point_preconditioner.hpp)
+     */
+    double periodic_augmentation = 3.0;
+
+    /**
      * @brief Absolute convergence tolerance for linear solver
      */
     double abs_tol = 1e-30;
@@ -1208,6 +1222,28 @@ struct LegacyBC {
 /**
  * @brief Boundary conditions configuration
  */
+/**
+ * @brief Periodic boundary conditions: which face pairs tie which velocity components
+ *
+ * @details Only used with `[Mesh] periodicity = true`. Each listed boundary attribute is a box
+ * face. Both faces of a pair must be listed, with the same component code, as for every essential
+ * BC: 0 none, 1 X, 2 Y, 3 Z, 4 XY, 5 YZ, 6 XZ, 7 XYZ. The velocity components that are not
+ * periodic may carry [[BCs.velocity_bcs]]. One table applies to the whole run; with several,
+ * table k is active from update_steps[k] on. Without a table, all faces are periodic in all
+ * components.
+ */
+struct PeriodicBC {
+    /// Boundary attributes of the periodic faces
+    std::vector<int> essential_ids;
+    /// Component code per attribute (the input may also give one code for all; default 7)
+    std::vector<int> essential_comps;
+
+    /// Sizes match and codes are in 0..7
+    bool validate() const;
+
+    static PeriodicBC from_toml(const toml::value& toml_input);
+};
+
 struct BoundaryOptions {
     /**
      * @brief Modern structured velocity boundary conditions
@@ -1218,6 +1254,12 @@ struct BoundaryOptions {
      * @brief Modern structured velocity gradient boundary conditions
      */
     std::vector<VelocityGradientBC> vgrad_bcs;
+
+    /**
+     * @brief Periodic face pairs and components (`[[BCs.periodic_bcs]]`): one entry for all
+     * steps, or entry k active from update_steps[k] on
+     */
+    std::vector<PeriodicBC> periodic_bcs;
 
     /**
      * @brief Legacy format support for direct compatibility
@@ -2005,6 +2047,12 @@ private:
      * problem is printed on rank 0.
      */
     bool validate_microstructure_hook() const;
+
+    /**
+     * @brief Check the periodic BC options against the rest (mesh, BCs, solvers, restart)
+     * @return true if the options can run; every problem is printed on rank 0
+     */
+    bool validate_periodic_bcs() const;
 
     /**
      * @brief Parse mesh-specific options from TOML input

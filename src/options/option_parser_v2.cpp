@@ -549,6 +549,8 @@ bool ExaOptions::validate() {
         return false;
     if (!restart.validate())
         return false;
+    if (!validate_periodic_bcs())
+        return false;
 
     // Check that we have at least one material
     if (materials.empty()) {
@@ -782,6 +784,67 @@ bool ExaOptions::validate() {
     return true;
 }
 
+/**
+ * @brief Periodic BC options against the rest: a periodic table needs periodicity; periodicity
+ * needs a velocity gradient BC, valid tables (one, or one per update step), a sane box tolerance
+ * and augmentation weight, MINRES or GMRES, Newton (not TRDOG), no monotonic-z BC, no restarts.
+ */
+bool ExaOptions::validate_periodic_bcs() const {
+    const auto& bcs = boundary_conditions;
+    if (!mesh.periodicity) {
+        if (!bcs.periodic_bcs.empty()) {
+            WARNING_0_OPT("Error: `BCs.periodic_bcs` is given but `Mesh.periodicity` is false");
+            return false;
+        }
+        return true;
+    }
+    if (bcs.vgrad_bcs.empty()) {
+        WARNING_0_OPT("Error: `Mesh.periodicity` needs a `BCs.velocity_gradient_bcs` table: its "
+                      "velocity gradient drives the periodic RVE");
+        return false;
+    }
+    for (const auto& bc : bcs.periodic_bcs) {
+        if (!bc.validate()) {
+            return false;
+        }
+    }
+    if (bcs.periodic_bcs.size() > 1 && bcs.periodic_bcs.size() != bcs.update_steps.size()) {
+        WARNING_0_OPT("Error: give one `BCs.periodic_bcs` entry for all steps, or one per "
+                      "`BCs.update_steps` entry (entry k is active from update_steps[k] on)");
+        return false;
+    }
+    if (!(mesh.periodic_tolerance > 0.0 && mesh.periodic_tolerance < 1.0e-3)) {
+        WARNING_0_OPT("Error: `Mesh.periodic_tolerance` must be in (0, 1e-3)");
+        return false;
+    }
+    if (!(solvers.linear_solver.periodic_augmentation >= 0.0)) {
+        WARNING_0_OPT("Error: `Solvers.Krylov.periodic_augmentation` must be >= 0");
+        return false;
+    }
+    if (solvers.nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG) {
+        WARNING_0_OPT(
+            "Error: periodic BCs do not support the trust-region (TRDOG) nonlinear solver "
+            "yet; use `Solvers.NR.nl_solver = \"NR\"` or \"NRLS\"");
+        return false;
+    }
+    if (bcs.mono_def_bcs) {
+        WARNING_0_OPT("Error: periodic BCs cannot be combined with the experimental monotonic "
+                      "z-loading BC (`BCs.expt_mono_def_flag`)");
+        return false;
+    }
+    if (restart.write || restart.read) {
+        WARNING_0_OPT("Error: restarts are not supported with periodic BCs yet (the Lagrange "
+                      "multipliers are not written to the checkpoint)");
+        return false;
+    }
+    if (solvers.linear_solver.solver_type == LinearSolverType::CG) {
+        WARNING_0_OPT("Error: periodic BCs give a symmetric indefinite (saddle-point) system; CG "
+                      "cannot solve it. Use `Solvers.Krylov.solver = \"MINRES\"` or \"GMRES\"");
+        return false;
+    }
+    return true;
+}
+
 /*
  * validate_microstructure_hook: the ExaConstit side of the [Mesh.Microstructure] checks; the
  * generator side (the table's two forms, refused generator keys, the generator's own validation)
@@ -798,6 +861,7 @@ bool ExaOptions::validate() {
  * absent or "quat" (GrainInfo's default; the two cannot be told apart, and do not need to be).
  * Every problem is printed before returning, so the user sees all of them at once.
  */
+
 bool ExaOptions::validate_microstructure_hook() const {
     if (!exaconstit::ValidateMicrostructureHook(*this)) {
         return false;

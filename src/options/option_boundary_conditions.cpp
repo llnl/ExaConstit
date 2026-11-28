@@ -46,6 +46,50 @@ VelocityBC VelocityBC::from_toml(const toml::value& toml_input) {
     return bc;
 }
 
+PeriodicBC PeriodicBC::from_toml(const toml::value& toml_input) {
+    PeriodicBC bc;
+    if (toml_input.contains("essential_ids")) {
+        bc.essential_ids = toml::find<std::vector<int>>(toml_input, "essential_ids");
+    }
+    if (toml_input.contains("essential_comps")) {
+        // One code per attribute, or a single code for all of them
+        const auto& comps = toml::find(toml_input, "essential_comps");
+        if (comps.is_integer()) {
+            bc.essential_comps.assign(bc.essential_ids.size(),
+                                      static_cast<int>(comps.as_integer()));
+        } else {
+            bc.essential_comps = toml::find<std::vector<int>>(toml_input, "essential_comps");
+        }
+    } else {
+        bc.essential_comps.assign(bc.essential_ids.size(), 7);
+    }
+    return bc;
+}
+
+bool PeriodicBC::validate() const {
+    if (essential_ids.empty() || essential_ids.size() != essential_comps.size()) {
+        WARNING_0_OPT(
+            "Error: `BCs.periodic_bcs` needs `essential_ids` and `essential_comps` of the "
+            "same, non-zero length");
+        return false;
+    }
+    for (int code : essential_comps) {
+        if (code < 0 || code > 7) {
+            WARNING_0_OPT("Error: `BCs.periodic_bcs` `essential_comps` must be component codes "
+                          "0..7");
+            return false;
+        }
+    }
+    for (int id : essential_ids) {
+        if (id <= 0) {
+            WARNING_0_OPT("Error: `BCs.periodic_bcs` `essential_ids` must be positive boundary "
+                          "attributes");
+            return false;
+        }
+    }
+    return true;
+}
+
 VelocityGradientBC VelocityGradientBC::from_toml(const toml::value& toml_input) {
     VelocityGradientBC bc;
 
@@ -570,6 +614,17 @@ BoundaryOptions BoundaryOptions::from_toml(const toml::value& toml_input) {
             }
         } else {
             options.velocity_bcs.push_back(VelocityBC::from_toml(vel_bcs));
+        }
+    }
+
+    if (toml_input.contains("periodic_bcs")) {
+        const auto periodic = toml::find(toml_input, "periodic_bcs");
+        if (periodic.is_array()) {
+            for (const auto& bc : periodic.as_array()) {
+                options.periodic_bcs.push_back(PeriodicBC::from_toml(bc));
+            }
+        } else {
+            options.periodic_bcs.push_back(PeriodicBC::from_toml(periodic));
         }
     }
 

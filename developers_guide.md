@@ -244,6 +244,19 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - Hierarchical configuration structure
 - Comprehensive validation and error reporting
 
+#### `periodic_bcs/`
+**Purpose**: Periodic boundary conditions for RVEs, by the mortar method (theory and equations:
+`doc/periodic_bcs_theory.md`; namespace `exaconstit::periodic`)
+- **`periodic_box.hpp/cpp`**: Box bounds, boundary attributes to faces, face / edge / corner numbering
+- **`periodic_surface.hpp/cpp`**: Boundary submesh, multiplier space and node maps (MFEM's own maps)
+- **`mortar_pairing.hpp/cpp`**, **`sparse_exchange.hpp/cpp`**: Opposite-face element pairs from a tile rendezvous with neighbour-only messages
+- **`plane_polygon.hpp/cpp`**, **`mortar_dual_basis.hpp/cpp`**: Overlap clipping (Axom) and dual multiplier bases
+- **`mortar_assembly.hpp/cpp`**, **`periodic_constraints.hpp/cpp`**: The constraint C v = g as a HypreParMatrix, corner pins, F_bar
+- **`constrained_mech_operator.hpp/cpp`**, **`saddle_point_preconditioner.hpp/cpp`**: The [v; lambda] residual, its Jacobian and preconditioner
+- **`block_vector_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why)
+
+**Used by**: `SystemDriver` when `[Mesh] periodicity = true`
+
 #### `postprocessing/`
 **Purpose**: Output management and field calculations
 - **`postprocessing_driver.hpp/cpp`**: Main post-processing orchestration
