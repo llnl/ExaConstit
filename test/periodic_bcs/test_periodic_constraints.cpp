@@ -19,10 +19,12 @@
  */
 #include "mfem.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "periodic_bcs/periodic_constraints.hpp"
 #include <gtest/gtest.h>
@@ -278,6 +280,105 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Values(1, 2),
                        ::testing::Bool(),
                        ::testing::Values(mfem::Ordering::byNODES, mfem::Ordering::byVDIM)));
+
+/// C v for a generic smooth velocity field, every row value gathered and sorted on rank 0 of comm
+/// (partition independent: rows are numbered differently on different partitions)
+std::vector<double>
+SortedConstraintValues(PeriodicConstraints& pc, mfem::ParFiniteElementSpace& fes, MPI_Comm comm) {
+    mfem::VectorFunctionCoefficient field(3, [](const mfem::Vector& x, mfem::Vector& v) {
+        v(0) = std::sin(1.3 * x(0) + 0.2 * x(1)) + 0.1 * x(2);
+        v(1) = std::cos(0.7 * x(1) + 1.1 * x(2)) - 0.3 * x(0);
+        v(2) = std::sin(0.9 * x(2) + 0.4 * x(0)) + 0.2 * x(1) * x(1);
+    });
+    mfem::ParGridFunction v_gf(&fes);
+    v_gf.ProjectCoefficient(field);
+    mfem::Vector v(fes.GetTrueVSize()), Cv(pc.NumRows());
+    v_gf.GetTrueDofs(v);
+    pc.Mult(v, Cv);
+    const double* cv = Cv.HostRead();
+    int rank = 0, size = 1;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &size);
+    int n = Cv.Size();
+    std::vector<int> counts(size), displs(size);
+    MPI_Gather(&n, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, comm);
+    int total = 0;
+    for (int r = 0; r < size; r++) {
+        displs[r] = total;
+        total += counts[r];
+    }
+    std::vector<double> all(rank == 0 ? total : 0);
+    MPI_Gatherv(cv, n, MPI_DOUBLE, all.data(), counts.data(), displs.data(), MPI_DOUBLE, 0, comm);
+    std::sort(all.begin(), all.end());
+    return all;
+}
+
+TEST(PeriodicConstraintsReport, ExtensionHostOnAnotherRank) {
+    // The tets whose box-face triangle has every vertex on box edges or corners (the elements
+    // that need the multiplier extension) go to rank 1 alone, all others to rank 0 (ranks 2 and
+    // up own nothing). Every extension host is then on rank 0, found through the neighbour
+    // exchange. C must equal the 1-rank C row for row (compared through C v for a generic v).
+    mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(
+        CELLS, CELLS, CELLS, mfem::Element::TETRAHEDRON, LENGTH[0], LENGTH[1], LENGTH[2]);
+    int num_ranks = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &num_ranks);
+    mfem::Array<int> partitioning(serial.GetNE());
+    partitioning = 0;
+    auto on_planes = [&](const double* x) {
+        int count = 0;
+        for (int d = 0; d < 3; d++) {
+            count += std::abs(x[d]) < 1e-12 || std::abs(x[d] - LENGTH[d]) < 1e-12;
+        }
+        return count;
+    };
+    int moved = 0;
+    for (int b = 0; b < serial.GetNBE(); b++) {
+        mfem::Array<int> vertices;
+        serial.GetBdrElementVertices(b, vertices);
+        bool all_on_edges = true;
+        for (int v : vertices) {
+            all_on_edges = all_on_edges && on_planes(serial.GetVertex(v)) >= 2;
+        }
+        if (all_on_edges && num_ranks > 1) {
+            int element = -1, info = -1;
+            serial.GetBdrElementAdjacentElement(b, element, info);
+            moved += partitioning[element] == 0;
+            partitioning[element] = 1;
+        }
+    }
+    mfem::ParMesh mesh(MPI_COMM_WORLD, serial, partitioning.GetData());
+    mesh.SetCurvature(1, false, 3, mfem::Ordering::byNODES);
+    mfem::H1_FECollection fec(1, 3);
+    mfem::ParFiniteElementSpace fes(&mesh, &fec, 3, mfem::Ordering::byNODES);
+    mfem::ParGridFunction X(&fes);
+    mesh.GetNodes(X);
+    PeriodicConstraints pc(fes, X);
+    EXPECT_EQ(pc.NumElementsWithoutMultiplier(), 0);
+    const std::vector<double> parallel = SortedConstraintValues(pc, fes, MPI_COMM_WORLD);
+
+    if (mfem::Mpi::Root()) {
+        if (num_ranks > 1) {
+            EXPECT_GT(moved, 0) << "no element needs the extension on this mesh";
+        }
+        mfem::ParMesh mesh1(MPI_COMM_SELF, serial);
+        mesh1.SetCurvature(1, false, 3, mfem::Ordering::byNODES);
+        mfem::ParFiniteElementSpace fes1(&mesh1, &fec, 3, mfem::Ordering::byNODES);
+        mfem::ParGridFunction X1(&fes1);
+        mesh1.GetNodes(X1);
+        PeriodicConstraints pc1(fes1, X1);
+        EXPECT_EQ(pc1.NumExtendedElements(), pc.NumExtendedElements());
+        const std::vector<double> serial_values = SortedConstraintValues(pc1, fes1, MPI_COMM_SELF);
+        ASSERT_EQ(parallel.size(), serial_values.size());
+        double scale = 0.0, worst = 0.0;
+        for (size_t r = 0; r < parallel.size(); r++) {
+            scale = std::max(scale, std::abs(serial_values[r]));
+            worst = std::max(worst, std::abs(parallel[r] - serial_values[r]));
+        }
+        EXPECT_LT(worst, 1e-12 * scale) << "C differs from the 1-rank C";
+        std::cout << "  extended elements: " << pc.NumExtendedElements()
+                  << ", moved to rank 1: " << moved << ", rows: " << parallel.size() << "\n";
+    }
+}
 
 TEST(PeriodicConstraintsReport, ExtendedElements) {
     // How many tet face elements have every node on box edges or corners (covered by an extended

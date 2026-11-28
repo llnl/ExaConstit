@@ -290,10 +290,9 @@ void PeriodicConstraints::Assemble() {
     MFEM_VERIFY(m_num_elements_without_multiplier == 0,
                 "Periodic BCs: " << m_num_elements_without_multiplier
                                  << " boundary element(s) at a box edge or corner have every node "
-                                    "constrained at a lower level and no neighbouring element on "
-                                    "the same rank to take over their multiplier. Use a finer "
-                                    "boundary mesh, or a partition that keeps face corners whole "
-                                    "on a rank.");
+                                    "constrained at a lower level and no neighbouring element of "
+                                    "the same box face or edge (on any rank) with a node that "
+                                    "keeps its multiplier. Use a finer boundary mesh.");
 }
 
 void PeriodicConstraints::Mult(const mfem::Vector& v, mfem::Vector& Cv) const {
