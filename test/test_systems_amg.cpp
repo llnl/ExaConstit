@@ -6,8 +6,8 @@
  * component from the operator's height at the time of the call, and SetOperator() resets the hypre
  * object. Called before the first SetOperator(), as ExaConstit did, hypre got no map and assumed
  * interleaved (byVDIM) components for a byNODES space. SystemsBoomerAMG re-applies the options at
- * every SetOperator(). The test checks the map hypre holds after two operators, and that AMG with
- * the map needs no more CG iterations than without it on an elasticity problem.
+ * every SetOperator(). The test checks the map hypre holds after two operators, and that the CG
+ * iterations equal those of an AMG given the options after its operator (the reliable order).
  *
  * In exaconstit_tests: mpirun -np 2 exaconstit_tests --gtest_filter='SystemsAmg*'
  */
@@ -84,6 +84,9 @@ TEST(SystemsAmg, KeepsComponentMapAcrossOperators) {
     ASSERT_NE(dof_func, nullptr) << "hypre has no component map";
     const int n = K2.Height();
     const int nodes = n / 3;
+    if (mfem::HypreUsingGPU()) {
+        GTEST_SKIP() << "the map is in device memory with a GPU build of hypre";
+    }
     const HYPRE_Int* map = hypre_IntArrayData(dof_func);
     ASSERT_NE(map, nullptr);
     for (int i = 0; i < n; i++) {
@@ -91,20 +94,24 @@ TEST(SystemsAmg, KeepsComponentMapAcrossOperators) {
     }
 }
 
-TEST(SystemsAmg, NoMoreIterationsThanWithoutTheMap) {
+TEST(SystemsAmg, SameIterationsAsOptionsAfterTheOperator) {
+    // The reference is plain HypreBoomerAMG with the systems options set after its operator, the
+    // order in which every MFEM version builds the map. (With an MFEM that keeps the map across
+    // operators, setting the options first is equivalent too; with one that does not, only
+    // SystemsBoomerAMG is.)
     Elasticity e = MakeElasticity();
-    SystemsBoomerAMG with_map(3, true);
-    with_map.SetPrintLevel(0);
-    mfem::HypreBoomerAMG without_map; // the old ExaConstit setup: options before the operator
-    without_map.SetSystemsOptions(3, true);
-    without_map.SetPrintLevel(0);
-    const int it_with = CgIterations(*e.K, with_map);
-    const int it_without = CgIterations(*e.K, without_map);
+    SystemsBoomerAMG systems(3, true);
+    systems.SetPrintLevel(0);
+    mfem::HypreBoomerAMG after(*e.K);
+    after.SetPrintLevel(0);
+    after.SetSystemsOptions(3, true);
+    const int it_systems = CgIterations(*e.K, systems);
+    const int it_after = CgIterations(*e.K, after);
     if (mfem::Mpi::Root()) {
-        std::cout << "  CG iterations: AMG with the component map " << it_with << ", without "
-                  << it_without << "\n";
+        std::cout << "  CG iterations: SystemsBoomerAMG " << it_systems
+                  << ", options after the operator " << it_after << "\n";
     }
-    EXPECT_LE(it_with, it_without);
+    EXPECT_EQ(it_systems, it_after);
 }
 
 } // namespace

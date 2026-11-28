@@ -27,7 +27,7 @@
  * A_s is factored by SuperLU_DIST once per Newton iteration (at the first application after
  * SetOperator()), with a minimum degree ordering kept while the pattern does not change
  * (MFEM_USE_SUPERLU). The factorization is the part whose time and memory grow fastest with the
- * mesh (phase6_report.md has the measurements); GetSubspaceSize() reports the subspace.
+ * mesh; GetSubspaceSize() reports the subspace.
  *
  * Full assembly and CPU only: A must be a HypreParMatrix, and SuperLU solves on the host. For CG
  * with periodic BCs (the condensed solve, periodic_condensation.hpp) AMGF is not needed: plain AMG
@@ -43,8 +43,8 @@ namespace exaconstit::periodic {
  *
  * Column ordering: minimum degree on A^T + A (MMD_AT_PLUS_A), because SuperLU_DIST's METIS
  * ordering needs ParMETIS. Without ParMETIS, SuperLU_DIST also gathers the matrix pattern on every
- * rank to order it (a §7.1 exception, measured in phase6_report.md). While the matrix keeps its
- * size and nonzeros, the ordering is kept and only the factors are recomputed.
+ * rank to order it, so its memory is not proportional to the rank's boundary. While the matrix
+ * keeps its size and nonzeros, the ordering is kept and only the factors are recomputed.
  */
 class SuperLUOnHypre : public mfem::Solver {
 public:

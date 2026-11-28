@@ -125,12 +125,20 @@ if(Python3_Interpreter_FOUND)
     set(_edit_periodic_voce_full_saddle "[Solvers.Krylov]" "${_saddle}")
     set(_src_periodic_voce_full_cg periodic_voce_full)
     set(_edit_periodic_voce_full_cg "solver = \"GMRES\"" "solver = \"CG\"")
+    # Full assembly, CG and AMG on the partial mask (velocity_bcs) and through a mask change
+    set(_to_full_cg "assembly = \"EA\"" "assembly = \"FULL\"" "solver = \"MINRES\""
+                    "solver = \"CG\"" "preconditioner = \"JACOBI\"" "preconditioner = \"AMG\"")
+    set(_src_periodic_partial_full_cg periodic_partial)
+    set(_edit_periodic_partial_full_cg ${_to_full_cg})
+    set(_src_periodic_mask_change_full_cg periodic_mask_change)
+    set(_edit_periodic_mask_change_full_cg ${_to_full_cg})
     set(_src_periodic_mask_change_saddle periodic_mask_change)
     set(_edit_periodic_mask_change_saddle "[Solvers.Krylov]" "${_saddle}")
     set(_pv_decks periodic_voce_ea periodic_voce_full periodic_partial periodic_mask_change
                   periodic_retry periodic_voce_ea_saddle periodic_voce_ea_cg periodic_voce_ea_block
                   periodic_voce_pa_cg periodic_voce_full_saddle periodic_voce_full_cg
-                  periodic_mask_change_saddle)
+                  periodic_mask_change_saddle periodic_partial_full_cg
+                  periodic_mask_change_full_cg)
     if(MFEM_USE_SUPERLU)
         # AMGF (saddle point) over many Newton iterations (SuperLU refactors, ordering kept)
         set(_src_periodic_voce_amgf periodic_voce_full)

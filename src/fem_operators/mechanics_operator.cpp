@@ -304,10 +304,12 @@ void NonlinearMechOperator::UpdatePreconditioner() const {
             elem_restrict_lex->MultTranspose(block_e, block_l);
             P->MultTranspose(block_l, block_t);
         }
-        prec_oper->SetupBlocks(m_node_blocks_t,
-                               m_sim_state->GetMeshParFiniteElementSpace()->GetOrdering() ==
-                                   mfem::Ordering::byVDIM);
-    } else if (prec_oper) {
+        if (m_setup_own_preconditioner) {
+            prec_oper->SetupBlocks(m_node_blocks_t,
+                                   m_sim_state->GetMeshParFiniteElementSpace()->GetOrdering() ==
+                                       mfem::Ordering::byVDIM);
+        }
+    } else if (prec_oper && m_setup_own_preconditioner) {
         jacobian->AssembleDiagonal(diag);
         prec_oper->Setup(diag);
     }

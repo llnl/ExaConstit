@@ -128,13 +128,14 @@ private:
     std::shared_ptr<exaconstit::periodic::SaddlePointPreconditioner> m_periodic_prec;
     /// AMGF on the velocity block (`preconditioner = "AMGF"`), the subspace from C
     std::shared_ptr<exaconstit::periodic::PeriodicAMGF> m_periodic_amgf;
-    /// CG with periodic BCs: Newton's linear solver, condensing the non-mortar velocities
+    /// periodic_formulation = "CONDENSED" (default): Newton's linear solver, condensing the
+    /// non-mortar velocities
     std::shared_ptr<exaconstit::periodic::CondensedSaddlePointSolver> m_periodic_condensed;
     mutable mfem::Vector m_lambda;
     mfem::Vector m_lambda_start;
     ///@}
 
-    /// Build the periodic constraint and switch the Newton solver to the saddle-point system
+    /// Build the periodic constraint and switch the Newton solver to the periodic formulation
     void SetupPeriodic();
 
     /// Switch to the [[BCs.periodic_bcs]] entry of the current BC step, if it changed: new

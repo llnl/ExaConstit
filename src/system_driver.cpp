@@ -510,6 +510,10 @@ void SystemDriver::SetupPeriodic() {
         m_periodic_condensed->SetAbsTol(linear_solver.abs_tol);
         m_periodic_condensed->SetMaxIter(linear_solver.max_iter);
         newton_solver->SetSolver(m_periodic_condensed);
+        if (!full) {
+            // The condensed solve builds its own Jacobi from K_e's diagonal or node blocks
+            mech_operator->SetOwnPreconditionerSetup(false);
+        }
     } else {
         // GMRES: block upper-triangular preconditioner; MINRES: block diagonal (symmetric)
         const bool gmres = linear_solver.solver_type == LinearSolverType::GMRES;

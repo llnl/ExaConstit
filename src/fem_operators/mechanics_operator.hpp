@@ -67,6 +67,9 @@ protected:
      */
     bool m_block_jacobi = false;
 
+    /** @brief GetGradient() sets up prec_oper (see SetOwnPreconditionerSetup()) */
+    bool m_setup_own_preconditioner = true;
+
     /**
      * @brief The 3x3 node blocks of the gradient as E-vectors (block Jacobi only)
      *
@@ -508,6 +511,17 @@ public:
      * MechOperatorJacobiSmoother::SetupBlocks(); current after GetGradient(). Used by the
      * condensed periodic solve to build the node blocks of its own operator.
      */
+    /**
+     * @brief Whether GetGradient() sets up the operator's own (block) Jacobi preconditioner
+     *
+     * Off when another preconditioner is built from this operator's diagonal or node blocks
+     * (the condensed periodic solve): the node blocks are still assembled (GetNodeBlocks()), only
+     * their inversion, or the diagonal, is skipped.
+     */
+    void SetOwnPreconditionerSetup(bool setup) {
+        m_setup_own_preconditioner = setup;
+    }
+
     const mfem::Vector& GetNodeBlocks() const {
         MFEM_VERIFY(m_block_jacobi, "GetNodeBlocks: block Jacobi is not in use");
         return m_node_blocks_t;

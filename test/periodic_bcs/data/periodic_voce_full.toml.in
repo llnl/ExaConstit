@@ -7,7 +7,7 @@
 # transition. Element assembly, MINRES with ExaConstit's EA preconditioner on the velocity block.
 # The average stress is compared between 1 and 2 ranks and against
 # periodic_voce_ea_avg_stress.txt (reference made with the new code and checked against the
-# mortar_pbcs prototype branch, see gpu_audit/mortar_pbc/AUDIT_LOG.md).
+# mortar_pbcs prototype branch to its Newton tolerance).
 Version = "0.9.0"
 basename = "periodic_voce_full"
 

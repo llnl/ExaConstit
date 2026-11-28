@@ -3,6 +3,8 @@
 #include "fem_operators/mechanics_operator_ext.hpp"
 #include "utilities/mechanics_log.hpp"
 
+#include <limits>
+
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
 #include "periodic_bcs/hypre_matrix_utils.hpp"
@@ -46,13 +48,28 @@ CondensedSaddlePointSolver::CondensedSaddlePointSolver(
                             &m_d_p,
                             &m_work,
                             &m_rhs,
-                            &m_w}) {
+                            &m_w,
+                            &m_work_lambda,
+                            &m_work_lambda2}) {
         v->UseDevice(true);
     }
-    UpdateConstraints();
+    for (mfem::Vector& v : m_keep_mask) {
+        v.UseDevice(true);
+    }
 }
 
 void CondensedSaddlePointSolver::UpdateConstraints() {
+    // Rebuilt by the next SetOperator() (or Setup()): the driver changes the essential DOFs and the
+    // mask together, and the constructor runs before the essential DOFs are final
+    m_built = false;
+    m_K = nullptr;
+    m_A_full.reset();
+}
+
+void CondensedSaddlePointSolver::Setup() {
+    if (m_built) {
+        return;
+    }
     CALI_CXX_MARK_SCOPE("periodic_condensation_setup");
     mfem::HypreParMatrix& C = m_constraints.GetJacobianBlock();
     MPI_Comm comm = C.GetComm();
@@ -169,48 +186,69 @@ void CondensedSaddlePointSolver::UpdateConstraints() {
         m_series_length = 0;
     }
 
-    // Q^T = C_S^{-T} E_S^T = -D_S^{-1} series^T E_S^T, Q = (Q^T)^T
-    {
-        std::unique_ptr<mfem::HypreParMatrix> series_T(series->Transpose());
-        m_Qt.reset(mfem::ParMult(series_T.get(), m_slave_selection.get(), true));
+    // C_S^{-1} = -series D_S^{-1}: built as its transpose -D_S^{-1} series^T (a row scaling)
+    m_CS_inv_T.reset(series->Transpose());
+    m_CS_inv_T->InvScaleRows(d);
+    *m_CS_inv_T *= -1.0;
+    m_CS_inv.reset(m_CS_inv_T->Transpose());
+    // keep_mask[s](n, c) = 1 if (n, c) and (n, c + s) are both kept (not slaves); s = 0: 1 - mask
+    for (int shift = 0; shift < 3; shift++) {
+        m_keep_mask[shift].SetSize(num_v);
+        const auto mask = m_slave_mask.Read();
+        auto keep = m_keep_mask[shift].Write();
+        const bool by_vdim = m_by_vdim;
+        mfem::forall(num_v, [=] MFEM_HOST_DEVICE(int i) {
+            const int j = ShiftedComponentIndex(i, num_v, by_vdim, shift);
+            keep[i] = (1.0 - mask[i]) * (1.0 - mask[j]);
+        });
     }
-    m_Qt->InvScaleRows(d);
-    *m_Qt *= -1.0;
-    m_Q.reset(m_Qt->Transpose());
+    // Pi_R: the identity on the kept DOFs, with no entry (not even a zero) on the slaves
+    std::unique_ptr<mfem::HypreParMatrix> Pi_R;
+    {
+        std::unique_ptr<mfem::HypreParMatrix> with_zeros = DiagonalMatrix(
+            comm, m_keep_mask[0], C.ColPart(), C.GetGlobalNumCols());
+        Pi_R = DropEntriesBelow(*with_zeros, std::numeric_limits<double>::min());
+    }
+    // Y = C_S^{-1} C_R, C_R = C_e Pi_R (the kept columns): one row per constraint. Then
+    // Z = Pi_R - E_S Y exactly (the slave columns of C_S^{-1} C_e are the identity), with no stored
+    // entry in a slave row or column, so Z^T K Z has none either.
+    {
+        std::unique_ptr<mfem::HypreParMatrix> CPi(mfem::ParMult(&C, Pi_R.get(), true));
+        std::unique_ptr<mfem::HypreParMatrix> C_R = DropEntriesBelow(
+            *CPi, std::numeric_limits<double>::min());
+        m_Y.reset(mfem::ParMult(m_CS_inv.get(), C_R.get(), true));
+    }
+    // Kept only for full assembly (the Z of each RAP), where it is small next to K_e
+    m_Pi_R = m_prec ? std::move(Pi_R) : nullptr;
 
-    // Z = I - Q C_e and its transpose
-    {
-        std::unique_ptr<mfem::HypreParMatrix> QC(mfem::ParMult(m_Q.get(), &C, true));
-        mfem::Vector ones_v(num_v);
-        ones_v = 1.0;
-        std::unique_ptr<mfem::HypreParMatrix> I_v = DiagonalMatrix(
-            comm, ones_v, C.ColPart(), C.GetGlobalNumCols());
-        m_Z.reset(mfem::Add(1.0, *I_v, -1.0, *QC));
+    // EA / PA: the Jacobi weights V_s = Y o (R_s Y P_s^T) (theory manual §14.7), all with one row
+    // per constraint. P_s permutes component c to c + s within a node (n x n, setup only); R_s =
+    // E_S^T P_s E_S pairs the row of slave (m, c) with the row of slave (m, c + s), if any.
+    for (auto& V : m_V) {
+        V.reset();
     }
-    m_Zt.reset(m_Z->Transpose());
     if (!m_prec) {
-        // W_0 = Z^T o Z^T; block Jacobi also W_s = Z^T o (P_s Z^T P_s^T) for s = 1, 2
-        m_W[0] = HadamardProduct(*m_Zt, *m_Zt);
+        m_V[0] = HadamardProduct(*m_Y, *m_Y);
         for (int shift : {1, 2}) {
-            m_W[shift].reset();
             if (!m_node_blocks) {
                 continue;
             }
             std::unique_ptr<mfem::HypreParMatrix> P = ComponentShiftMatrix(
                 comm, C.ColPart(), C.GetGlobalNumCols(), m_by_vdim, shift);
             std::unique_ptr<mfem::HypreParMatrix> Pt(P->Transpose());
-            std::unique_ptr<mfem::HypreParMatrix> PZt(mfem::ParMult(P.get(), m_Zt.get(), true));
-            std::unique_ptr<mfem::HypreParMatrix> shifted(mfem::ParMult(PZt.get(), Pt.get(), true));
-            m_W[shift] = HadamardProduct(*m_Zt, *shifted);
+            std::unique_ptr<mfem::HypreParMatrix> SP(
+                mfem::ParMult(m_slave_selection.get(), P.get(), true));
+            std::unique_ptr<mfem::HypreParMatrix> R(mfem::ParMult(SP.get(), E_S.get(), true));
+            std::unique_ptr<mfem::HypreParMatrix> RY(mfem::ParMult(R.get(), m_Y.get(), true));
+            std::unique_ptr<mfem::HypreParMatrix> RYPt(mfem::ParMult(RY.get(), Pt.get(), true));
+            m_V[shift] = HadamardProduct(*m_Y, *RYPt);
         }
     }
-    m_A_full.reset();
-    m_K = nullptr;
     for (mfem::Vector* v :
          {&m_slave_diag, &m_diag_K, &m_r_v, &m_d_v, &m_d_p, &m_work, &m_rhs, &m_w}) {
         v->SetSize(num_v);
     }
-    for (mfem::Vector* v : {&m_r_lambda, &m_d_lambda}) {
+    for (mfem::Vector* v : {&m_r_lambda, &m_d_lambda, &m_work_lambda, &m_work_lambda2}) {
         v->SetSize(num_rows);
     }
     if (!m_prec) {
@@ -219,6 +257,62 @@ void CondensedSaddlePointSolver::UpdateConstraints() {
         m_jacobi = std::make_shared<MechOperatorJacobiSmoother>(
             m_diag_K, m_constraints.GetEssentialTrueDofs());
     }
+    m_built = true;
+}
+
+void CondensedSaddlePointSolver::ApplyQ(const mfem::Vector& y, mfem::Vector& x) const {
+    MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
+    m_CS_inv->Mult(y, m_work_lambda);
+    m_slave_selection->MultTranspose(m_work_lambda, x);
+}
+
+void CondensedSaddlePointSolver::ApplyQt(const mfem::Vector& x, mfem::Vector& y) const {
+    MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
+    m_slave_selection->Mult(x, m_work_lambda);
+    m_CS_inv->MultTranspose(m_work_lambda, y);
+}
+
+void CondensedSaddlePointSolver::ApplyZ(const mfem::Vector& x, mfem::Vector& y) const {
+    MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
+    // y = Pi_R x - E_S (Y x)
+    m_Y->Mult(x, m_work_lambda2);
+    KeepEntries(x, y);
+    m_slave_selection->MultTranspose(-1.0, m_work_lambda2, 1.0, y);
+}
+
+void CondensedSaddlePointSolver::ApplyZt(const mfem::Vector& x, mfem::Vector& y) const {
+    MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
+    // y = Pi_R x - Y^T (E_S^T x)
+    m_slave_selection->Mult(x, m_work_lambda2);
+    KeepEntries(x, y);
+    m_Y->MultTranspose(-1.0, m_work_lambda2, 1.0, y);
+}
+
+void CondensedSaddlePointSolver::KeepEntries(const mfem::Vector& x, mfem::Vector& y) const {
+    y.SetSize(x.Size());
+    const auto X = x.Read();
+    const auto keep = m_keep_mask[0].Read();
+    auto Y = y.Write();
+    mfem::forall(x.Size(), [=] MFEM_HOST_DEVICE(int i) {
+        Y[i] = keep[i] * X[i];
+    });
+}
+
+void CondensedSaddlePointSolver::CondensedDiagonal(int shift,
+                                                   const mfem::Vector& t,
+                                                   mfem::Vector& t_condensed) const {
+    // Kept (n, c), (n, c + s): t + V_s^T (E_S^T t); a slave on the diagonal: Delta (= t, s = 0);
+    // a slave off the diagonal: 0
+    m_slave_selection->Mult(t, m_work_lambda2);
+    m_V[shift]->MultTranspose(m_work_lambda2, t_condensed);
+    const auto T = t.Read();
+    const auto keep = m_keep_mask[shift].Read();
+    const auto mask = m_slave_mask.Read();
+    auto out = t_condensed.ReadWrite();
+    const bool diagonal = shift == 0;
+    mfem::forall(t.Size(), [=] MFEM_HOST_DEVICE(int i) {
+        out[i] = keep[i] * (T[i] + out[i]) + (diagonal ? mask[i] * T[i] : 0.0);
+    });
 }
 
 void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
@@ -227,6 +321,7 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
     MFEM_VERIFY(jacobian != nullptr,
                 "CondensedSaddlePointSolver needs the SaddlePointJacobian of "
                 "ConstrainedMechOperator");
+    Setup();
     MFEM_VERIFY(jacobian->Height() == height, "CondensedSaddlePointSolver: size mismatch");
     m_K = &jacobian->GetVelocityBlock();
 
@@ -245,9 +340,18 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
     if (m_prec) {
         MFEM_VERIFY(K_hypre != nullptr,
                     "CondensedSaddlePointSolver: a hypre preconditioner needs full assembly");
-        // Z^T K_e Z + E_S diag(E_S^T Delta) E_S^T; the slave diagonal is surface-sized
-        m_A_full.reset(); // at most one condensed matrix alive (it is the size of K_e)
-        std::unique_ptr<mfem::HypreParMatrix> ZtKZ(mfem::RAP(K_hypre, m_Z.get()));
+        // Z^T K_e Z + E_S diag(E_S^T Delta) E_S^T. Z = I - E_S Y exists only for the product: the
+        // solve applies it in factored form. The old condensed matrix is released first, so at
+        // most one is alive (the Krylov solver and the preconditioner get the new one below).
+        m_A_full.reset();
+        std::unique_ptr<mfem::HypreParMatrix> ZtKZ;
+        {
+            mfem::HypreParMatrix& C = m_constraints.GetJacobianBlock();
+            std::unique_ptr<mfem::HypreParMatrix> E_S(m_slave_selection->Transpose());
+            std::unique_ptr<mfem::HypreParMatrix> EY(mfem::ParMult(E_S.get(), m_Y.get(), true));
+            std::unique_ptr<mfem::HypreParMatrix> Z(mfem::Add(1.0, *m_Pi_R, -1.0, *EY));
+            ZtKZ.reset(mfem::RAP(K_hypre, Z.get()));
+        }
         mfem::Vector slave_values(m_slave_selection->Height());
         slave_values.UseDevice(true);
         m_slave_selection->Mult(m_diag_K, slave_values);
@@ -261,8 +365,8 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
         m_krylov->SetOperator(*m_A_full);
     } else {
         if (m_node_blocks) {
-            // Block Jacobi: shifted diagonal s of the condensed node blocks = W_s (that of K_e),
-            // plus Pi_S Delta on the diagonal (s = 0)
+            // Block Jacobi: shifted diagonal s of the condensed node blocks from that of K_e
+            // (CondensedDiagonal)
             const mfem::Vector& blocks = m_node_blocks();
             const int n = m_diag_K.Size();
             MFEM_VERIFY(blocks.Size() == 3 * n, "CondensedSaddlePointSolver: node block size");
@@ -272,21 +376,16 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
             t_condensed.UseDevice(true);
             for (int shift = 0; shift < 3; shift++) {
                 CopyFromBlock(blocks, shift * n, t);
-                m_W[shift]->Mult(t, t_condensed);
-                if (shift == 0) {
-                    t_condensed += m_slave_diag;
-                }
+                CondensedDiagonal(shift, t, t_condensed);
                 CopyIntoBlock(m_condensed_blocks, shift * n, t_condensed);
             }
             m_jacobi->SetupBlocks(m_condensed_blocks, m_by_vdim);
         } else {
             // diag(Z^T K Z) ~ (Z o Z)^T diag(K) (exact unless two slaves of one column share an
             // element), plus Pi_S Delta
-            mfem::Vector condensed_diag(m_diag_K.Size());
-            condensed_diag.UseDevice(true);
-            m_W[0]->Mult(m_diag_K, condensed_diag);
-            condensed_diag += m_slave_diag;
-            m_jacobi->Setup(condensed_diag);
+            m_condensed_blocks.SetSize(m_diag_K.Size());
+            CondensedDiagonal(0, m_diag_K, m_condensed_blocks);
+            m_jacobi->Setup(m_condensed_blocks);
         }
         m_A_operator.SetTangent(*m_K);
         m_krylov->SetPreconditioner(*m_jacobi);
@@ -297,9 +396,9 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
 void CondensedSaddlePointSolver::CondensedTangent::Mult(const mfem::Vector& x,
                                                         mfem::Vector& y) const {
     // y = Z^T K Z x + Pi_S Delta x
-    m_owner.m_Z->Mult(x, m_Zx);
+    m_owner.ApplyZ(x, m_Zx);
     m_K->Mult(m_Zx, m_KZx);
-    m_owner.m_Zt->Mult(m_KZx, y);
+    m_owner.ApplyZt(m_KZx, y);
     const auto s = m_owner.m_slave_diag.Read();
     const auto X = x.Read();
     auto Y = y.ReadWrite();
@@ -310,18 +409,20 @@ void CondensedSaddlePointSolver::CondensedTangent::Mult(const mfem::Vector& x,
 
 void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) const {
     CALI_CXX_MARK_SCOPE("periodic_condensation_solve");
-    MFEM_VERIFY(m_K != nullptr, "CondensedSaddlePointSolver: SetOperator() was not called");
+    MFEM_VERIFY(m_built && m_K != nullptr,
+                "CondensedSaddlePointSolver: SetOperator() was not called since the last "
+                "UpdateConstraints()");
     const int num_v = m_r_v.Size();
     CopyFromBlock(r, 0, m_r_v);
     CopyFromBlock(r, num_v, m_r_lambda);
 
     // d_p = Q r_lambda: satisfies the constraint rows
-    m_Q->Mult(m_r_lambda, m_d_p);
+    ApplyQ(m_r_lambda, m_d_p);
     // rhs = Z^T (r_v - K d_p)
     m_K->Mult(m_d_p, m_work);
     m_work.Neg();
     m_work += m_r_v;
-    m_Zt->Mult(m_work, m_rhs);
+    ApplyZt(m_work, m_rhs);
 
     // Condensed SPD solve, with this solver's (Newton-adapted) tolerances
     m_krylov->SetRelTol(rel_tol);
@@ -334,13 +435,13 @@ void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) co
     final_norm = m_krylov->GetFinalNorm();
 
     // d_v = d_p + Z w
-    m_Z->Mult(m_w, m_d_v);
+    ApplyZ(m_w, m_d_v);
     m_d_v += m_d_p;
     // d_lambda = Q^T (r_v - K d_v)
     m_K->Mult(m_d_v, m_work);
     m_work.Neg();
     m_work += m_r_v;
-    m_Qt->Mult(m_work, m_d_lambda);
+    ApplyQt(m_work, m_d_lambda);
 
     d.SetSize(height);
     d.UseDevice(true);

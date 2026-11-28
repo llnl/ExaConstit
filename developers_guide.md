@@ -255,7 +255,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`plane_polygon.hpp/cpp`**, **`mortar_dual_basis.hpp/cpp`**: Overlap clipping (Axom) and dual multiplier bases
 - **`mortar_assembly.hpp/cpp`**, **`periodic_constraints.hpp/cpp`**: The constraint C v = g as a HypreParMatrix, corner pins, F_bar
 - **`constrained_mech_operator.hpp/cpp`**, **`saddle_point_preconditioner.hpp/cpp`**: The [v; lambda] residual, its Jacobian and the saddle-point preconditioner (GMRES / MINRES)
-- **`periodic_condensation.hpp/cpp`**: The CG path: an exact Newton-step solve that condenses the non-mortar velocities (theory §14.7)
+- **`periodic_condensation.hpp/cpp`**: The default formulation: an exact Newton-step solve that condenses the non-mortar velocities, for any Krylov solver (theory §14.7)
 - **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
 - **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
 - **`block_vector_utils.hpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why) and small hypre matrix kernels

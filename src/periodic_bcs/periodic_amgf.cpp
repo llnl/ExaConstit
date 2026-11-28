@@ -13,7 +13,10 @@ void SuperLUOnHypre::SetOperator(const mfem::Operator& op) {
     const auto* A = dynamic_cast<const mfem::HypreParMatrix*>(&op);
     MFEM_VERIFY(A != nullptr, "SuperLUOnHypre: the subspace matrix must be a HypreParMatrix");
     // Same sparsity as the last matrix (same size, same nonzeros on every rank)? Then SuperLU keeps
-    // its column ordering (minimum degree on the gathered pattern, the serial part) and refactors
+    // its column ordering (minimum degree on the gathered pattern, the serial part) and refactors.
+    // The count is enough: within one constraint the matrix is P^T K_gamma P on a fixed mesh, whose
+    // pattern changes only if an entry vanishes or appears, and that changes the count on some
+    // rank. (Equal counts with a moved entry would need a drop and a new entry in one update.)
     hypre_ParCSRMatrix* h = *const_cast<mfem::HypreParMatrix*>(A);
     const long long nnz = hypre_CSRMatrixNumNonzeros(hypre_ParCSRMatrixDiag(h)) +
                           hypre_CSRMatrixNumNonzeros(hypre_ParCSRMatrixOffd(h));

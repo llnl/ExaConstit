@@ -176,7 +176,7 @@ inline std::unique_ptr<mfem::HypreParMatrix> HadamardProduct(mfem::HypreParMatri
  * The three components of a node are true DOFs of the same rank: (n, c) is at 3 n + c (byVDIM)
  * or at n + c num_nodes (byNODES), with num_nodes = size / 3.
  */
-inline int ShiftedComponentIndex(int i, int size, bool by_vdim, int shift) {
+MFEM_HOST_DEVICE inline int ShiftedComponentIndex(int i, int size, bool by_vdim, int shift) {
     if (by_vdim) {
         return 3 * (i / 3) + (i % 3 + shift) % 3;
     }

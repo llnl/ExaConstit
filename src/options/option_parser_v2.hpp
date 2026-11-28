@@ -128,8 +128,8 @@ enum class PreconditionerType {
     L1GS,         /**< l1-scaled block Gauss-Seidel/SSOR preconditioner (Full assembly only) */
     CHEBYSHEV,    /**< Chebyshev preconditioner (Full assembly only) */
     AMGF,         /**< AMG with filtering on the DOFs the periodic constraint couples (the box
-                     surface): periodic BCs with GMRES or MINRES, Full assembly, CPU, and an MFEM
-                     built with SuperLU_DIST only */
+                     surface): periodic BCs with periodic_formulation = "SADDLE_POINT", Full
+                     assembly, CPU, and an MFEM built with SuperLU_DIST only */
     NOTYPE        /**< Uninitialized or invalid preconditioner type */
 };
 

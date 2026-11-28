@@ -37,6 +37,7 @@
 
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
+#include "periodic_bcs/hypre_matrix_utils.hpp"
 #include "periodic_bcs/periodic_amgf.hpp"
 #include "periodic_bcs/periodic_condensation.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
@@ -88,10 +89,10 @@ public:
         return *m_K_e;
     }
 
-    /// The 3x3 node blocks of K_e in MechOperatorJacobiSmoother::SetupBlocks() layout (byNODES):
+    /// The 3x3 node blocks of K_e in MechOperatorJacobiSmoother::SetupBlocks() layout:
     /// vector s holds K_e[(n,c), (n,c+s)] at (n,c), read from the local (diag) part of K_e
-    const mfem::Vector& NodeBlocks() const {
-        const int n = m_K_e->Height(), nodes = n / 3;
+    const mfem::Vector& NodeBlocks(bool by_vdim = false) const {
+        const int n = m_K_e->Height();
         m_node_blocks.SetSize(3 * n);
         m_node_blocks.UseDevice(true);
         double* t = m_node_blocks.HostWrite();
@@ -100,7 +101,7 @@ public:
         const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(h);
         for (int i = 0; i < n; i++) {
             for (int shift = 0; shift < 3; shift++) {
-                const int j = i % nodes + nodes * ((i / nodes + shift) % 3);
+                const int j = ShiftedComponentIndex(i, n, by_vdim, shift);
                 double value = 0.0;
                 for (HYPRE_Int k = hypre_CSRMatrixI(diag)[i]; k < hypre_CSRMatrixI(diag)[i + 1];
                      k++) {
@@ -148,6 +149,12 @@ struct MeshVariant {
     /// More than one rank: rank 1 gets only the elements without a boundary vertex (its local
     /// AMGF subspace is empty), rank 0 the rest
     bool interior_rank = false;
+    /// Velocity ordering
+    mfem::Ordering::Type ordering = mfem::Ordering::byNODES;
+    /// Relative tolerance of the linear solves
+    double linear_rel_tol = 1e-13;
+    /// Newton iterations (a linear problem needs one with tight linear solves)
+    int newton_iterations = 3;
 };
 
 struct PatchResult {
@@ -156,6 +163,7 @@ struct PatchResult {
     double constraint_res;          ///< ||C u - g||_inf
     int krylov_iterations;          ///< Iterations of the last linear solve
     HYPRE_BigInt amgf_subspace = 0; ///< AMGF subspace size (AMGF only)
+    double lambda_norm = 0.0;       ///< ||lambda||_2 (the multipliers, global)
 };
 
 /// The 4^3 patch RVE: mesh, order-p vector H1 space (byNODES) and reference coordinates
@@ -227,7 +235,7 @@ PatchSpace MakePatchSpace(mfem::Element::Type type,
     p.mesh->SetCurvature(order, false, 3, mfem::Ordering::byNODES);
     p.fec = std::make_unique<mfem::H1_FECollection>(order, 3);
     p.fes = std::make_unique<mfem::ParFiniteElementSpace>(
-        p.mesh.get(), p.fec.get(), 3, mfem::Ordering::byNODES);
+        p.mesh.get(), p.fec.get(), 3, variant.ordering);
     p.X = std::make_unique<mfem::ParGridFunction>(p.fes.get());
     p.mesh->GetNodes(*p.X);
     return p;
@@ -354,14 +362,14 @@ PatchResult RunPatch(mfem::Element::Type type,
         }
         linear = std::move(gmres);
     }
-    linear->SetRelTol(1e-13);
+    linear->SetRelTol(variant.linear_rel_tol);
     linear->SetAbsTol(0.0);
     mfem::NewtonSolver newton(MPI_COMM_WORLD);
     newton.SetSolver(*linear);
     newton.SetOperator(op);
     newton.SetRelTol(1e-12);
     newton.SetAbsTol(0.0);
-    newton.SetMaxIter(3);
+    newton.SetMaxIter(variant.newton_iterations);
     newton.iterative_mode = true;
     if (std::getenv("PERIODIC_PATCH_VERBOSE")) {
         newton.SetPrintLevel(mfem::IterativeSolver::PrintLevel().Iterations());
@@ -381,10 +389,18 @@ PatchResult RunPatch(mfem::Element::Type type,
     }
     mfem::Vector zero;
     newton.Mult(zero, x);
-    EXPECT_TRUE(newton.GetConverged());
+    if (variant.newton_iterations > 1) {
+        EXPECT_TRUE(newton.GetConverged());
+    }
 
     PatchResult result;
     result.krylov_iterations = linear->GetNumIterations();
+    {
+        mfem::Vector lambda(constraints.NumRows());
+        lambda.UseDevice(true);
+        exaconstit::periodic::CopyFromBlock(x, op.GetBlockOffsets()[1], lambda);
+        result.lambda_norm = std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, lambda, lambda));
+    }
     if (amgf) {
         result.amgf_subspace = amgf->GetSubspaceSize();
     }
@@ -455,7 +471,7 @@ TEST_P(PeriodicPatchTest, SolvesTheRve) {
     }
     EXPECT_LT(r.constraint_res, 1e-9);
     if (order >= 2 && perturb) {
-        // KNOWN LIMITATION (to be fixed in phase 8, see AUDIT_LOG 2026-11-27): with order >= 2 the
+        // KNOWN LIMITATION (to be fixed): with order >= 2 the
         // constraint uses the linear shapes of the refined (LOR) boundary elements for the velocity
         // too, which differ from the order-p trace between the nodes. On matching faces the two
         // sides' errors mirror each other and cancel; on non-matching faces they do not, so the
@@ -863,6 +879,8 @@ TEST_P(PeriodicPatchTest, CondensedSolveMatchesSaddlePoint) {
         EXPECT_NEAR(r.average_F_error, reference.average_F_error, 1e-9);
         EXPECT_NEAR(r.fluctuation, reference.fluctuation, 1e-8 * reference.fluctuation + 1e-10)
             << "condensed variant " << static_cast<int>(solve);
+        EXPECT_NEAR(r.lambda_norm, reference.lambda_norm, 1e-7 * reference.lambda_norm + 1e-12)
+            << "multipliers, condensed variant " << static_cast<int>(solve);
     }
 }
 
@@ -886,8 +904,7 @@ TEST(PeriodicCondensation, NullSpaceIdentities) {
                     auto cg = std::make_shared<mfem::CGSolver>(MPI_COMM_WORLD);
                     CondensedSaddlePointSolver solver(constraints, cg, nullptr);
                     const mfem::HypreParMatrix& C = constraints.GetJacobianBlock();
-                    const mfem::HypreParMatrix& Q = solver.GetQ();
-                    const mfem::HypreParMatrix& Z = solver.GetZ();
+                    solver.Setup();
                     const int num_v = C.Width(), num_rows = C.Height();
 
                     mfem::Vector y(num_rows), x(num_v), Qy(num_v), CQy(num_rows);
@@ -905,10 +922,10 @@ TEST(PeriodicCondensation, NullSpaceIdentities) {
                             x_h[ess_h[k]] = 0.0; // C_e has no essential columns anyway
                         }
                     }
-                    Q.Mult(y, Qy);
+                    solver.ApplyQ(y, Qy);
                     C.Mult(Qy, CQy);
                     CQy -= y;
-                    Z.Mult(x, Zx);
+                    solver.ApplyZ(x, Zx);
                     C.Mult(Zx, CZx);
                     C.Mult(x, Cx);
                     // Host loop through Host* pointers (the vectors were last used on the device)
@@ -925,7 +942,7 @@ TEST(PeriodicCondensation, NullSpaceIdentities) {
                             }
                         }
                     }
-                    Z.Mult(xs, Zxs);
+                    solver.ApplyZ(xs, Zxs);
                     auto global_max = [](const mfem::Vector& v) {
                         return mfem::GlobalLpNorm(mfem::infinity(), v.Normlinf(), MPI_COMM_WORLD);
                     };
@@ -951,6 +968,81 @@ TEST(PeriodicCondensation, NullSpaceIdentities) {
     }
 }
 
+TEST(PeriodicCondensation, BlockJacobiBlocksAreExactOnMatchingFaces) {
+    // The node blocks the condensed block Jacobi is built from (theory manual §14.7) against the
+    // exact node blocks of Z^T K_e Z + Pi_S Delta, column by column. On matching faces no two
+    // slaves fed by the same mortar node share an element, so they must agree to round-off; checked
+    // for both velocity orderings and a partial mask (x and y periodic, z not). One rank: the exact
+    // blocks come from one unit vector at a time.
+    if (mfem::Mpi::WorldSize() > 1) {
+        GTEST_SKIP() << "the exact blocks are computed on one rank";
+    }
+    PeriodicityMask xy;
+    xy.face_pair = {{{true, true, false}, {true, true, false}, {false, false, false}}};
+    for (const auto ordering : {mfem::Ordering::byNODES, mfem::Ordering::byVDIM}) {
+        for (const PeriodicityMask& mask : {PeriodicityMask::Full(), xy}) {
+            MeshVariant variant;
+            variant.cells = 3;
+            variant.ordering = ordering;
+            PatchSpace space = MakePatchSpace(
+                mfem::Element::HEXAHEDRON, 1, Pattern::CHECKERBOARD, false, variant);
+            mfem::ConstantCoefficient lambda(1.0e3), mu(0.7e3);
+            mfem::ParBilinearForm a(space.fes.get());
+            a.AddDomainIntegrator(new mfem::ElasticityIntegrator(lambda, mu));
+            a.Assemble();
+            a.Finalize();
+            std::unique_ptr<mfem::HypreParMatrix> K(a.ParallelAssemble());
+            PeriodicConstraints constraints(*space.fes, *space.X, mask);
+            const bool by_vdim = ordering == mfem::Ordering::byVDIM;
+            LinearElasticOperator elastic(*K, constraints.GetEssentialTrueDofs(), true);
+            ConstrainedMechOperator op(elastic, constraints);
+            auto cg = std::make_shared<mfem::CGSolver>(MPI_COMM_WORLD);
+            CondensedSaddlePointSolver solver(
+                constraints,
+                cg,
+                nullptr,
+                [&]() -> const mfem::Vector& {
+                    return elastic.NodeBlocks(by_vdim);
+                },
+                by_vdim);
+            mfem::Vector x(op.Height());
+            x = 0.0;
+            solver.SetOperator(op.GetGradient(x));
+            const mfem::Vector& approx = solver.GetCondensedBlocks();
+            const double* approx_h = approx.HostRead();
+
+            // Exact: column j of A = Z^T K_e Z + Pi_S Delta
+            const mfem::Operator& K_e = elastic.GetGradient(x);
+            const int n = K_e.Height();
+            mfem::Vector diag(n), e(n), Ze(n), KZe(n), Ae(n);
+            for (mfem::Vector* v : {&diag, &e, &Ze, &KZe, &Ae}) {
+                v->UseDevice(true);
+            }
+            K_e.AssembleDiagonal(diag);
+            double worst = 0.0, scale = 0.0;
+            for (int j = 0; j < n; j++) {
+                e = 0.0;
+                e.HostReadWrite()[j] = 1.0;
+                solver.ApplyZ(e, Ze);
+                K_e.Mult(Ze, KZe);
+                solver.ApplyZt(KZe, Ae);
+                const double* A_h = Ae.HostRead();
+                const double* mask_h = solver.GetSlaveMask().HostRead();
+                const double* diag_h = diag.HostRead();
+                // Entry (i, j) of the blocks: i = (n, c), j = (n, c + s) -> vector s at i
+                for (int shift = 0; shift < 3; shift++) {
+                    const int i = ShiftedComponentIndex(j, n, by_vdim, 3 - shift);
+                    double exact = A_h[i] + (i == j ? mask_h[j] * diag_h[j] : 0.0);
+                    scale = std::max(scale, std::abs(exact));
+                    worst = std::max(worst, std::abs(approx_h[shift * n + i] - exact));
+                }
+            }
+            EXPECT_LT(worst, 1e-10 * scale)
+                << (by_vdim ? "byVDIM" : "byNODES") << (mask.face_pair[2][2] ? ", full" : ", xy");
+        }
+    }
+}
+
 class PeriodicPatchMeshTest : public ::testing::TestWithParam<mfem::Element::Type> {};
 
 TEST_P(PeriodicPatchMeshTest, GradedNonMatchingMesh) {
@@ -968,6 +1060,16 @@ TEST_P(PeriodicPatchMeshTest, GradedNonMatchingMesh) {
         GetParam(), 1, Pattern::CHECKERBOARD, false, PeriodicityMask::Full(), nullptr, graded);
     EXPECT_LT(h.constraint_res, 1e-9);
     EXPECT_LT(h.average_F_error, 1e-9);
+    // The condensed solve on the graded mesh: the same answer
+    for (const auto solve :
+         {MeshVariant::Solve::CONDENSED_AMG, MeshVariant::Solve::CONDENSED_JACOBI}) {
+        MeshVariant v = graded;
+        v.solve = solve;
+        const PatchResult c = RunPatch(
+            GetParam(), 1, Pattern::CHECKERBOARD, false, PeriodicityMask::Full(), nullptr, v);
+        EXPECT_LT(c.constraint_res, 1e-9);
+        EXPECT_NEAR(c.fluctuation, h.fluctuation, 1e-8 * h.fluctuation);
+    }
 }
 
 TEST_P(PeriodicPatchMeshTest, LengthUnitDoesNotMatter) {
@@ -986,6 +1088,80 @@ TEST_P(PeriodicPatchMeshTest, LengthUnitDoesNotMatter) {
     for (int k : {0, 2}) {
         EXPECT_NEAR(r[k].fluctuation / lengths[k], r[1].fluctuation, 1e-8 * r[1].fluctuation)
             << "box edge " << lengths[k];
+    }
+    // The condensed solve (its round-off drop is dimensionless) in the same boxes
+    for (int k = 0; k < 3; k++) {
+        MeshVariant v;
+        v.length = lengths[k];
+        v.solve = MeshVariant::Solve::CONDENSED_JACOBI;
+        const PatchResult c = RunPatch(
+            GetParam(), 1, Pattern::STRIP, true, PeriodicityMask::Full(), nullptr, v);
+        EXPECT_LT(c.constraint_res, 1e-9 * std::pow(lengths[k], 3));
+        EXPECT_NEAR(c.fluctuation, r[k].fluctuation, 1e-8 * r[k].fluctuation)
+            << "condensed, box edge " << lengths[k];
+    }
+}
+
+TEST(PeriodicCondensation, ConstraintHoldsAtAnyKrylovTolerance) {
+    // One Newton step with a loose linear tolerance (1e-3): the condensed step satisfies the
+    // constraint rows exactly (only the velocity on the constrained subspace is approximate),
+    // while the saddle-point step leaves a constraint residual of the order of the tolerance
+    MeshVariant condensed, saddle;
+    condensed.solve = MeshVariant::Solve::CONDENSED_AMG;
+    for (MeshVariant* v : {&condensed, &saddle}) {
+        v->linear_rel_tol = 1e-3;
+        v->newton_iterations = 1;
+    }
+    const PatchResult c = RunPatch(mfem::Element::HEXAHEDRON,
+                                   1,
+                                   Pattern::CHECKERBOARD,
+                                   true,
+                                   PeriodicityMask::Full(),
+                                   nullptr,
+                                   condensed);
+    const PatchResult s = RunPatch(mfem::Element::HEXAHEDRON,
+                                   1,
+                                   Pattern::CHECKERBOARD,
+                                   true,
+                                   PeriodicityMask::Full(),
+                                   nullptr,
+                                   saddle);
+    if (mfem::Mpi::Root()) {
+        std::cout << "  ||C u - g||_inf after one loose step: condensed " << c.constraint_res
+                  << ", saddle point " << s.constraint_res << "\n";
+    }
+    EXPECT_LT(c.constraint_res, 1e-12);
+    EXPECT_GT(s.constraint_res, 1e3 * c.constraint_res);
+}
+
+TEST(PeriodicCondensation, RankWithoutBoundary) {
+    // 6^3 box; with 2 or more ranks, rank 1 owns only elements without a boundary vertex (no
+    // constraint rows, no slave DOFs), ranks 2 and up own nothing: the condensed solves must give
+    // the saddle-point answer
+    MeshVariant reference;
+    reference.cells = 6;
+    reference.interior_rank = true;
+    const PatchResult a = RunPatch(mfem::Element::HEXAHEDRON,
+                                   1,
+                                   Pattern::STRIP,
+                                   false,
+                                   PeriodicityMask::Full(),
+                                   nullptr,
+                                   reference);
+    for (const auto solve :
+         {MeshVariant::Solve::CONDENSED_AMG, MeshVariant::Solve::CONDENSED_BLOCK_JACOBI}) {
+        MeshVariant v = reference;
+        v.solve = solve;
+        const PatchResult c = RunPatch(mfem::Element::HEXAHEDRON,
+                                       1,
+                                       Pattern::STRIP,
+                                       false,
+                                       PeriodicityMask::Full(),
+                                       nullptr,
+                                       v);
+        EXPECT_LT(c.constraint_res, 1e-9);
+        EXPECT_NEAR(c.fluctuation, a.fluctuation, 1e-8 * a.fluctuation);
+        EXPECT_NEAR(c.lambda_norm, a.lambda_norm, 1e-7 * a.lambda_norm);
     }
 }
 
