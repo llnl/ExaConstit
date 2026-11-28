@@ -763,9 +763,10 @@ right-hand side is rewritten so that only reference quantities and the tracked
 $(\bar F^{(n)},\bar L^{(n)})$ appear.
 
 The recipe for ExaConstit follows immediately: (1) build $C^A$ once on the reference
-faces $\Gamma_0$ — and because $\Gamma_0$ is axis-aligned, the reference face Jacobian
-is constant on each face element, so the dual-basis biorthogonality (§7) holds exactly
-with no extra work; (2) apply $C^A$ to *velocity* TDOFs; (3) refresh the right-hand
+faces $\Gamma_0$ — the faces are flat because $\Gamma_0$ is axis-aligned, and the
+dual basis is built per face element from that element's own mass matrix (§7.1, (7.3)),
+so biorthogonality (§7) holds exactly on every element, including quadrilaterals that
+are not parallelograms; (2) apply $C^A$ to *velocity* TDOFs; (3) refresh the right-hand
 side $g^{(n)}$ each step from the macroscopic state; (4) let the mesh advance under UL
 — $C^A$ is untouched because it is configuration-blind. This is operationally identical
 to what the displacement-primal homogenization papers (Reis & Pires 2014; Lopes,
@@ -801,10 +802,15 @@ The exactness reason is more fundamental and is specific to the axis-aligned RVE
 dual basis (§7) achieves its defining biorthogonality property — the property that
 makes the nonmortar coupling matrix $D$ diagonal and the whole method tractable — when
 it is integrated against the finite-element shapes on an element whose Jacobian (the
-local stretch of the reference-to-physical map) is constant over the element. On an
-axis-aligned reference face, each face element is an undistorted rectangle or triangle
-and its reference Jacobian *is* constant, so Choice A preserves exact biorthogonality
-for free. Choice B integrates on the deformed face $\Gamma^{(n)}$, whose face elements
+local stretch of the reference-to-physical map) is constant over the element, or when it
+is built per element from that element's own mass matrix (7.3). On an axis-aligned
+reference face every face element is flat and fixed in time. Triangles and parallelogram
+quadrilaterals have a constant Jacobian, so for them one closed-form dual per element
+type suffices; general flat quadrilaterals (unstructured or perturbed hexahedral meshes,
+the refined sub-quadrilaterals of a perturbed order-2 mesh) do not, and ExaConstit
+therefore computes the dual coefficients $A=\mathrm{diag}(s)(M^{FE})^{-1}$ per element
+with the element's own Jacobian. This is a one-time setup cost, and Choice A keeps exact
+biorthogonality. Choice B integrates on the deformed face $\Gamma^{(n)}$, whose face elements
 are in general distorted non-uniformly by the deformation; the Jacobian is no longer
 constant over an element, exact biorthogonality is lost, and one would be forced into
 the more expensive *consistent biorthogonalization* of Lamichhane & Wohlmuth (2007),
@@ -2061,9 +2067,9 @@ complements the others without double-constraining any DOF:
 
 The assignment of which side of each pair is mortar versus nonmortar is made
 consistently across levels, so that every boundary DOF is constrained exactly once, at
-the highest-dimensional entity it belongs to (a corner DOF by the corner essential
+the lowest-dimensional entity it belongs to (a corner DOF by the corner essential
 condition, an edge-interior DOF by the edge mortar, a face-interior DOF by the face
-mortar). This "constrain once, at the highest dimension" rule is the organizing
+mortar). This "constrain once, at the lowest dimension" rule is the organizing
 principle the modifications enforce.
 
 ## §10.2 The line-2 modification, derived
@@ -2299,8 +2305,10 @@ constraint row for spatial component $c$ is emitted only if component $c$ is act
 given constraint row survives if and only if it passes *both* filters — its geometric
 pair is active and its spatial component is active.
 
-The active set is specified per face-attribute group with a packed component code
-(1=X, 2=Y, 3=Z, 4=XY, 5=XZ, 6=YZ, 7=XYZ) decoded to a component mask; both halves of
+The active set is specified per face-attribute group with a packed component code, the
+same codes ExaConstit uses for every essential boundary condition (`essential_comps`,
+decoded by `BCData::GetComponents`): 0=none, 1=X, 2=Y, 3=Z, 4=XY, 5=YZ, 6=XZ, 7=XYZ,
+decoded to a component mask; both halves of
 every active pair must be listed, with a pair-completeness check that aborts otherwise.
 An empty specification synthesizes full periodicity, reproducing the fully-constrained
 default exactly, so existing fully-periodic inputs need no changes.

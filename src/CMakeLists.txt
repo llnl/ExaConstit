@@ -32,6 +32,8 @@ set(EXACONSTIT_HEADERS
     postprocessing/viz_point_map.hpp
     postprocessing/volume_statistics.hpp
     postprocessing/postprocessing_hdf5_file.hpp
+    periodic_bcs/periodic_box.hpp
+    periodic_bcs/mortar_dual_basis.hpp
     sim_state/simulation_state.hpp
     sim_state/microstructure_hook.hpp
     sim_state/exa_sidre_parmesh.hpp
@@ -86,6 +88,8 @@ set(EXACONSTIT_SOURCES
     postprocessing/viz_point_map.cpp
     postprocessing/volume_statistics.cpp
     postprocessing/postprocessing_hdf5_file.cpp
+    periodic_bcs/periodic_box.cpp
+    periodic_bcs/mortar_dual_basis.cpp
     sim_state/simulation_state.cpp
     sim_state/microstructure_hook.cpp
     sim_state/exa_sidre_parmesh.cpp

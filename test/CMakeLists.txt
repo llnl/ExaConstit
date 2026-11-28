@@ -129,6 +129,9 @@ exaconstit_add_test_sources(test_block_jacobi.cpp)
 blt_add_test(NAME    test_block_jacobi
              COMMAND exaconstit_tests --gtest_filter=Orderings/BlockJacobiTest.*)
 
+# Periodic boundary conditions (src/periodic_bcs): see test/periodic_bcs/CMakeLists.txt
+add_subdirectory(periodic_bcs)
+
 ####################################
 # Parallel mesh decomposition input ([Mesh] type = "parallel")
 ####################################
