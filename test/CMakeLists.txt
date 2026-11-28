@@ -129,6 +129,17 @@ exaconstit_add_test_sources(test_block_jacobi.cpp)
 blt_add_test(NAME    test_block_jacobi
              COMMAND exaconstit_tests --gtest_filter=Orderings/BlockJacobiTest.*)
 
+# SystemsBoomerAMG (src/solvers/systems_amg.hpp) keeps hypre's velocity component map across
+# operator changes (see the comment at the top of test_systems_amg.cpp). In exaconstit_tests.
+exaconstit_add_test_sources(test_systems_amg.cpp)
+foreach(_np 1 2)
+    if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+        blt_add_test(NAME          test_systems_amg_np${_np}
+                     COMMAND       exaconstit_tests --gtest_filter=SystemsAmg.*
+                     NUM_MPI_TASKS ${_np})
+    endif()
+endforeach()
+
 # Periodic boundary conditions (src/periodic_bcs): see test/periodic_bcs/CMakeLists.txt
 add_subdirectory(periodic_bcs)
 

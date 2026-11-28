@@ -52,6 +52,7 @@ set(EXACONSTIT_HEADERS
     sim_state/restart_checkpoint.hpp
     solvers/mechanics_solver.hpp
     solvers/trust_region_solver.hpp
+    solvers/systems_amg.hpp
     utilities/dynamic_function_loader.hpp
     utilities/kinematics_kernels.hpp
     utilities/mechanics_kernels.hpp

@@ -254,7 +254,8 @@ public:
     [[nodiscard]]
     int LocalToGlobal(int local_idx) const {
         if (local_idx >= 0 && local_idx < local2global.Size()) {
-            return local2global[local_idx];
+            // HostRead(): the map is also read on the device, which can leave the host copy stale
+            return local2global.HostRead()[local_idx];
         }
         return -1;
     }

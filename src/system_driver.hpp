@@ -6,6 +6,7 @@
 #include "options/option_parser_v2.hpp"
 #include "sim_state/simulation_state.hpp"
 #include "solvers/mechanics_solver.hpp"
+#include "solvers/systems_amg.hpp"
 
 #include "mfem.hpp"
 

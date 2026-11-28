@@ -300,12 +300,11 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
         J_prec = mech_operator->GetPAPreconditioner();
     } else {
         if (linear_solvers.preconditioner == PreconditionerType::AMG) {
-            auto prec_amg = std::make_shared<mfem::HypreBoomerAMG>();
             const int problem_dim = m_sim_state->GetMesh()->SpaceDimension();
             const bool order_bynodes = (fe_space->GetOrdering() == mfem::Ordering::byNODES);
-            // Use MFEM's supported systems-AMG configuration so Hypre sees
-            // the correct vector-valued DOF ordering on newer MFEM/Hypre builds.
-            prec_amg->SetSystemsOptions(problem_dim, order_bynodes);
+            // Systems AMG with the velocity's component map, re-applied at every SetOperator()
+            // (solvers/systems_amg.hpp)
+            auto prec_amg = std::make_shared<SystemsBoomerAMG>(problem_dim, order_bynodes);
             prec_amg->SetPrintLevel(linear_solvers.print_level);
             J_prec = prec_amg;
         } else if (linear_solvers.preconditioner == PreconditionerType::ILU) {
