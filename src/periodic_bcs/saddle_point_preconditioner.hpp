@@ -4,6 +4,7 @@
 
 #include <memory>
 
+#include "periodic_bcs/hypre_matrix_utils.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
 
 /**
@@ -97,6 +98,12 @@ public:
     /// y = P^{-1} x
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
 
+    /// Full assembly from the local gradient: assemble K_e here, only to form K_gamma (see
+    /// DeferredGradient)
+    void SetDeferredGradient(DeferredGradient deferred) {
+        m_deferred = std::move(deferred);
+    }
+
     /// The augmentation weight in use for the current operator (0 without augmentation)
     double GetActiveGamma() const {
         return m_active_gamma;
@@ -109,7 +116,9 @@ private:
     std::unique_ptr<mfem::HypreParMatrix> m_C_squared;
     /// C_e^T (for C_e^T S^-1 C_e)
     std::unique_ptr<mfem::HypreParMatrix> m_C_transpose;
-    /// K_gamma = K_e + gamma C_e^T S^-1 C_e (full assembly only)
+    DeferredGradient m_deferred;
+    /// K_gamma = K_e + gamma C_e^T S^-1 C_e (full assembly only; K_e itself when gamma = 0 with the
+    /// deferred gradient)
     std::unique_ptr<mfem::HypreParMatrix> m_K_gamma;
     /// 1 / diag(K_e) (velocity-sized)
     mfem::Vector m_diag_K;

@@ -17,6 +17,7 @@ set(EXACONSTIT_HEADERS
     fem_operators/mechanics_integrators_tensor.hpp
     fem_operators/mechanics_operator_ext.hpp
     fem_operators/mechanics_operator.hpp
+    fem_operators/exa_nonlinear_form.hpp
     mfem_expt/partial_qspace.hpp
     mfem_expt/partial_qfunc.hpp
     models/mechanics_model.hpp
@@ -81,6 +82,7 @@ set(EXACONSTIT_SOURCES
     fem_operators/mechanics_integrators_tensor.cpp
     fem_operators/mechanics_operator_ext.cpp
     fem_operators/mechanics_operator.cpp
+    fem_operators/exa_nonlinear_form.cpp
     mfem_expt/partial_qspace.cpp
     mfem_expt/partial_qfunc.cpp
     models/mechanics_model.cpp

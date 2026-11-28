@@ -2,6 +2,7 @@
 #ifndef mechanics_operator_hpp
 #define mechanics_operator_hpp
 
+#include "fem_operators/exa_nonlinear_form.hpp"
 #include "fem_operators/mechanics_integrators.hpp"
 #include "fem_operators/mechanics_operator_ext.hpp"
 #include "models/mechanics_model.hpp"
@@ -55,7 +56,7 @@ protected:
     std::shared_ptr<ExaNLFIntegrator> stress_integrator;
 
     /** @brief MFEM parallel nonlinear form for distributed memory computations */
-    std::unique_ptr<mfem::ParNonlinearForm> h_form;
+    std::unique_ptr<ExaParNonlinearForm> h_form;
 
     /** @brief Diagonal vector for Jacobian preconditioning operations */
     mutable mfem::Vector diag;
@@ -511,6 +512,28 @@ public:
      * MechOperatorJacobiSmoother::SetupBlocks(); current after GetGradient(). Used by the
      * condensed periodic solve to build the node blocks of its own operator.
      */
+    /**
+     * @brief Full assembly: keep the gradient local (ExaParNonlinearForm deferred parallel
+     *        assembly)
+     *
+     * GetGradient() then returns K_e matrix-free, and AssembleGradientRAP() forms only the parallel
+     * matrix a solver needs (the periodic solvers' condensed matrix or K_gamma), so K = P^T A_l P
+     * is not held next to it.
+     */
+    void SetDeferredFullAssembly(bool deferred) {
+        h_form->SetDeferredParallelAssembly(deferred);
+    }
+
+    /// T^T A_l T for the local gradient of the last GetGradient() (deferred full assembly)
+    std::unique_ptr<mfem::HypreParMatrix> AssembleGradientRAP(const mfem::HypreParMatrix& T) const {
+        return h_form->AssembleRAP(T);
+    }
+
+    /// The prolongation P (L-DOFs x true DOFs) as a parallel matrix
+    mfem::HypreParMatrix& GetProlongationMatrix() const {
+        return h_form->GetProlongationMatrix();
+    }
+
     /**
      * @brief Whether GetGradient() sets up the operator's own (block) Jacobi preconditioner
      *

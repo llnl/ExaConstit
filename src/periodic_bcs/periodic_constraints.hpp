@@ -143,14 +143,15 @@ public:
     }
 
     /**
-     * @brief Global velocity true DOF of each row's own node and component (rows of this rank)
+     * @brief Global velocity true DOF of each row's own non-mortar node and component (rows of this
+     *        rank)
      *
      * Each row is the multiplier of one non-mortar node in one component; this is the velocity DOF
-     * at that node and component, the row's "slave" DOF of the condensation (theory manual §14.7).
-     * The slave DOFs of all rows are distinct and never essential.
+     * at that node and component, which the condensation computes from the mortar side (theory
+     * manual §14.7). These DOFs are distinct and never essential.
      */
-    const mfem::Array<HYPRE_BigInt>& GetRowSlaveTrueDofs() const {
-        return m_row_slave_tdofs;
+    const mfem::Array<HYPRE_BigInt>& GetRowNonmortarTrueDofs() const {
+        return m_row_nonmortar_tdofs;
     }
 
     /// Local velocity true DOFs pinned at the corners (essential true DOFs, §12.3)
@@ -215,7 +216,7 @@ private:
     mfem::Vector m_row_integrals;
     mfem::Array<int> m_row_component;
     /// Global velocity true DOF of each row's own node and component (host only)
-    mfem::Array<HYPRE_BigInt> m_row_slave_tdofs;
+    mfem::Array<HYPRE_BigInt> m_row_nonmortar_tdofs;
     mfem::Array<int> m_corner_tdofs;
     /// Velocity true DOFs of the other BC tables
     mfem::Array<int> m_other_essential_tdofs;

@@ -4,9 +4,15 @@
 
 #include <algorithm>
 
+#include "periodic_bcs/hypre_matrix_utils.hpp"
 #include "periodic_bcs/mortar_assembly.hpp"
 
 namespace exaconstit::periodic {
+
+namespace {
+/// Constraint entries below this fraction of their row's largest entry are round-off (dropped)
+constexpr double ROUND_OFF_TOLERANCE = 1.0e-12;
+} // namespace
 
 std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
                                                    const mfem::Array<int>& selected_local,
@@ -102,17 +108,17 @@ void PeriodicConstraints::Assemble() {
     mfem::ParFiniteElementSpace& mfes = m_surface->GetMultiplierSpace();
 
     // Keep the non-empty rows. Velocity component of each multiplier true DOF from the L-DOF maps.
-    // Also the velocity true DOF at the same node and component (the row's slave DOF, §14.7).
+    // Also the velocity true DOF at the same node and component (the row's non-mortar DOF, §14.7).
     mfem::Array<int> component_of_tdof(mfes.GetTrueVSize());
-    mfem::Array<HYPRE_BigInt> slave_of_tdof(mfes.GetTrueVSize());
+    mfem::Array<HYPRE_BigInt> nonmortar_of_tdof(mfes.GetTrueVSize());
     component_of_tdof = -1;
-    slave_of_tdof = -1;
+    nonmortar_of_tdof = -1;
     for (int node = 0; node < m_surface->GetNumNodes(); node++) {
         for (int c = 0; c < 3; c++) {
             const int t = mfes.GetLocalTDofNumber(m_surface->GetMultiplierVDof(node, c));
             if (t >= 0) {
                 component_of_tdof[t] = c;
-                slave_of_tdof[t] = m_surface->GetVelocityTrueDof(node, c);
+                nonmortar_of_tdof[t] = m_surface->GetVelocityTrueDof(node, c);
             }
         }
     }
@@ -126,14 +132,21 @@ void PeriodicConstraints::Assemble() {
     }
     std::unique_ptr<mfem::HypreParMatrix> S = RowSelection(
         m_comm, active, mfes.GetMyTDofOffset(), mfes.GlobalTrueVSize(), mfes.GetTrueDofOffsets());
-    m_C_e.reset(mfem::ParMult(S.get(), ac.C.get(), true));
+    {
+        // Drop the round-off: on matching faces the dual basis makes A^m equal to D, so a row's
+        // other mortar entries are 1e-17 of its own, yet every stored entry costs fill in the
+        // products built from C (the condensed matrix, K_gamma). A row's entries are integrals of
+        // the same kind, so a cut relative to the row's largest entry does not depend on units.
+        std::unique_ptr<mfem::HypreParMatrix> C_rows(mfem::ParMult(S.get(), ac.C.get(), true));
+        m_C_e = DropEntriesRelativeToRow(*C_rows, ROUND_OFF_TOLERANCE);
+    }
     m_row_tdofs = active;
     {
-        mfem::Array<HYPRE_BigInt> row_slave_tdofs(active.Size());
+        mfem::Array<HYPRE_BigInt> row_nonmortar_tdofs(active.Size());
         for (int r = 0; r < active.Size(); r++) {
-            row_slave_tdofs[r] = slave_of_tdof[active[r]];
+            row_nonmortar_tdofs[r] = nonmortar_of_tdof[active[r]];
         }
-        m_row_slave_tdofs = row_slave_tdofs;
+        m_row_nonmortar_tdofs = row_nonmortar_tdofs;
     }
     m_row_integrals.SetSize(active.Size());
     m_row_component.SetSize(active.Size());

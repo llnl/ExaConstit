@@ -794,7 +794,7 @@ TEST(PeriodicPatchWarmStart, CondensedSolveIsExact) {
     CheckWarmStart(true, true);
 }
 
-#if defined(MFEM_USE_SUPERLU)
+#if defined(MFEM_USE_nmUPERLU)
 TEST(PeriodicPatchAmgf, SolvesHeterogeneousRve) {
     // AMGF on the augmented velocity block (SuperLU_DIST on the constraint DOFs) must solve the
     // heterogeneous patch problems to the same answer as AMG, on any rank count
@@ -885,12 +885,12 @@ TEST_P(PeriodicPatchTest, CondensedSolveMatchesSaddlePoint) {
 }
 
 TEST(PeriodicCondensation, NullSpaceIdentities) {
-    // For Q = E_S C_S^-1 and Z = I - Q C_e (§14.7), on matching and non-matching hex and tet
+    // For Q = E_nm C_nm^-1 and Z = I - Q C_e (§14.7), on matching and non-matching hex and tet
     // meshes, orders 1 and 2, full and partial masks:
     //   C_e Q = I                 (Q r_lambda satisfies the constraint rows)
     //   C_e Z = 0                 (Z w satisfies the homogeneous constraint)
-    //   (Z x)_R = x_R             (Z keeps the non-slave entries)
-    //   Z (mask_S o x) = 0        (Z ignores the slave entries)
+    //   (Z x)_R = x_R             (Z keeps the non-non-mortar entries)
+    //   Z (mask_S o x) = 0        (Z ignores the non-mortar entries)
     PeriodicityMask xy;
     xy.face_pair = {{{true, true, false}, {true, true, false}, {false, false, false}}};
     PeriodicityMask x_only;
@@ -931,7 +931,7 @@ TEST(PeriodicCondensation, NullSpaceIdentities) {
                     // Host loop through Host* pointers (the vectors were last used on the device)
                     double keep_error = 0.0;
                     {
-                        const double* mask_h = solver.GetSlaveMask().HostRead();
+                        const double* mask_h = solver.GetNonmortarMask().HostRead();
                         const double* x_h = x.HostRead();
                         const double* Zx_h = Zx.HostRead();
                         double* xs_h = xs.HostWrite();
@@ -970,10 +970,10 @@ TEST(PeriodicCondensation, NullSpaceIdentities) {
 
 TEST(PeriodicCondensation, BlockJacobiBlocksAreExactOnMatchingFaces) {
     // The node blocks the condensed block Jacobi is built from (theory manual §14.7) against the
-    // exact node blocks of Z^T K_e Z + Pi_S Delta, column by column. On matching faces no two
-    // slaves fed by the same mortar node share an element, so they must agree to round-off; checked
-    // for both velocity orderings and a partial mask (x and y periodic, z not). One rank: the exact
-    // blocks come from one unit vector at a time.
+    // exact node blocks of Z^T K_e Z + Pi_nm Delta, column by column. On matching faces no two
+    // non-mortar DOFs fed by the same mortar node share an element, so they must agree to
+    // round-off; checked for both velocity orderings and a partial mask (x and y periodic, z not).
+    // One rank: the exact blocks come from one unit vector at a time.
     if (mfem::Mpi::WorldSize() > 1) {
         GTEST_SKIP() << "the exact blocks are computed on one rank";
     }
@@ -1011,7 +1011,7 @@ TEST(PeriodicCondensation, BlockJacobiBlocksAreExactOnMatchingFaces) {
             const mfem::Vector& approx = solver.GetCondensedBlocks();
             const double* approx_h = approx.HostRead();
 
-            // Exact: column j of A = Z^T K_e Z + Pi_S Delta
+            // Exact: column j of A = Z^T K_e Z + Pi_nm Delta
             const mfem::Operator& K_e = elastic.GetGradient(x);
             const int n = K_e.Height();
             mfem::Vector diag(n), e(n), Ze(n), KZe(n), Ae(n);
@@ -1027,7 +1027,7 @@ TEST(PeriodicCondensation, BlockJacobiBlocksAreExactOnMatchingFaces) {
                 K_e.Mult(Ze, KZe);
                 solver.ApplyZt(KZe, Ae);
                 const double* A_h = Ae.HostRead();
-                const double* mask_h = solver.GetSlaveMask().HostRead();
+                const double* mask_h = solver.GetNonmortarMask().HostRead();
                 const double* diag_h = diag.HostRead();
                 // Entry (i, j) of the blocks: i = (n, c), j = (n, c + s) -> vector s at i
                 for (int shift = 0; shift < 3; shift++) {
@@ -1136,8 +1136,8 @@ TEST(PeriodicCondensation, ConstraintHoldsAtAnyKrylovTolerance) {
 
 TEST(PeriodicCondensation, RankWithoutBoundary) {
     // 6^3 box; with 2 or more ranks, rank 1 owns only elements without a boundary vertex (no
-    // constraint rows, no slave DOFs), ranks 2 and up own nothing: the condensed solves must give
-    // the saddle-point answer
+    // constraint rows, no non-mortar DOFs), ranks 2 and up own nothing: the condensed solves must
+    // give the saddle-point answer
     MeshVariant reference;
     reference.cells = 6;
     reference.interior_rank = true;

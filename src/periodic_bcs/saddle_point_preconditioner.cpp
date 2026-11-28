@@ -62,22 +62,34 @@ void SaddlePointPreconditioner::SetOperator(const mfem::Operator& op) {
         });
     }
 
-    // K_gamma = K_e + gamma C_e^T S^-1 C_e, for full assembly
+    // K_gamma = K_e + gamma C_e^T S^-1 C_e, for full assembly. With the deferred (local) gradient,
+    // K_e is assembled here only to be summed and freed: one velocity-sized matrix persists.
+    m_K_gamma.reset(); // at most one K_gamma alive (it is the size of K_e)
     const auto* K_hypre = dynamic_cast<const mfem::HypreParMatrix*>(&K);
+    std::unique_ptr<mfem::HypreParMatrix> K_assembled;
+    if (m_deferred.assemble_rap) {
+        K_assembled = m_deferred.assemble_rap(*m_deferred.prolongation);
+        delete K_assembled->EliminateRowsCols(m_constraints.GetEssentialTrueDofs());
+        K_hypre = K_assembled.get();
+    }
     m_active_gamma = (K_hypre != nullptr) ? m_gamma : 0.0;
     if (m_active_gamma > 0.0) {
-        mfem::HypreParMatrix C_scaled(m_constraints.GetJacobianBlock());
-        const auto inv_s = m_inv_schur_diag.Read(mfem::HypreUsingGPU());
-        ForEachRowEntry(C_scaled, [=] MFEM_HOST_DEVICE(int i, double& v) {
-            v *= inv_s[i];
-        });
-        std::unique_ptr<mfem::HypreParMatrix> CtSC(
-            mfem::ParMult(m_C_transpose.get(), &C_scaled, true));
-        m_K_gamma.reset(); // at most one K_gamma alive (it is the size of K_e)
+        std::unique_ptr<mfem::HypreParMatrix> CtSC;
+        {
+            mfem::HypreParMatrix C_scaled(m_constraints.GetJacobianBlock());
+            const auto inv_s = m_inv_schur_diag.Read(mfem::HypreUsingGPU());
+            ForEachRowEntry(C_scaled, [=] MFEM_HOST_DEVICE(int i, double& v) {
+                v *= inv_s[i];
+            });
+            CtSC.reset(mfem::ParMult(m_C_transpose.get(), &C_scaled, true));
+        }
         m_K_gamma.reset(mfem::Add(1.0, *K_hypre, m_active_gamma, *CtSC));
+        K_assembled.reset();
+        m_tangent_prec->SetOperator(*m_K_gamma);
+    } else if (K_assembled) {
+        m_K_gamma = std::move(K_assembled);
         m_tangent_prec->SetOperator(*m_K_gamma);
     } else {
-        m_K_gamma.reset();
         m_tangent_prec->SetOperator(K);
     }
 }

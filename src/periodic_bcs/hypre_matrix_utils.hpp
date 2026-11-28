@@ -3,6 +3,7 @@
 #include "mfem.hpp"
 
 #include <cmath>
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -16,6 +17,18 @@
  */
 
 namespace exaconstit::periodic {
+
+/**
+ * @brief Full assembly from the local gradient (ExaParNonlinearForm with deferred parallel
+ *        assembly): K_e arrives matrix-free, and the periodic solvers assemble only the matrix
+ *        they need, T^T A_l T, instead of holding K = P^T A_l P as well
+ */
+struct DeferredGradient {
+    /// T -> T^T A_l T for the current local gradient A_l (ExaParNonlinearForm::AssembleRAP)
+    std::function<std::unique_ptr<mfem::HypreParMatrix>(const mfem::HypreParMatrix&)> assemble_rap;
+    /// The prolongation P (L-DOFs x true DOFs)
+    mfem::HypreParMatrix* prolongation = nullptr;
+};
 
 /// Applies f(row, value&) to every stored entry of a hypre matrix (diag and offd parts)
 template <typename RowFunc>
@@ -94,6 +107,66 @@ inline std::unique_ptr<mfem::HypreParMatrix> DropEntriesBelow(mfem::HypreParMatr
                 const double v = hypre_CSRMatrixData(offd)[k];
                 if (std::abs(v) >= tolerance) {
                     J.Append(col_map[hypre_CSRMatrixJ(offd)[k]]);
+                    values.Append(v);
+                }
+            }
+        }
+        I[r + 1] = J.Size();
+    }
+    HYPRE_BigInt row_part[2] = {A.RowPart()[0], A.RowPart()[1]};
+    HYPRE_BigInt col_part[2] = {A.ColPart()[0], A.ColPart()[1]};
+    return std::make_unique<mfem::HypreParMatrix>(A.GetComm(),
+                                                  num_rows,
+                                                  A.GetGlobalNumRows(),
+                                                  A.GetGlobalNumCols(),
+                                                  I.GetData(),
+                                                  J.GetData(),
+                                                  values.GetData(),
+                                                  row_part,
+                                                  col_part);
+}
+
+/**
+ * @brief A copy of A without the entries below `relative_tolerance` times the largest magnitude in
+ *        their row (host side; setup only)
+ *
+ * Unit-free when every entry of a row has the same units, as in the periodic constraint.
+ */
+inline std::unique_ptr<mfem::HypreParMatrix> DropEntriesRelativeToRow(mfem::HypreParMatrix& A,
+                                                                      double relative_tolerance) {
+    A.HostRead();
+    hypre_ParCSRMatrix* h = A;
+    const hypre_CSRMatrix* blocks[2] = {hypre_ParCSRMatrixDiag(h), hypre_ParCSRMatrixOffd(h)};
+    const HYPRE_BigInt* col_map = hypre_ParCSRMatrixColMapOffd(h);
+    const HYPRE_BigInt first_col = hypre_ParCSRMatrixFirstColDiag(h);
+    const int num_rows = hypre_CSRMatrixNumRows(blocks[0]);
+    mfem::Array<int> I(num_rows + 1);
+    mfem::Array<HYPRE_BigInt> J;
+    mfem::Array<double> values;
+    I[0] = 0;
+    for (int r = 0; r < num_rows; r++) {
+        double row_max = 0.0;
+        for (int b = 0; b < 2; b++) {
+            if (hypre_CSRMatrixNumNonzeros(blocks[b]) == 0) {
+                continue;
+            }
+            for (HYPRE_Int k = hypre_CSRMatrixI(blocks[b])[r];
+                 k < hypre_CSRMatrixI(blocks[b])[r + 1];
+                 k++) {
+                row_max = std::max(row_max, std::abs(hypre_CSRMatrixData(blocks[b])[k]));
+            }
+        }
+        for (int b = 0; b < 2; b++) {
+            if (hypre_CSRMatrixNumNonzeros(blocks[b]) == 0) {
+                continue;
+            }
+            for (HYPRE_Int k = hypre_CSRMatrixI(blocks[b])[r];
+                 k < hypre_CSRMatrixI(blocks[b])[r + 1];
+                 k++) {
+                const double v = hypre_CSRMatrixData(blocks[b])[k];
+                if (v != 0.0 && std::abs(v) >= relative_tolerance * row_max) {
+                    const HYPRE_Int j = hypre_CSRMatrixJ(blocks[b])[k];
+                    J.Append(b == 0 ? first_col + j : col_map[j]);
                     values.Append(v);
                 }
             }

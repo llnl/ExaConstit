@@ -157,7 +157,7 @@ PeriodicSurface::PeriodicSurface(const PeriodicBox& box,
     }
 
     // Box-edge segments: mesh edges with both ends on the same box edge, kept by the rank that
-    // owns the edge (not shared, or master of its group of sharing ranks).
+    // owns the edge (not shared, or owner of its group of sharing ranks).
     std::vector<bool> owned(linear_mesh->GetNEdges(), true);
     for (int g = 1; g < linear_mesh->GetNGroups(); g++) {
         if (linear_mesh->gtopo.IAmMaster(g)) {

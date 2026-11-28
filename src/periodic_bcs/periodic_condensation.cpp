@@ -14,15 +14,15 @@ namespace exaconstit::periodic {
 namespace {
 
 /**
- * Entries of N = I + D_S^{-1} C_S below this magnitude are dropped. N is dimensionless (a ratio of
- * dual-basis integrals), so the cut does not depend on the length unit. The dropped entries are
+ * Entries of L = I + D_nm^{-1} C_nm below this magnitude are dropped. L is dimensionless (a ratio
+ * of dual-basis integrals), so the cut does not depend on the length unit. The dropped entries are
  * round-off: the dual basis makes D diagonal on the kept nodes only up to round-off, and those
- * same-level entries would otherwise keep N from being nilpotent. Dropping them changes C_e Z = 0
+ * same-level entries would otherwise keep L from being nilpotent. Dropping them changes C_e Z = 0
  * by at most this much, relatively.
  */
 constexpr double NILPOTENT_TOLERANCE = 1.0e-12;
 
-/// The hierarchy face -> edge -> corner gives N^2 = 0; allow one more level before calling it a bug
+/// The hierarchy face -> edge -> corner gives L^2 = 0; allow one more level before calling it a bug
 constexpr int MAX_SERIES_LENGTH = 3;
 
 } // namespace
@@ -38,8 +38,8 @@ CondensedSaddlePointSolver::CondensedSaddlePointSolver(
       m_by_vdim(by_vdim), m_A_operator(*this) {
     MFEM_VERIFY(m_krylov, "CondensedSaddlePointSolver needs a Krylov solver");
     m_condensed_blocks.UseDevice(true);
-    for (mfem::Vector* v : {&m_slave_mask,
-                            &m_slave_diag,
+    for (mfem::Vector* v : {&m_nonmortar_mask,
+                            &m_nonmortar_diag,
                             &m_diag_K,
                             &m_r_v,
                             &m_r_lambda,
@@ -76,41 +76,42 @@ void CondensedSaddlePointSolver::Setup() {
     const int num_rows = C.Height(), num_v = C.Width();
     height = width = num_v + num_rows;
 
-    // E_S^T: row r -> its slave DOF
+    // E_nm^T: row r -> its non-mortar DOF
     {
-        const mfem::Array<HYPRE_BigInt>& slaves = m_constraints.GetRowSlaveTrueDofs();
-        MFEM_VERIFY(slaves.Size() == num_rows, "CondensedSaddlePointSolver: slave map size");
+        const mfem::Array<HYPRE_BigInt>& nonmortar_tdofs = m_constraints.GetRowNonmortarTrueDofs();
+        MFEM_VERIFY(nonmortar_tdofs.Size() == num_rows,
+                    "CondensedSaddlePointSolver: non-mortar map size");
         mfem::Array<int> I(num_rows + 1);
         mfem::Array<HYPRE_BigInt> J(num_rows);
         mfem::Vector ones(num_rows);
         for (int r = 0; r < num_rows; r++) {
             I[r] = r;
-            J[r] = slaves[r];
+            J[r] = nonmortar_tdofs[r];
             ones(r) = 1.0;
         }
         I[num_rows] = num_rows;
         HYPRE_BigInt row_part[2] = {C.RowPart()[0], C.RowPart()[1]};
         HYPRE_BigInt col_part[2] = {C.ColPart()[0], C.ColPart()[1]};
-        m_slave_selection = std::make_unique<mfem::HypreParMatrix>(comm,
-                                                                   num_rows,
-                                                                   C.GetGlobalNumRows(),
-                                                                   C.GetGlobalNumCols(),
-                                                                   I.GetData(),
-                                                                   J.GetData(),
-                                                                   ones.HostRead(),
-                                                                   row_part,
-                                                                   col_part);
+        m_nonmortar_selection = std::make_unique<mfem::HypreParMatrix>(comm,
+                                                                       num_rows,
+                                                                       C.GetGlobalNumRows(),
+                                                                       C.GetGlobalNumCols(),
+                                                                       I.GetData(),
+                                                                       J.GetData(),
+                                                                       ones.HostRead(),
+                                                                       row_part,
+                                                                       col_part);
     }
-    std::unique_ptr<mfem::HypreParMatrix> E_S(m_slave_selection->Transpose());
+    std::unique_ptr<mfem::HypreParMatrix> E_nm(m_nonmortar_selection->Transpose());
 
-    // Slave mask; every slave distinct (mask <= 1) and none essential
+    // Non-mortar mask; every non-mortar distinct (mask <= 1) and none essential
     {
         mfem::Vector ones(num_rows);
         ones.UseDevice(true);
         ones = 1.0;
-        m_slave_mask.SetSize(num_v);
-        E_S->Mult(ones, m_slave_mask);
-        const double* mask_h = m_slave_mask.HostRead();
+        m_nonmortar_mask.SetSize(num_v);
+        E_nm->Mult(ones, m_nonmortar_mask);
+        const double* mask_h = m_nonmortar_mask.HostRead();
         int bad = 0;
         for (int j = 0; j < num_v; j++) {
             bad += mask_h[j] > 1.5;
@@ -125,16 +126,16 @@ void CondensedSaddlePointSolver::Setup() {
         MFEM_VERIFY(bad == 0,
                     "Periodic condensation: "
                         << bad
-                        << " constraint rows share their slave DOF or have an essential one; "
+                        << " constraint rows share their non-mortar DOF or have an essential one; "
                            "the hierarchy of theory manual §12 should rule this out");
     }
 
-    // C_S = C_e E_S (square, rows x rows) and its diagonal: -D_S
-    std::unique_ptr<mfem::HypreParMatrix> C_S(mfem::ParMult(&C, E_S.get(), true));
+    // C_nm = C_e E_nm (square, rows x rows) and its diagonal: -D_nm
+    std::unique_ptr<mfem::HypreParMatrix> C_nm(mfem::ParMult(&C, E_nm.get(), true));
     mfem::Vector d(num_rows);
     {
-        C_S->HostRead();
-        hypre_ParCSRMatrix* h = *C_S;
+        C_nm->HostRead();
+        hypre_ParCSRMatrix* h = *C_nm;
         const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(h);
         const HYPRE_Int* I = hypre_CSRMatrixI(diag);
         const HYPRE_Int* J = hypre_CSRMatrixJ(diag);
@@ -153,48 +154,50 @@ void CondensedSaddlePointSolver::Setup() {
         MFEM_VERIFY(bad == 0,
                     "Periodic condensation: " << bad
                                               << " constraint rows without a positive diagonal "
-                                                 "D_ii on their slave DOF");
+                                                 "D_ii on their non-mortar DOF");
     }
 
-    // N = I + D_S^{-1} C_S (C_S = -D_S (I - N)), nilpotent once the round-off is dropped
+    // L = I + D_nm^{-1} C_nm (C_nm = -D_nm (I - L)), nilpotent once the round-off is dropped
     mfem::Vector ones(num_rows);
     ones = 1.0;
     std::unique_ptr<mfem::HypreParMatrix> I_lambda = DiagonalMatrix(
         comm, ones, C.RowPart(), C.GetGlobalNumRows());
-    C_S->InvScaleRows(d);
-    std::unique_ptr<mfem::HypreParMatrix> N;
+    C_nm->InvScaleRows(d);
+    std::unique_ptr<mfem::HypreParMatrix> L;
     {
-        std::unique_ptr<mfem::HypreParMatrix> N_full(mfem::Add(1.0, *I_lambda, 1.0, *C_S));
-        C_S.reset();
-        N = DropEntriesBelow(*N_full, NILPOTENT_TOLERANCE);
+        std::unique_ptr<mfem::HypreParMatrix> L_full(mfem::Add(1.0, *I_lambda, 1.0, *C_nm));
+        C_nm.reset();
+        L = DropEntriesBelow(*L_full, NILPOTENT_TOLERANCE);
     }
 
-    // (I - N)^{-1} = I + N + N^2 + ... (finite)
-    std::unique_ptr<mfem::HypreParMatrix> series(mfem::Add(1.0, *I_lambda, 1.0, *N));
-    std::unique_ptr<mfem::HypreParMatrix> power(mfem::ParMult(N.get(), N.get(), true));
+    // (I - L)^{-1} = I + L + L^2 + ... (finite)
+    std::unique_ptr<mfem::HypreParMatrix> series(mfem::Add(1.0, *I_lambda, 1.0, *L));
+    std::unique_ptr<mfem::HypreParMatrix> power(mfem::ParMult(L.get(), L.get(), true));
     m_series_length = 1;
     while (power->FNorm() > 0.0) {
         m_series_length++;
-        MFEM_VERIFY(m_series_length <= MAX_SERIES_LENGTH,
-                    "Periodic condensation: the slave block of the constraint is not nilpotent "
-                    "after "
-                        << MAX_SERIES_LENGTH << " levels (theory manual §14.7)");
+        MFEM_VERIFY(
+            m_series_length <= MAX_SERIES_LENGTH,
+            "Periodic condensation: the non-mortar block of the constraint is not nilpotent "
+            "after "
+                << MAX_SERIES_LENGTH << " levels (theory manual §14.7)");
         series.reset(mfem::Add(1.0, *series, 1.0, *power));
-        power.reset(mfem::ParMult(N.get(), power.get(), true));
+        power.reset(mfem::ParMult(L.get(), power.get(), true));
     }
-    if (N->FNorm() == 0.0) {
+    if (L->FNorm() == 0.0) {
         m_series_length = 0;
     }
 
-    // C_S^{-1} = -series D_S^{-1}: built as its transpose -D_S^{-1} series^T (a row scaling)
-    m_CS_inv_T.reset(series->Transpose());
-    m_CS_inv_T->InvScaleRows(d);
-    *m_CS_inv_T *= -1.0;
-    m_CS_inv.reset(m_CS_inv_T->Transpose());
-    // keep_mask[s](n, c) = 1 if (n, c) and (n, c + s) are both kept (not slaves); s = 0: 1 - mask
+    // C_nm^{-1} = -series D_nm^{-1}: built as its transpose -D_nm^{-1} series^T (a row scaling)
+    m_Cnm_inv_T.reset(series->Transpose());
+    m_Cnm_inv_T->InvScaleRows(d);
+    *m_Cnm_inv_T *= -1.0;
+    m_Cnm_inv.reset(m_Cnm_inv_T->Transpose());
+    // keep_mask[s](n, c) = 1 if (n, c) and (n, c + s) are both kept (not non-mortar DOFs); s = 0: 1
+    // - mask
     for (int shift = 0; shift < 3; shift++) {
         m_keep_mask[shift].SetSize(num_v);
-        const auto mask = m_slave_mask.Read();
+        const auto mask = m_nonmortar_mask.Read();
         auto keep = m_keep_mask[shift].Write();
         const bool by_vdim = m_by_vdim;
         mfem::forall(num_v, [=] MFEM_HOST_DEVICE(int i) {
@@ -202,28 +205,29 @@ void CondensedSaddlePointSolver::Setup() {
             keep[i] = (1.0 - mask[i]) * (1.0 - mask[j]);
         });
     }
-    // Pi_R: the identity on the kept DOFs, with no entry (not even a zero) on the slaves
+    // Pi_R: the identity on the kept DOFs, with no entry (not even a zero) on the non-mortar DOFs
     std::unique_ptr<mfem::HypreParMatrix> Pi_R;
     {
         std::unique_ptr<mfem::HypreParMatrix> with_zeros = DiagonalMatrix(
             comm, m_keep_mask[0], C.ColPart(), C.GetGlobalNumCols());
         Pi_R = DropEntriesBelow(*with_zeros, std::numeric_limits<double>::min());
     }
-    // Y = C_S^{-1} C_R, C_R = C_e Pi_R (the kept columns): one row per constraint. Then
-    // Z = Pi_R - E_S Y exactly (the slave columns of C_S^{-1} C_e are the identity), with no stored
-    // entry in a slave row or column, so Z^T K Z has none either.
+    // Y = C_nm^{-1} C_R, C_R = C_e Pi_R (the kept columns): one row per constraint. Then
+    // Z = Pi_R - E_nm Y exactly (the non-mortar columns of C_nm^{-1} C_e are the identity), with no
+    // stored entry in a non-mortar row or column, so Z^T K Z has none either.
     {
         std::unique_ptr<mfem::HypreParMatrix> CPi(mfem::ParMult(&C, Pi_R.get(), true));
         std::unique_ptr<mfem::HypreParMatrix> C_R = DropEntriesBelow(
             *CPi, std::numeric_limits<double>::min());
-        m_Y.reset(mfem::ParMult(m_CS_inv.get(), C_R.get(), true));
+        m_Y.reset(mfem::ParMult(m_Cnm_inv.get(), C_R.get(), true));
     }
     // Kept only for full assembly (the Z of each RAP), where it is small next to K_e
     m_Pi_R = m_prec ? std::move(Pi_R) : nullptr;
 
     // EA / PA: the Jacobi weights V_s = Y o (R_s Y P_s^T) (theory manual §14.7), all with one row
     // per constraint. P_s permutes component c to c + s within a node (n x n, setup only); R_s =
-    // E_S^T P_s E_S pairs the row of slave (m, c) with the row of slave (m, c + s), if any.
+    // E_nm^T P_s E_nm pairs the row of non-mortar (m, c) with the row of non-mortar (m, c + s), if
+    // any.
     for (auto& V : m_V) {
         V.reset();
     }
@@ -237,15 +241,15 @@ void CondensedSaddlePointSolver::Setup() {
                 comm, C.ColPart(), C.GetGlobalNumCols(), m_by_vdim, shift);
             std::unique_ptr<mfem::HypreParMatrix> Pt(P->Transpose());
             std::unique_ptr<mfem::HypreParMatrix> SP(
-                mfem::ParMult(m_slave_selection.get(), P.get(), true));
-            std::unique_ptr<mfem::HypreParMatrix> R(mfem::ParMult(SP.get(), E_S.get(), true));
+                mfem::ParMult(m_nonmortar_selection.get(), P.get(), true));
+            std::unique_ptr<mfem::HypreParMatrix> R(mfem::ParMult(SP.get(), E_nm.get(), true));
             std::unique_ptr<mfem::HypreParMatrix> RY(mfem::ParMult(R.get(), m_Y.get(), true));
             std::unique_ptr<mfem::HypreParMatrix> RYPt(mfem::ParMult(RY.get(), Pt.get(), true));
             m_V[shift] = HadamardProduct(*m_Y, *RYPt);
         }
     }
     for (mfem::Vector* v :
-         {&m_slave_diag, &m_diag_K, &m_r_v, &m_d_v, &m_d_p, &m_work, &m_rhs, &m_w}) {
+         {&m_nonmortar_diag, &m_diag_K, &m_r_v, &m_d_v, &m_d_p, &m_work, &m_rhs, &m_w}) {
         v->SetSize(num_v);
     }
     for (mfem::Vector* v : {&m_r_lambda, &m_d_lambda, &m_work_lambda, &m_work_lambda2}) {
@@ -262,30 +266,84 @@ void CondensedSaddlePointSolver::Setup() {
 
 void CondensedSaddlePointSolver::ApplyQ(const mfem::Vector& y, mfem::Vector& x) const {
     MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
-    m_CS_inv->Mult(y, m_work_lambda);
-    m_slave_selection->MultTranspose(m_work_lambda, x);
+    m_Cnm_inv->Mult(y, m_work_lambda);
+    m_nonmortar_selection->MultTranspose(m_work_lambda, x);
 }
 
 void CondensedSaddlePointSolver::ApplyQt(const mfem::Vector& x, mfem::Vector& y) const {
     MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
-    m_slave_selection->Mult(x, m_work_lambda);
-    m_CS_inv->MultTranspose(m_work_lambda, y);
+    m_nonmortar_selection->Mult(x, m_work_lambda);
+    m_Cnm_inv->MultTranspose(m_work_lambda, y);
 }
 
 void CondensedSaddlePointSolver::ApplyZ(const mfem::Vector& x, mfem::Vector& y) const {
     MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
-    // y = Pi_R x - E_S (Y x)
+    // y = Pi_R x - E_nm (Y x)
     m_Y->Mult(x, m_work_lambda2);
     KeepEntries(x, y);
-    m_slave_selection->MultTranspose(-1.0, m_work_lambda2, 1.0, y);
+    m_nonmortar_selection->MultTranspose(-1.0, m_work_lambda2, 1.0, y);
 }
 
 void CondensedSaddlePointSolver::ApplyZt(const mfem::Vector& x, mfem::Vector& y) const {
     MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
-    // y = Pi_R x - Y^T (E_S^T x)
-    m_slave_selection->Mult(x, m_work_lambda2);
+    // y = Pi_R x - Y^T (E_nm^T x)
+    m_nonmortar_selection->Mult(x, m_work_lambda2);
     KeepEntries(x, y);
     m_Y->MultTranspose(-1.0, m_work_lambda2, 1.0, y);
+}
+
+void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
+    // Pi_nm Delta on the non-mortar rows of the condensed matrix, in place on the diagonal entries
+    // hypre keeps in every row of a square product; a new matrix (a full copy) only if one is
+    // missing
+    mfem::HypreParMatrix& A = *m_A_full;
+    A.HostReadWrite();
+    hypre_ParCSRMatrix* h = A;
+    hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(h);
+    const HYPRE_Int* I = hypre_CSRMatrixI(diag);
+    const HYPRE_Int* J = hypre_CSRMatrixJ(diag);
+    double* data = hypre_CSRMatrixData(diag);
+    const double* mask = m_nonmortar_mask.HostRead();
+    const double* delta = m_nonmortar_diag.HostRead();
+    int missing = 0;
+    for (int i = 0; i < A.Height(); i++) {
+        if (mask[i] == 0.0) {
+            continue;
+        }
+        bool found = false;
+        for (HYPRE_Int k = I[i]; k < I[i + 1] && !found; k++) {
+            if (J[k] == i) {
+                data[k] += delta[i];
+                found = true;
+            }
+        }
+        missing += !found;
+    }
+    A.HypreRead();
+    MPI_Allreduce(MPI_IN_PLACE, &missing, 1, MPI_INT, MPI_SUM, A.GetComm());
+    if (missing == 0) {
+        return;
+    }
+    // Some non-mortar row had no diagonal entry: add the non-mortar block as a matrix. The rows
+    // that did have one already hold Delta, so the block only carries the missing ones.
+    mfem::Vector missing_delta(m_nonmortar_diag.Size());
+    {
+        double* m_h = missing_delta.HostWrite();
+        for (int i = 0; i < A.Height(); i++) {
+            m_h[i] = 0.0;
+            if (mask[i] == 0.0) {
+                continue;
+            }
+            bool found = false;
+            for (HYPRE_Int k = I[i]; k < I[i + 1] && !found; k++) {
+                found = J[k] == i;
+            }
+            m_h[i] = found ? 0.0 : delta[i];
+        }
+    }
+    std::unique_ptr<mfem::HypreParMatrix> D = DiagonalMatrix(
+        A.GetComm(), missing_delta, A.RowPart(), A.GetGlobalNumRows());
+    m_A_full.reset(mfem::Add(1.0, A, 1.0, *D));
 }
 
 void CondensedSaddlePointSolver::KeepEntries(const mfem::Vector& x, mfem::Vector& y) const {
@@ -301,13 +359,13 @@ void CondensedSaddlePointSolver::KeepEntries(const mfem::Vector& x, mfem::Vector
 void CondensedSaddlePointSolver::CondensedDiagonal(int shift,
                                                    const mfem::Vector& t,
                                                    mfem::Vector& t_condensed) const {
-    // Kept (n, c), (n, c + s): t + V_s^T (E_S^T t); a slave on the diagonal: Delta (= t, s = 0);
-    // a slave off the diagonal: 0
-    m_slave_selection->Mult(t, m_work_lambda2);
+    // Kept (n, c), (n, c + s): t + V_s^T (E_nm^T t); a non-mortar on the diagonal: Delta (= t, s =
+    // 0); a non-mortar off the diagonal: 0
+    m_nonmortar_selection->Mult(t, m_work_lambda2);
     m_V[shift]->MultTranspose(m_work_lambda2, t_condensed);
     const auto T = t.Read();
     const auto keep = m_keep_mask[shift].Read();
-    const auto mask = m_slave_mask.Read();
+    const auto mask = m_nonmortar_mask.Read();
     auto out = t_condensed.ReadWrite();
     const bool diagonal = shift == 0;
     mfem::forall(t.Size(), [=] MFEM_HOST_DEVICE(int i) {
@@ -325,42 +383,49 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
     MFEM_VERIFY(jacobian->Height() == height, "CondensedSaddlePointSolver: size mismatch");
     m_K = &jacobian->GetVelocityBlock();
 
-    // Pi_S Delta = diag(K_e) on the slave DOFs
+    // Pi_nm Delta = diag(K_e) on the non-mortar DOFs
     m_K->AssembleDiagonal(m_diag_K);
     {
-        const auto mask = m_slave_mask.Read();
+        const auto mask = m_nonmortar_mask.Read();
         const auto dK = m_diag_K.Read();
-        auto s = m_slave_diag.Write();
-        mfem::forall(m_slave_diag.Size(), [=] MFEM_HOST_DEVICE(int j) {
+        auto s = m_nonmortar_diag.Write();
+        mfem::forall(m_nonmortar_diag.Size(), [=] MFEM_HOST_DEVICE(int j) {
             s[j] = mask[j] * dK[j];
         });
     }
 
     const auto* K_hypre = dynamic_cast<const mfem::HypreParMatrix*>(m_K);
     if (m_prec) {
-        MFEM_VERIFY(K_hypre != nullptr,
-                    "CondensedSaddlePointSolver: a hypre preconditioner needs full assembly");
-        // Z^T K_e Z + E_S diag(E_S^T Delta) E_S^T. Z = I - E_S Y exists only for the product: the
-        // solve applies it in factored form. The old condensed matrix is released first, so at
-        // most one is alive (the Krylov solver and the preconditioner get the new one below).
+        // Z^T K_e Z + Pi_nm Delta. Z = Pi_R - E_nm Y exists only for the product: the solve applies
+        // it in factored form. The old condensed matrix is released first, so at most one is alive
+        // (the Krylov solver and the preconditioner get the new one below).
         m_A_full.reset();
-        std::unique_ptr<mfem::HypreParMatrix> ZtKZ;
+        std::unique_ptr<mfem::HypreParMatrix> Z;
         {
-            mfem::HypreParMatrix& C = m_constraints.GetJacobianBlock();
-            std::unique_ptr<mfem::HypreParMatrix> E_S(m_slave_selection->Transpose());
-            std::unique_ptr<mfem::HypreParMatrix> EY(mfem::ParMult(E_S.get(), m_Y.get(), true));
-            std::unique_ptr<mfem::HypreParMatrix> Z(mfem::Add(1.0, *m_Pi_R, -1.0, *EY));
-            ZtKZ.reset(mfem::RAP(K_hypre, Z.get()));
+            std::unique_ptr<mfem::HypreParMatrix> E_nm(m_nonmortar_selection->Transpose());
+            std::unique_ptr<mfem::HypreParMatrix> EY(mfem::ParMult(E_nm.get(), m_Y.get(), true));
+            // hypre stores a (zero) diagonal in every row of a square product; in E_nm Y those are
+            // non-mortar columns, which the RAP would turn into whole rows and columns of zeros
+            std::unique_ptr<mfem::HypreParMatrix> Z_zeros(mfem::Add(1.0, *m_Pi_R, -1.0, *EY));
+            EY.reset();
+            Z = DropEntriesBelow(*Z_zeros, std::numeric_limits<double>::min());
         }
-        mfem::Vector slave_values(m_slave_selection->Height());
-        slave_values.UseDevice(true);
-        m_slave_selection->Mult(m_diag_K, slave_values);
-        mfem::HypreParMatrix& C = m_constraints.GetJacobianBlock();
-        std::unique_ptr<mfem::HypreParMatrix> D_lambda = DiagonalMatrix(
-            C.GetComm(), slave_values, C.RowPart(), C.GetGlobalNumRows());
-        std::unique_ptr<mfem::HypreParMatrix> slave_block(
-            mfem::RAP(D_lambda.get(), m_slave_selection.get()));
-        m_A_full.reset(mfem::Add(1.0, *ZtKZ, 1.0, *slave_block));
+        if (m_deferred.assemble_rap) {
+            // From the local gradient directly, (P Z)^T A_l (P Z): K = P^T A_l P is never formed.
+            // Z is the identity on the essential DOFs and has no other entry in their rows or
+            // columns, so eliminating them afterwards gives Z^T K_e Z.
+            std::unique_ptr<mfem::HypreParMatrix> PZ(
+                mfem::ParMult(m_deferred.prolongation, Z.get(), true));
+            Z.reset();
+            m_A_full = m_deferred.assemble_rap(*PZ);
+            PZ.reset();
+            delete m_A_full->EliminateRowsCols(m_constraints.GetEssentialTrueDofs());
+        } else {
+            MFEM_VERIFY(K_hypre != nullptr,
+                        "CondensedSaddlePointSolver: a hypre preconditioner needs full assembly");
+            m_A_full.reset(mfem::RAP(K_hypre, Z.get()));
+        }
+        AddNonmortarDiagonal();
         m_krylov->SetPreconditioner(*m_prec);
         m_krylov->SetOperator(*m_A_full);
     } else {
@@ -381,8 +446,8 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
             }
             m_jacobi->SetupBlocks(m_condensed_blocks, m_by_vdim);
         } else {
-            // diag(Z^T K Z) ~ (Z o Z)^T diag(K) (exact unless two slaves of one column share an
-            // element), plus Pi_S Delta
+            // diag(Z^T K Z) ~ (Z o Z)^T diag(K) (exact unless two non-mortar DOFs of one column
+            // share an element), plus Pi_nm Delta
             m_condensed_blocks.SetSize(m_diag_K.Size());
             CondensedDiagonal(0, m_diag_K, m_condensed_blocks);
             m_jacobi->Setup(m_condensed_blocks);
@@ -395,11 +460,11 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
 
 void CondensedSaddlePointSolver::CondensedTangent::Mult(const mfem::Vector& x,
                                                         mfem::Vector& y) const {
-    // y = Z^T K Z x + Pi_S Delta x
+    // y = Z^T K Z x + Pi_nm Delta x
     m_owner.ApplyZ(x, m_Zx);
     m_K->Mult(m_Zx, m_KZx);
     m_owner.ApplyZt(m_KZx, y);
-    const auto s = m_owner.m_slave_diag.Read();
+    const auto s = m_owner.m_nonmortar_diag.Read();
     const auto X = x.Read();
     auto Y = y.ReadWrite();
     mfem::forall(y.Size(), [=] MFEM_HOST_DEVICE(int j) {

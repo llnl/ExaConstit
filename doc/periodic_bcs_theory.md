@@ -143,9 +143,9 @@ in §2.
 | $K_e,\ K_{\text{full}}$ | Corner-eliminated and full (un-eliminated) stiffness; the distinction matters for RHS construction (§5.3, §13.3). |
 | $K_\gamma$ | Augmented stiffness, $K_\gamma=K+\gamma C^TC$. |
 | $\hat S,\ \hat S_\gamma$ | Dual Schur complement $CK^{-1}C^T$ and its augmented form. |
-| $S,\ R,\ s(r)$ | Condensation (§14.7): the slave DOFs (one per constraint row: the row's own node and component), all other velocity DOFs, and the slave DOF of row $r$. |
-| $E_S,\ C_S,\ N$ | Injection of the rows into their slave DOFs; the slave columns of $C_e$, $C_S=-D_S(I-N)$ with $N$ nilpotent. |
-| $Y,\ Q,\ Z,\ \Pi_R$ | $Y=C_S^{-1}C_R$, $Q=E_SC_S^{-1}$, the null-space basis $Z=\Pi_R-E_SY$ ($C_eZ=0$), and the identity on the kept DOFs. |
+| $\mathcal N,\ R,\ j(r)$ | Condensation (§14.7): the non-mortar DOFs that carry a multiplier (one per constraint row: the row's own node and component), all other velocity DOFs, and the non-mortar DOF of row $r$. |
+| $E_{\mathcal N},\ C_{\mathcal N},\ L$ | Injection of the rows into their non-mortar DOFs; the non-mortar columns of $C_e$, $C_{\mathcal N}=-D_{\mathcal N}(I-L)$ with $L$ nilpotent. |
+| $Y,\ Q,\ Z,\ \Pi_R$ | $Y=C_{\mathcal N}^{-1}C_R$, $Q=E_{\mathcal N}C_{\mathcal N}^{-1}$, the null-space basis $Z=\Pi_R-E_{\mathcal N}Y$ ($C_eZ=0$), and the identity on the kept DOFs. |
 | $B_n,\ G_{mn},\ V_s,\ P_s,\ R_s$ | Node blocks of $K_e$; the per-component weights of node $m$ on node $n$; the block-Jacobi weights; the component shift $c\to c+s$ and its row pairing (§14.7). |
 | $\gamma$ | Augmentation parameter. |
 | $r_K,\ r_\lambda$ | Equilibrium and constraint residuals. |
@@ -320,7 +320,7 @@ because the benign-looking one is the dangerous one:
    which never needs node-to-node partners at all.
 3. **Interpolated coupling (partial fix, new problems).** One can interpolate the
    $\Gamma^+$ field at each $\Gamma^-$ node's image, which removes the partner
-   problem but introduces a master/slave asymmetry, can violate the patch test if the
+   problem but introduces a one-sided (non-mortar/mortar) asymmetry, can violate the patch test if the
    interpolation is not constant-reproducing, and still imposes the coupling
    *pointwise*, which §1.3 argues is wrong for a heterogeneous body regardless of how
    the interpolation is done.
@@ -892,7 +892,8 @@ literature search, no published work combines (a) mortar PBC, (b) a UL velocity-
 bulk formulation, and (c) finite-strain crystal plasticity. The homogenization papers
 that use mortar PBC are total-Lagrangian and displacement-primal (Reis & Pires 2014;
 Lopes et al. 2021); the UL crystal-plasticity codes that exist typically enforce
-periodicity by master–slave node coupling or by spectral (FFT) methods, not by mortar.
+periodicity by constrained-node (multi-point constraint) coupling or by spectral (FFT) methods, not
+by mortar.
 The specific new ingredients are the *primal-blind matrix-construction argument*
 (§3.3, which is what lets the displacement-primal matrix be reused verbatim on
 velocity TDOFs), the *classifier-as-reference-cache* realization (§3.5), and the use of
@@ -2771,55 +2772,59 @@ constraint can be solved locally for the non-mortar side (Wohlmuth 2000; Popp, G
 2009 do the same for dual-mortar contact). In linear-algebra terms it is the null-space
 method for saddle-point systems (Benzi, Golub & Liesen 2005, §6).
 
-**Slave DOFs.** Every constraint row belongs to one node of a non-mortar face (or
-non-reference box edge) and one velocity component: it is the multiplier of that node. Call
-the velocity DOF at the same node and component the row's **slave DOF** $s(r)$, and collect
-them in the set $S$ (one per row, all distinct). All other velocity DOFs, including the
+**The non-mortar DOFs of the rows.** Every constraint row belongs to one node of a non-mortar face (or
+non-reference box edge) and one velocity component: it is the multiplier of that node. The velocity DOF at
+the same node and component is the row's **non-mortar DOF** $j(r)$; collect them in the set
+$\mathcal N$ (one per row, all distinct: the non-mortar DOFs that carry a multiplier). All other velocity DOFs, including the
 mortar side, the corners and every interior node, form the set $R$. Order the columns of
 $C$ (with the essential columns removed, the matrix the code calls $C_e$) as
-$[\,C_S\;\;C_R\,]$. The square block $C_S$ holds each row's coefficients on the slave DOFs:
+$[\,C_{\mathcal N}\;\;C_R\,]$. The square block $C_{\mathcal N}$ holds each row's coefficients on the non-mortar DOFs:
 - its diagonal is $-D_{ii}=-\int\tilde M_i N_i$, the dual-basis entry of the row's own node,
   which is positive (§7);
-- its only other entries come from rows of a higher level of the hierarchy reaching a slave
-  DOF of a lower level. A face row of $x^-$ touches, through $A^m$ and through the dropped
-  perimeter nodes of $D$, the nodes on a non-reference box edge, which are the slave DOFs
-  of edge rows. Edge rows reach only the reference edge and the corners, and neither has
-  slave DOFs.
+- its only other entries come from rows of a higher level of the hierarchy reaching a
+  non-mortar DOF of a lower level. A face row of $x^-$ touches, through $A^m$ and through the dropped
+  perimeter nodes of $D$, the nodes on a non-reference box edge, which are the non-mortar
+  DOFs of edge rows. Edge rows reach only the reference edge and the corners, and neither has
+  non-mortar DOFs.
 
-So $C_S=-D_S(I-N)$ with $D_S$ diagonal and $N=D_S^{-1}O$ ($O$: those off-diagonal entries)
-**nilpotent**: a slave DOF is reached only from a strictly higher level, so $N^2=0$ for the
-face/edge/corner hierarchy, and exactly
+So $C_{\mathcal N}=-D_{\mathcal N}(I-L)$ with $D_{\mathcal N}$ diagonal and
+$L=D_{\mathcal N}^{-1}O$ ($O$: those off-diagonal entries) **nilpotent**: a non-mortar DOF is
+reached only from a strictly higher level, so $L^2=0$ for the face/edge/corner hierarchy, and
+exactly
 $$
-C_S^{-1}=-(I+N)\,D_S^{-1},
+C_{\mathcal N}^{-1}=-(I+L)\,D_{\mathcal N}^{-1},
 \tag{14.7a}
 $$
 a sparse matrix with the sparsity of $C$ on the box surface. Nothing global is inverted.
 *In floating point* the dual basis makes $D$ diagonal on the kept nodes of an element only
-to round-off, so the computed $N$ also holds same-level entries of size $10^{-16}$. $N$ is
+to round-off, so the computed $L$ also holds same-level entries of size $10^{-16}$. $L$ is
 dimensionless (a ratio of integrals over the same element), so the code drops its entries
 below $10^{-12}$, a cut independent of the length unit, the element size and the grading,
-and then builds the series until $N^k=0$, stopping with an error past $k=3$ (the
+and then builds the series until $L^k=0$, stopping with an error past $k=3$ (the
 hierarchy has $k\le 2$). The dropped entries change $C_eZ=0$ by at most $10^{-12}$,
 relatively.
 
-**The null-space basis.** Let $E_S$ inject the multiplier space into the slave DOFs
-($E_S e_r=e_{s(r)}$, an $n_u\times n_\lambda$ Boolean matrix) and define
+**The null-space basis.** Let $E_{\mathcal N}$ inject the multiplier space into the non-mortar DOFs
+($E_{\mathcal N} e_r=e_{j(r)}$, an $n_u\times n_\lambda$ Boolean matrix) and define
 $$
-Q=E_S\,C_S^{-1},\qquad Z=I-Q\,C_e=\Pi_R-E_SY,\qquad Y=C_S^{-1}C_R ,
+Q=E_{\mathcal N}\,C_{\mathcal N}^{-1},\qquad Z=I-Q\,C_e=\Pi_R-E_{\mathcal N}Y,\qquad
+Y=C_{\mathcal N}^{-1}C_R ,
 \tag{14.7b}
 $$
-where $\Pi_R$ is the identity on the kept DOFs (zero on $S$). The second form holds because
-the slave columns of $C_S^{-1}C_e$ are $C_S^{-1}C_S=I$; it is the one the code uses, since it
-stores no entry at all in a slave row or column of $Z$ (and so none in $Z^TK_eZ$), where
-$I-E_SC_S^{-1}C_e$ would store round-off. $Y$ has one row per constraint. Three properties
+where $\Pi_R$ is the identity on the kept DOFs (zero on $\mathcal N$). The second form holds because
+the non-mortar columns of $C_{\mathcal N}^{-1}C_e$ are
+$C_{\mathcal N}^{-1}C_{\mathcal N}=I$; it is the one the code uses, since it
+stores no entry at all in a non-mortar row or column of $Z$ (and so none in $Z^TK_eZ$), where
+$I-E_{\mathcal N}C_{\mathcal N}^{-1}C_e$ would store round-off. $Y$ has one row per constraint. Three properties
 follow in one line each:
-- $C_eQ=C_S C_S^{-1}=I$, so $C_eZ=C_e-C_e=0$: every $Zw$ satisfies the homogeneous
+- $C_eQ=C_{\mathcal N} C_{\mathcal N}^{-1}=I$, so $C_eZ=C_e-C_e=0$: every $Zw$ satisfies the homogeneous
   constraint;
-- $Q$ writes only slave entries, so $(Zw)_R=w_R$: $Z$ keeps the $R$ entries;
-- $Z E_S=E_S-QC_S=0$: $Z$ ignores the slave entries of $w$.
+- $Q$ writes only non-mortar entries, so $(Zw)_R=w_R$: $Z$ keeps the $R$ entries;
+- $Z E_{\mathcal N}=E_{\mathcal N}-QC_{\mathcal N}=0$: $Z$ ignores the non-mortar entries of
+  $w$.
 
-In words, $Zw$ takes the $R$ part of $w$ and fills in the slave DOFs so that periodicity
-holds: on matching meshes the slave value is the mortar value, on non-matching ones the
+In words, $Zw$ takes the $R$ part of $w$ and fills in the non-mortar DOFs so that
+periodicity holds: on matching meshes the non-mortar value is the mortar value, on non-matching ones the
 mortar-side interpolation $D^{-1}A^m$.
 
 **The condensed Newton step.** ExaConstit's Newton solves $J\,d=r$ with
@@ -2830,42 +2835,43 @@ $d=(d_v,d_\lambda)$ and $r=(r_v,r_\lambda)$. Then:
    rows of the equilibrium block that do not involve the multipliers are $Z^T(\cdot)$,
    since $Z^TC_e^T=(C_eZ)^T=0$:
    $$
-   \big(Z^TK_eZ+\Pi_S\Delta\big)\,w=Z^T\big(r_v-K_ed_p\big).
+   \big(Z^TK_eZ+\Pi_{\mathcal N}\Delta\big)\,w=Z^T\big(r_v-K_ed_p\big).
    \tag{14.7c}
    $$
-   $Z^TK_eZ$ is zero on the slave rows and columns. $\Pi_S\Delta$ puts a positive diagonal
-   there ($\Delta=\operatorname{diag}K_e$ on $S$, so the scale matches the rest of the
-   matrix), and the right-hand side is zero there too, so $w_S=0$ and the term changes
+   $Z^TK_eZ$ is zero on the non-mortar rows and columns. $\Pi_{\mathcal N}\Delta$ puts a positive diagonal
+   there ($\Delta=\operatorname{diag}K_e$ on $\mathcal N$, so the scale matches the rest of the
+   matrix), and the right-hand side is zero there too, so $w_{\mathcal N}=0$ and the term changes
    nothing else. On $R$ the matrix is $K_e$ restricted to the periodic velocity fields, so
    it is **symmetric positive definite** whenever $K_e$ is on those fields. CG applies, as
    do GMRES, MINRES and BiCGSTAB (ExaConstit offers all of them with
    `periodic_formulation = "CONDENSED"`, the default). Essential DOFs have no column in
    $C_e$, so $Ze_j=e_j$ for them and their identity rows of $K_e$ survive unchanged.
 3. **Velocity:** $d_v=d_p+Zw$.
-4. **Multipliers** from the slave rows of the equilibrium block,
-   $E_S^T(K_ed_v+C_e^Td_\lambda)=E_S^Tr_v$:
+4. **Multipliers** from the non-mortar rows of the equilibrium block,
+   $E_{\mathcal N}^T(K_ed_v+C_e^Td_\lambda)=E_{\mathcal N}^Tr_v$:
    $$
    d_\lambda=Q^T\big(r_v-K_ed_v\big).
    \tag{14.7d}
    $$
 
-Steps 2 and 4 together are the whole equilibrium block, because $[\,Z\;\;E_S\,]$ spans the
+Steps 2 and 4 together are the whole equilibrium block, because $[\,Z\;\;E_{\mathcal N}\,]$ spans the
 velocity space. The step is therefore the *exact* solution of (13.1) up to the Krylov
 tolerance, and the Newton iteration, the warm start (13.2c), the multiplier carry-over and
 the stress recovery from $\lambda$ are unchanged. One difference is useful: the constraint
 row $C_ed_v=r_\lambda$ holds to round-off whatever the Krylov tolerance, because the Krylov
 solver only chooses $w$.
 
-**Cost.** Only constraint-sized matrices are stored: $E_S^T$, $C_S^{-1}$ and $Y$ (and the
+**Cost.** Only constraint-sized matrices are stored: $E_{\mathcal N}^T$, $C_{\mathcal N}^{-1}$ and $Y$ (and the
 Jacobi weights below), each with one row per constraint, so a rank without boundary DOFs
 holds empty matrices. $Z$ is applied in factored form,
-$Zx=\Pi_Rx-E_S(Yx)$ and $Z^Tx=\Pi_Rx-Y^T(E_S^Tx)$, and $Q$ as $E_S(C_S^{-1}y)$.
+$Zx=\Pi_Rx-E_{\mathcal N}(Yx)$ and $Z^Tx=\Pi_Rx-Y^T(E_{\mathcal N}^Tx)$, and $Q$ as
+$E_{\mathcal N}(C_{\mathcal N}^{-1}y)$.
 - *EA and PA:* each Krylov iteration costs one $K_e$ product plus four sparse products on
   the surface.
 - *Full assembly:* $Z^TK_eZ$ is one hypre RAP product per Newton iteration, with $Z$ built
   only for it. Every preconditioner (AMG with the systems options, ILU, L1GS, Chebyshev,
   Jacobi) applies to it; there is no multiplier block, augmentation or AMGF. The RAP adds
-  fill only where a mortar node meets its slave images' neighbours, on the box surface,
+  fill only where a mortar node meets the neighbours of its non-mortar images, on the box surface,
   but the condensed matrix exists next to $K_e$, which the mechanics operator keeps: this
   is the memory the full-assembly path adds.
 
@@ -2875,7 +2881,7 @@ $$
 \tag{14.7e}
 $$
 where $\circ$ multiplies entrywise. This is exact except for the products
-$2Z_{aj}Z_{bj}(K_e)_{ab}$ of two slave DOFs $a\ne b$ fed by the same column $j$ that share an
+$2Z_{aj}Z_{bj}(K_e)_{ab}$ of two non-mortar DOFs $a\ne b$ fed by the same column $j$ that share an
 element: one mortar node feeding several neighbouring non-mortar nodes (non-matching faces),
 or a box one element thick. It is an approximation inside a preconditioner, so it changes
 the iteration count, not the answer. The nodal 3×3 block-Jacobi preconditioner uses the
@@ -2885,16 +2891,17 @@ $$
 G_{mn}=\operatorname{diag}_c Z_{(m,c),(n,c)} ,
 \tag{14.7f}
 $$
-from the node blocks $B_m$ of $K_e$ (for kept $(n,c)$; slave rows keep $\Delta$ on the
+from the node blocks $B_m$ of $K_e$ (for kept $(n,c)$; non-mortar rows keep $\Delta$ on the
 diagonal and nothing else). Each $\tilde B_n$ is symmetric positive definite, so the
-preconditioner is too. With $Z=I-E_SY$, the off-node part of the entry $(c,c+s)$ of all
-blocks at once is one product with $V_s^T$ (since $Z=\Pi_R-E_SY$),
+preconditioner is too. With $Z=\Pi_R-E_{\mathcal N}Y$, the off-node part of the entry $(c,c+s)$ of all
+blocks at once is one product with $V_s^T$ (since $Z=\Pi_R-E_{\mathcal N}Y$),
 $V_s=Y\circ(R_sYP_s^T)$, where $P_s$ permutes component $c$ to $c+s$ within each node (the
-components of a node are owned by one rank on conforming meshes) and $R_s=E_S^TP_sE_S$
-pairs the row of slave $(m,c)$ with the row of slave $(m,c+s)$. The $V_s$ have one row per
+components of a node are owned by one rank on conforming meshes) and
+$R_s=E_{\mathcal N}^TP_sE_{\mathcal N}$ pairs the row of the non-mortar DOF $(m,c)$ with the
+row of $(m,c+s)$. The $V_s$ have one row per
 constraint.
 
-**What it requires.** The slave DOF of every row must be distinct, not essential, and have
+**What it requires.** The non-mortar DOF of every row must be distinct, not essential, and have
 a nonzero diagonal $D_{ii}$. The hierarchy of §12 guarantees all three: a node keeps its
 multiplier only where no lower level constrains it, the corners and the other BCs' DOFs drop
 their multipliers, and $D_{ii}>0$ for the dual basis. The code checks them at setup and
@@ -2902,7 +2909,7 @@ stops with a message if one fails. The multiplier extension (an element whose no
 dropped their multiplier, §12) adds entries to a *host* row on the dropped nodes. Those are
 lower-level DOFs, so the extension does not change the structure.
 
-**Communication.** $C_e$, $C_S^{-1}$, $Y$ and $E_S^T$ are `HypreParMatrix` objects. Their
+**Communication.** $C_e$, $C_{\mathcal N}^{-1}$, $Y$ and $E_{\mathcal N}^T$ are `HypreParMatrix` objects. Their
 products exchange only the box-surface values that cross ranks, like a product with $C$.
 
 > **Sources.** Dual-basis condensation of the non-mortar side: Wohlmuth (2000); for

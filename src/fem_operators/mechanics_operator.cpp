@@ -36,7 +36,7 @@ NonlinearMechOperator::NonlinearMechOperator(mfem::Array<int>& ess_bdr,
     auto loc_fe_space = m_sim_state->GetMeshParFiniteElementSpace();
 
     // Define the parallel nonlinear form
-    h_form = std::make_unique<mfem::ParNonlinearForm>(
+    h_form = std::make_unique<ExaParNonlinearForm>(
         m_sim_state->GetMeshParFiniteElementSpace().get());
 
     // Set the essential boundary conditions

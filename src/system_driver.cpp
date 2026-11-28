@@ -489,6 +489,16 @@ void SystemDriver::SetupPeriodic() {
         J_prec = m_periodic_amgf;
     }
     const auto& linear_solver = options.solvers.linear_solver;
+    // Full assembly: keep the tangent local and assemble only the matrix the periodic solver
+    // preconditions with (the condensed matrix or K_gamma), not K as well
+    DeferredGradient deferred;
+    if (options.solvers.assembly == AssemblyType::FULL) {
+        mech_operator->SetDeferredFullAssembly(true);
+        deferred.assemble_rap = [this](const mfem::HypreParMatrix& T) {
+            return mech_operator->AssembleGradientRAP(T);
+        };
+        deferred.prolongation = &mech_operator->GetProlongationMatrix();
+    }
     if (linear_solver.periodic_formulation == PeriodicFormulation::CONDENSED) {
         // Condense the non-mortar velocities (theory manual §14.7). Newton's linear solver
         // becomes the condensed solve, which runs J_solver on the SPD condensed system with the
@@ -506,6 +516,7 @@ void SystemDriver::SetupPeriodic() {
             full ? J_prec : nullptr,
             node_blocks,
             fe_space->GetOrdering() == mfem::Ordering::byVDIM);
+        m_periodic_condensed->SetDeferredGradient(deferred);
         m_periodic_condensed->SetRelTol(linear_solver.rel_tol);
         m_periodic_condensed->SetAbsTol(linear_solver.abs_tol);
         m_periodic_condensed->SetMaxIter(linear_solver.max_iter);
@@ -519,6 +530,7 @@ void SystemDriver::SetupPeriodic() {
         const bool gmres = linear_solver.solver_type == LinearSolverType::GMRES;
         m_periodic_prec = std::make_shared<SaddlePointPreconditioner>(
             *m_periodic, J_prec, gmres, linear_solver.periodic_augmentation);
+        m_periodic_prec->SetDeferredGradient(deferred);
         J_solver->SetPreconditioner(*m_periodic_prec);
     }
     m_lambda.UseDevice(true);
