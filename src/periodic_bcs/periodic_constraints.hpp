@@ -62,7 +62,7 @@ std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
                                                    const mfem::Array<int>& selected_local,
                                                    HYPRE_BigInt first_col,
                                                    HYPRE_BigInt global_cols,
-                                                   HYPRE_BigInt* col_starts);
+                                                   const HYPRE_BigInt* col_starts);
 
 class PeriodicConstraints {
 public:
@@ -142,6 +142,17 @@ public:
         return m_row_component;
     }
 
+    /**
+     * @brief Global velocity true DOF of each row's own node and component (rows of this rank)
+     *
+     * Each row is the multiplier of one non-mortar node in one component; this is the velocity DOF
+     * at that node and component, the row's "slave" DOF of the condensation (theory manual §14.7).
+     * The slave DOFs of all rows are distinct and never essential.
+     */
+    const mfem::Array<HYPRE_BigInt>& GetRowSlaveTrueDofs() const {
+        return m_row_slave_tdofs;
+    }
+
     /// Local velocity true DOFs pinned at the corners (essential true DOFs, §12.3)
     const mfem::Array<int>& GetCornerTrueDofs() const {
         return m_corner_tdofs;
@@ -203,6 +214,8 @@ private:
     std::array<mfem::Vector, 3> m_G;
     mfem::Vector m_row_integrals;
     mfem::Array<int> m_row_component;
+    /// Global velocity true DOF of each row's own node and component (host only)
+    mfem::Array<HYPRE_BigInt> m_row_slave_tdofs;
     mfem::Array<int> m_corner_tdofs;
     /// Velocity true DOFs of the other BC tables
     mfem::Array<int> m_other_essential_tdofs;

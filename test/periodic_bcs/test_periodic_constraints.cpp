@@ -281,6 +281,27 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Bool(),
                        ::testing::Values(mfem::Ordering::byNODES, mfem::Ordering::byVDIM)));
 
+/// Every rank's values gathered and sorted on rank 0 of comm (empty elsewhere)
+std::vector<double> SortedGather(const mfem::Vector& local, MPI_Comm comm) {
+    const double* values = local.HostRead();
+    int rank = 0, size = 1;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &size);
+    int n = local.Size();
+    std::vector<int> counts(size), displs(size);
+    MPI_Gather(&n, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, comm);
+    int total = 0;
+    for (int r = 0; r < size; r++) {
+        displs[r] = total;
+        total += counts[r];
+    }
+    std::vector<double> all(rank == 0 ? total : 0);
+    MPI_Gatherv(
+        values, n, MPI_DOUBLE, all.data(), counts.data(), displs.data(), MPI_DOUBLE, 0, comm);
+    std::sort(all.begin(), all.end());
+    return all;
+}
+
 /// C v for a generic smooth velocity field, every row value gathered and sorted on rank 0 of comm
 /// (partition independent: rows are numbered differently on different partitions)
 std::vector<double>
@@ -295,35 +316,29 @@ SortedConstraintValues(PeriodicConstraints& pc, mfem::ParFiniteElementSpace& fes
     mfem::Vector v(fes.GetTrueVSize()), Cv(pc.NumRows());
     v_gf.GetTrueDofs(v);
     pc.Mult(v, Cv);
-    const double* cv = Cv.HostRead();
-    int rank = 0, size = 1;
-    MPI_Comm_rank(comm, &rank);
-    MPI_Comm_size(comm, &size);
-    int n = Cv.Size();
-    std::vector<int> counts(size), displs(size);
-    MPI_Gather(&n, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, comm);
-    int total = 0;
-    for (int r = 0; r < size; r++) {
-        displs[r] = total;
-        total += counts[r];
-    }
-    std::vector<double> all(rank == 0 ? total : 0);
-    MPI_Gatherv(cv, n, MPI_DOUBLE, all.data(), counts.data(), displs.data(), MPI_DOUBLE, 0, comm);
-    std::sort(all.begin(), all.end());
-    return all;
+    return SortedGather(Cv, comm);
 }
 
-TEST(PeriodicConstraintsReport, ExtensionHostOnAnotherRank) {
-    // The tets whose box-face triangle has every vertex on box edges or corners (the elements
-    // that need the multiplier extension) go to rank 1 alone, all others to rank 0 (ranks 2 and
-    // up own nothing). Every extension host is then on rank 0, found through the neighbour
-    // exchange. C must equal the 1-rank C row for row (compared through C v for a generic v).
+/// Hand-made partitions of the 3^3 tet box for the multiplier extension (see the test below)
+enum class ExtensionPartition {
+    ALONE,     ///< extension tets on rank 1, all others on rank 0: every host is remote
+    REVERSED,  ///< extension tets on rank 0, all others on the last rank: reverses the DOF order
+    SCATTERED, ///< extension tets on rank 1, the others spread over all ranks: mixed local and
+               ///< remote candidates, several answering ranks
+};
+
+class PeriodicConstraintsExtensionTest : public ::testing::TestWithParam<ExtensionPartition> {};
+
+TEST_P(PeriodicConstraintsExtensionTest, ConstraintDoesNotDependOnThePartition) {
+    // The tets whose box-face triangle has every vertex on box edges or corners need the multiplier
+    // extension; their hosts are found through the neighbour exchange whenever a vertex is shared.
+    // On every partition, C (compared through C v for a generic v) and the row integrals W must
+    // equal the 1-rank ones, row for row after sorting (the row numbering differs).
+    const ExtensionPartition kind = GetParam();
     mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(
         CELLS, CELLS, CELLS, mfem::Element::TETRAHEDRON, LENGTH[0], LENGTH[1], LENGTH[2]);
     int num_ranks = 1;
     MPI_Comm_size(MPI_COMM_WORLD, &num_ranks);
-    mfem::Array<int> partitioning(serial.GetNE());
-    partitioning = 0;
     auto on_planes = [&](const double* x) {
         int count = 0;
         for (int d = 0; d < 3; d++) {
@@ -331,7 +346,7 @@ TEST(PeriodicConstraintsReport, ExtensionHostOnAnotherRank) {
         }
         return count;
     };
-    int moved = 0;
+    std::vector<bool> extension(serial.GetNE(), false);
     for (int b = 0; b < serial.GetNBE(); b++) {
         mfem::Array<int> vertices;
         serial.GetBdrElementVertices(b, vertices);
@@ -339,11 +354,25 @@ TEST(PeriodicConstraintsReport, ExtensionHostOnAnotherRank) {
         for (int v : vertices) {
             all_on_edges = all_on_edges && on_planes(serial.GetVertex(v)) >= 2;
         }
-        if (all_on_edges && num_ranks > 1) {
+        if (all_on_edges) {
             int element = -1, info = -1;
             serial.GetBdrElementAdjacentElement(b, element, info);
-            moved += partitioning[element] == 0;
-            partitioning[element] = 1;
+            extension[element] = true;
+        }
+    }
+    mfem::Array<int> partitioning(serial.GetNE());
+    const int last = num_ranks - 1;
+    for (int e = 0; e < serial.GetNE(); e++) {
+        switch (kind) {
+        case ExtensionPartition::ALONE:
+            partitioning[e] = extension[e] ? std::min(1, last) : 0;
+            break;
+        case ExtensionPartition::REVERSED:
+            partitioning[e] = extension[e] ? 0 : last;
+            break;
+        case ExtensionPartition::SCATTERED:
+            partitioning[e] = extension[e] ? std::min(1, last) : e % num_ranks;
+            break;
         }
     }
     mfem::ParMesh mesh(MPI_COMM_WORLD, serial, partitioning.GetData());
@@ -355,30 +384,39 @@ TEST(PeriodicConstraintsReport, ExtensionHostOnAnotherRank) {
     PeriodicConstraints pc(fes, X);
     EXPECT_EQ(pc.NumElementsWithoutMultiplier(), 0);
     const std::vector<double> parallel = SortedConstraintValues(pc, fes, MPI_COMM_WORLD);
+    const std::vector<double> parallel_W = SortedGather(pc.GetRowIntegrals(), MPI_COMM_WORLD);
 
     if (mfem::Mpi::Root()) {
-        if (num_ranks > 1) {
-            EXPECT_GT(moved, 0) << "no element needs the extension on this mesh";
-        }
         mfem::ParMesh mesh1(MPI_COMM_SELF, serial);
         mesh1.SetCurvature(1, false, 3, mfem::Ordering::byNODES);
         mfem::ParFiniteElementSpace fes1(&mesh1, &fec, 3, mfem::Ordering::byNODES);
         mfem::ParGridFunction X1(&fes1);
         mesh1.GetNodes(X1);
         PeriodicConstraints pc1(fes1, X1);
+        EXPECT_GT(pc1.NumExtendedElements(), 0) << "no element needs the extension on this mesh";
         EXPECT_EQ(pc1.NumExtendedElements(), pc.NumExtendedElements());
-        const std::vector<double> serial_values = SortedConstraintValues(pc1, fes1, MPI_COMM_SELF);
-        ASSERT_EQ(parallel.size(), serial_values.size());
-        double scale = 0.0, worst = 0.0;
-        for (size_t r = 0; r < parallel.size(); r++) {
-            scale = std::max(scale, std::abs(serial_values[r]));
-            worst = std::max(worst, std::abs(parallel[r] - serial_values[r]));
-        }
-        EXPECT_LT(worst, 1e-12 * scale) << "C differs from the 1-rank C";
+        auto compare =
+            [](const std::vector<double>& a, const std::vector<double>& b, const char* what) {
+                ASSERT_EQ(a.size(), b.size()) << what;
+                double scale = 0.0, worst = 0.0;
+                for (size_t r = 0; r < a.size(); r++) {
+                    scale = std::max(scale, std::abs(b[r]));
+                    worst = std::max(worst, std::abs(a[r] - b[r]));
+                }
+                EXPECT_LT(worst, 1e-12 * scale) << what << " differs from the 1-rank one";
+            };
+        compare(parallel, SortedConstraintValues(pc1, fes1, MPI_COMM_SELF), "C v");
+        compare(parallel_W, SortedGather(pc1.GetRowIntegrals(), MPI_COMM_SELF), "W");
         std::cout << "  extended elements: " << pc.NumExtendedElements()
-                  << ", moved to rank 1: " << moved << ", rows: " << parallel.size() << "\n";
+                  << ", rows: " << parallel.size() << "\n";
     }
 }
+
+INSTANTIATE_TEST_SUITE_P(Partitions,
+                         PeriodicConstraintsExtensionTest,
+                         ::testing::Values(ExtensionPartition::ALONE,
+                                           ExtensionPartition::REVERSED,
+                                           ExtensionPartition::SCATTERED));
 
 TEST(PeriodicConstraintsReport, ExtendedElements) {
     // How many tet face elements have every node on box edges or corners (covered by an extended

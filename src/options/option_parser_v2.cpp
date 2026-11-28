@@ -787,7 +787,8 @@ bool ExaOptions::validate() {
 /**
  * @brief Periodic BC options against the rest: a periodic table needs periodicity; periodicity
  * needs a velocity gradient BC, valid tables (one, or one per update step), a sane box tolerance
- * and augmentation weight, MINRES or GMRES, Newton (not TRDOG), no monotonic-z BC, no restarts.
+ * and augmentation weight, Newton (not TRDOG), no monotonic-z BC, no restarts; no CG on the
+ * saddle-point formulation, no AMGF on the condensed one.
  */
 bool ExaOptions::validate_periodic_bcs() const {
     const auto& bcs = boundary_conditions;
@@ -848,9 +849,25 @@ bool ExaOptions::validate_periodic_bcs() const {
                       "multipliers are not written to the checkpoint)");
         return false;
     }
-    if (solvers.linear_solver.solver_type == LinearSolverType::CG) {
-        WARNING_0_OPT("Error: periodic BCs give a symmetric indefinite (saddle-point) system; CG "
-                      "cannot solve it. Use `Solvers.Krylov.solver = \"MINRES\"` or \"GMRES\"");
+    const auto& linear = solvers.linear_solver;
+    if (linear.periodic_formulation == PeriodicFormulation::NOTYPE) {
+        WARNING_0_OPT("Error: `Solvers.Krylov.periodic_formulation` must be \"CONDENSED\" or "
+                      "\"SADDLE_POINT\"");
+        return false;
+    }
+    if (linear.periodic_formulation == PeriodicFormulation::SADDLE_POINT) {
+        // The saddle-point system is symmetric indefinite
+        if (linear.solver_type == LinearSolverType::CG) {
+            WARNING_0_OPT("Error: the periodic saddle-point system is indefinite; CG cannot "
+                          "solve it. Use `Solvers.Krylov.solver = \"GMRES\"`, \"MINRES\" or "
+                          "\"BICGSTAB\", or `periodic_formulation = \"CONDENSED\"`");
+            return false;
+        }
+    } else if (linear.preconditioner == PreconditionerType::AMGF) {
+        // The condensed system has no multiplier block and no constraint-coupled DOFs to filter
+        WARNING_0_OPT("Error: AMGF preconditions the periodic saddle-point system; use it with "
+                      "`Solvers.Krylov.periodic_formulation = \"SADDLE_POINT\"`. The condensed "
+                      "system takes \"AMG\" directly");
         return false;
     }
     return true;
@@ -1165,6 +1182,14 @@ void ExaOptions::print_solver_options() const {
         break;
     }
 
+    if (mesh.periodicity) {
+        std::cout << "    Periodic formulation: "
+                  << (solvers.linear_solver.periodic_formulation ==
+                              PeriodicFormulation::SADDLE_POINT
+                          ? "saddle point"
+                          : "condensed")
+                  << "\n";
+    }
     std::cout << "    Absolute tolerance: " << solvers.linear_solver.abs_tol << "\n";
     std::cout << "    Relative tolerance: " << solvers.linear_solver.rel_tol << "\n";
     std::cout << "    Maximum iterations: " << solvers.linear_solver.max_iter << "\n";

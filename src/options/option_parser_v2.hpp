@@ -95,6 +95,19 @@ enum class LinearSolverType {
 };
 
 /**
+ * @brief How a Newton step with periodic BCs is solved (theory manual §13, §14.7)
+ */
+enum class PeriodicFormulation {
+    CONDENSED,    /**< The non-mortar velocities are computed from the constraint: a symmetric
+                       positive definite system of the velocity's size, any Krylov solver and
+                       preconditioner (periodic_bcs/periodic_condensation.hpp) */
+    SADDLE_POINT, /**< Velocities and Lagrange multipliers together: GMRES, MINRES or BiCGSTAB
+                       with the block preconditioner (periodic_bcs/saddle_point_preconditioner.hpp)
+                   */
+    NOTYPE        /**< Uninitialized or invalid */
+};
+
+/**
  * @brief Enumeration for nonlinear solver types
  */
 enum class NonlinearSolverType {
@@ -114,8 +127,9 @@ enum class PreconditionerType {
     ILU,          /**< Incomplete LU factorization preconditioner (Full assembly only) */
     L1GS,         /**< l1-scaled block Gauss-Seidel/SSOR preconditioner (Full assembly only) */
     CHEBYSHEV,    /**< Chebyshev preconditioner (Full assembly only) */
-    AMGF,         /**< AMG with filtering on the periodic-constraint DOFs (periodic BCs, Full
-                     assembly and an MFEM built with SuperLU_DIST only) */
+    AMGF,         /**< AMG with filtering on the DOFs the periodic constraint couples (the box
+                     surface): periodic BCs with GMRES or MINRES, Full assembly, CPU, and an MFEM
+                     built with SuperLU_DIST only */
     NOTYPE        /**< Uninitialized or invalid preconditioner type */
 };
 
@@ -825,11 +839,18 @@ struct LinearSolverOptions {
     PreconditionerType preconditioner = PreconditionerType::AMG;
 
     /**
-     * @brief Periodic BCs with full assembly: weight gamma of the augmented velocity block
+     * @brief Periodic BCs, saddle-point formulation with full assembly: weight gamma of the
+     * augmented velocity block
      * K_e + gamma C^T S^-1 C the preconditioner is built from (0 = off; see
      * periodic_bcs/saddle_point_preconditioner.hpp)
      */
     double periodic_augmentation = 3.0;
+
+    /**
+     * @brief Periodic BCs: condense the non-mortar velocities (default) or solve the
+     * saddle-point system with the multipliers
+     */
+    PeriodicFormulation periodic_formulation = PeriodicFormulation::CONDENSED;
 
     /**
      * @brief Absolute convergence tolerance for linear solver
@@ -2205,6 +2226,13 @@ IntegrationModel string_to_integration_model(const std::string& str);
  * @return Corresponding LinearSolverType enum value
  */
 LinearSolverType string_to_linear_solver_type(const std::string& str);
+
+/**
+ * @brief Convert string to PeriodicFormulation enum
+ * @param str "CONDENSED" or "SADDLE_POINT"
+ * @return Corresponding PeriodicFormulation enum value, or NOTYPE if invalid
+ */
+PeriodicFormulation string_to_periodic_formulation(const std::string& str);
 
 /**
  * @brief Convert string to NonlinearSolverType enum

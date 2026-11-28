@@ -12,7 +12,7 @@ std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
                                                    const mfem::Array<int>& selected_local,
                                                    HYPRE_BigInt first_col,
                                                    HYPRE_BigInt global_cols,
-                                                   HYPRE_BigInt* col_starts) {
+                                                   const HYPRE_BigInt* col_starts) {
     const HYPRE_BigInt num_local = selected_local.Size();
     HYPRE_BigInt end = 0, global_rows = 0;
     MPI_Scan(&num_local, &end, 1, HYPRE_MPI_BIG_INT, MPI_SUM, comm);
@@ -102,13 +102,17 @@ void PeriodicConstraints::Assemble() {
     mfem::ParFiniteElementSpace& mfes = m_surface->GetMultiplierSpace();
 
     // Keep the non-empty rows. Velocity component of each multiplier true DOF from the L-DOF maps.
+    // Also the velocity true DOF at the same node and component (the row's slave DOF, §14.7).
     mfem::Array<int> component_of_tdof(mfes.GetTrueVSize());
+    mfem::Array<HYPRE_BigInt> slave_of_tdof(mfes.GetTrueVSize());
     component_of_tdof = -1;
+    slave_of_tdof = -1;
     for (int node = 0; node < m_surface->GetNumNodes(); node++) {
         for (int c = 0; c < 3; c++) {
             const int t = mfes.GetLocalTDofNumber(m_surface->GetMultiplierVDof(node, c));
             if (t >= 0) {
                 component_of_tdof[t] = c;
+                slave_of_tdof[t] = m_surface->GetVelocityTrueDof(node, c);
             }
         }
     }
@@ -124,6 +128,13 @@ void PeriodicConstraints::Assemble() {
         m_comm, active, mfes.GetMyTDofOffset(), mfes.GlobalTrueVSize(), mfes.GetTrueDofOffsets());
     m_C_e.reset(mfem::ParMult(S.get(), ac.C.get(), true));
     m_row_tdofs = active;
+    {
+        mfem::Array<HYPRE_BigInt> row_slave_tdofs(active.Size());
+        for (int r = 0; r < active.Size(); r++) {
+            row_slave_tdofs[r] = slave_of_tdof[active[r]];
+        }
+        m_row_slave_tdofs = row_slave_tdofs;
+    }
     m_row_integrals.SetSize(active.Size());
     m_row_component.SetSize(active.Size());
     {

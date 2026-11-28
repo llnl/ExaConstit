@@ -15,6 +15,7 @@
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
 #include "periodic_bcs/periodic_amgf.hpp"
+#include "periodic_bcs/periodic_condensation.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
 #include "periodic_bcs/periodic_warm_start.hpp"
 #include "periodic_bcs/saddle_point_preconditioner.hpp"
@@ -125,10 +126,10 @@ private:
     std::unique_ptr<exaconstit::periodic::PeriodicConstraints> m_periodic;
     std::shared_ptr<exaconstit::periodic::ConstrainedMechOperator> m_periodic_operator;
     std::shared_ptr<exaconstit::periodic::SaddlePointPreconditioner> m_periodic_prec;
-#if defined(MFEM_USE_SUPERLU)
     /// AMGF on the velocity block (`preconditioner = "AMGF"`), the subspace from C
     std::shared_ptr<exaconstit::periodic::PeriodicAMGF> m_periodic_amgf;
-#endif
+    /// CG with periodic BCs: Newton's linear solver, condensing the non-mortar velocities
+    std::shared_ptr<exaconstit::periodic::CondensedSaddlePointSolver> m_periodic_condensed;
     mutable mfem::Vector m_lambda;
     mfem::Vector m_lambda_start;
     ///@}

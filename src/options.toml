@@ -750,20 +750,26 @@ grain_file = "grains.txt"
         # - "L1GS" = advanced smoother (can help with multi-material systems with contrasting properties)
         # - "CHEBYSHEV" = polynomial smoother (good for problems with multiple material scales)
         # With FULL, try ILU / L1GS / CHEBYSHEV if JACOBI convergence is too slow
-        # - "AMGF" = AMG with filtering, periodic BCs only (FULL assembly, MFEM built with
-        #   SuperLU_DIST): AMG plus an exact SuperLU_DIST solve on the DOFs the periodic
-        #   constraint couples (the box surface). The fastest choice for periodic RVEs;
-        #   its factorization grows with the surface (n^2 DOFs for an n^3 mesh).
+        # - "AMGF" = AMG with filtering, periodic BCs with periodic_formulation =
+        #   "SADDLE_POINT" only (FULL assembly, CPU, MFEM built with SuperLU_DIST): AMG
+        #   plus an exact SuperLU_DIST solve on the DOFs the periodic constraint couples
+        #   (the box surface). That direct solve is the part that grows fastest with the
+        #   mesh; the default condensed formulation does not need it.
         preconditioner = "JACOBI"
 
-        # Periodic BCs ([Mesh] periodicity = true) with FULL assembly only: the
-        # preconditioner of the velocity block is built from K + gamma C^T S^-1 C,
-        # which adds the periodic coupling the material stiffness K alone lacks.
-        # gamma is dimensionless (scaled by the local stiffness; independent of
-        # mesh units and element size). 3 was best overall in the preconditioner
-        # study; larger values help ILU a little more but slow JACOBI, L1GS and
-        # CHEBYSHEV; 0 turns it off.
+        # Periodic BCs ([Mesh] periodicity = true), SADDLE_POINT formulation with FULL
+        # assembly only: the preconditioner of the velocity block
+        # is built from K + gamma C^T S^-1 C, which adds the periodic coupling the
+        # material stiffness K alone lacks. gamma is dimensionless (scaled by the
+        # local stiffness; independent of mesh units and element size). 3 was best
+        # overall in the preconditioner study; larger values help ILU a little more
+        # but slow JACOBI, L1GS and CHEBYSHEV; 0 turns it off.
         # periodic_augmentation = 3.0
+
+        # Periodic BCs: how each Newton step is solved (see [Mesh] periodicity):
+        # "CONDENSED" (default; any solver, symmetric positive definite system) or
+        # "SADDLE_POINT" (velocities and Lagrange multipliers together; not CG).
+        # periodic_formulation = "CONDENSED"
         
         # Output verbosity (0 = quiet, 1+ = show iterations)
         print_level = 0
@@ -1469,15 +1475,21 @@ grain_file = "grains.txt"
     # Requirements:
     #   - the mesh is an axis-aligned box, every boundary attribute lies on one
     #     box face (otherwise the run aborts);
-    #   - [Solvers.Krylov] solver = "GMRES" or "MINRES" (CG cannot solve the
-    #     saddle-point system and is refused);
-    #   - preconditioner (velocity block): with FULL assembly use "AMGF" (best;
-    #     needs SuperLU_DIST) or "AMG" with solver = "GMRES"; "L1GS" works but
-    #     is slower; "ILU", "CHEBYSHEV" and "JACOBI" stall on large polycrystals.
-    #     With full assembly the preconditioner is built from the augmented
-    #     matrix K + gamma C^T S^-1 C (periodic_augmentation in [Solvers.Krylov]).
-    #     EA / PA assembly (Jacobi only) works for small RVEs; large ones need the
-    #     condensed solver of a later phase.
+    #   - [Solvers.Krylov] periodic_formulation (default "CONDENSED"): the velocities
+    #     on one face of each periodic pair are computed from the opposite face
+    #     through the constraint (theory manual §14.7), so the Krylov solver sees a
+    #     symmetric positive definite system: any solver ("CG" is the natural
+    #     choice) with the usual preconditioners: "AMG", "ILU", "L1GS", "CHEBYSHEV"
+    #     or "JACOBI" with FULL assembly, "JACOBI" or "BLOCK_JACOBI" with EA / PA (the
+    #     GPU path). On a 1000-grain RVE, CG + AMG took about 1.3x to 1.8x the
+    #     Krylov iterations of the same mesh without periodic BCs.
+    #   - periodic_formulation = "SADDLE_POINT" solves for the velocities and the
+    #     Lagrange multipliers together: "GMRES", "MINRES" or "BICGSTAB" (not "CG":
+    #     the system is indefinite). With FULL assembly the velocity-block
+    #     preconditioner is built from the augmented matrix K + gamma C^T S^-1 C
+    #     (periodic_augmentation); "AMGF" (needs SuperLU_DIST) is available only
+    #     here. "ILU", "CHEBYSHEV" and "JACOBI" stall on large polycrystals.
+    #   - Not available yet: the TRDOG nonlinear solver and restarts.
     # Which faces / components are periodic: [[BCs.periodic_bcs]] (default: all).
     # periodicity = false
 

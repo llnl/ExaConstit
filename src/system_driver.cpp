@@ -480,7 +480,6 @@ void SystemDriver::SetupPeriodic() {
                                                        PeriodicMaskOfEntry(m_periodic_entry),
                                                        options.mesh.periodic_tolerance);
     m_periodic_operator = std::make_shared<ConstrainedMechOperator>(*mech_operator, *m_periodic);
-#if defined(MFEM_USE_SUPERLU)
     if (options.solvers.linear_solver.preconditioner == PreconditionerType::AMGF) {
         m_periodic_amgf = std::make_shared<PeriodicAMGF>(*m_periodic,
                                                          fe_space->GetVDim(),
@@ -489,20 +488,41 @@ void SystemDriver::SetupPeriodic() {
                                                          options.solvers.linear_solver.print_level);
         J_prec = m_periodic_amgf;
     }
-#endif
-    // GMRES: block upper-triangular preconditioner; MINRES: block diagonal (symmetric)
-    const bool gmres = options.solvers.linear_solver.solver_type == LinearSolverType::GMRES;
-    m_periodic_prec = std::make_shared<SaddlePointPreconditioner>(
-        *m_periodic, J_prec, gmres, options.solvers.linear_solver.periodic_augmentation);
-    J_solver->SetPreconditioner(*m_periodic_prec);
+    const auto& linear_solver = options.solvers.linear_solver;
+    if (linear_solver.periodic_formulation == PeriodicFormulation::CONDENSED) {
+        // Condense the non-mortar velocities (theory manual §14.7). Newton's linear solver
+        // becomes the condensed solve, which runs J_solver on the SPD condensed system with the
+        // user's hypre preconditioner (full assembly) or (block) Jacobi on its diagonal (EA / PA).
+        const bool full = options.solvers.assembly == AssemblyType::FULL;
+        CondensedSaddlePointSolver::NodeBlocks node_blocks;
+        if (!full && linear_solver.preconditioner == PreconditionerType::BLOCK_JACOBI) {
+            node_blocks = [this]() -> const mfem::Vector& {
+                return mech_operator->GetNodeBlocks();
+            };
+        }
+        m_periodic_condensed = std::make_shared<CondensedSaddlePointSolver>(
+            *m_periodic,
+            J_solver,
+            full ? J_prec : nullptr,
+            node_blocks,
+            fe_space->GetOrdering() == mfem::Ordering::byVDIM);
+        m_periodic_condensed->SetRelTol(linear_solver.rel_tol);
+        m_periodic_condensed->SetAbsTol(linear_solver.abs_tol);
+        m_periodic_condensed->SetMaxIter(linear_solver.max_iter);
+        newton_solver->SetSolver(m_periodic_condensed);
+    } else {
+        // GMRES: block upper-triangular preconditioner; MINRES: block diagonal (symmetric)
+        const bool gmres = linear_solver.solver_type == LinearSolverType::GMRES;
+        m_periodic_prec = std::make_shared<SaddlePointPreconditioner>(
+            *m_periodic, J_prec, gmres, linear_solver.periodic_augmentation);
+        J_solver->SetPreconditioner(*m_periodic_prec);
+    }
     m_lambda.UseDevice(true);
     UpdatePeriodicBCs(); // essential DOFs (corners and velocity_bcs), sizes, lambda = 0
-#if defined(MFEM_USE_SUPERLU)
     if (m_periodic_amgf && m_sim_state->GetMPIID() == 0) {
         std::cout << "Periodic BCs: AMGF subspace of " << m_periodic_amgf->GetSubspaceSize()
                   << " of " << fe_space->GlobalTrueVSize() << " velocity DOFs\n";
     }
-#endif
     if (m_sim_state->GetMPIID() == 0) {
         std::cout << "Periodic BCs: " << m_periodic->NumElementsWithoutMultiplier()
                   << " boundary elements without a multiplier, "
@@ -544,14 +564,17 @@ void SystemDriver::UpdatePeriodicBCs() {
     // entry, new velocity_bcs DOFs, or both)
     m_periodic->SetMaskAndOtherEssentialTrueDofs(mask, velocity_tdofs);
     m_periodic_entry = entry;
-#if defined(MFEM_USE_SUPERLU)
     if (m_periodic_amgf) {
         m_periodic_amgf->UpdateConstraints();
     }
-#endif
     mech_operator->UpdateEssTDofs(m_periodic->GetEssentialTrueDofs(), true);
     m_periodic_operator->UpdateSizes();
-    m_periodic_prec->UpdateConstraints();
+    if (m_periodic_prec) {
+        m_periodic_prec->UpdateConstraints();
+    }
+    if (m_periodic_condensed) {
+        m_periodic_condensed->UpdateConstraints();
+    }
     newton_solver->SetOperator(m_periodic_operator);
 
     // Carry lambda over to the rows that still exist (same multiplier true DOF)

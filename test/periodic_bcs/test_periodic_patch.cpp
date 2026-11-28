@@ -24,6 +24,8 @@
  * In exaconstit_tests (test/exaconstit_tests.hpp):
  *     mpirun -np 2 exaconstit_tests --gtest_filter='*PeriodicPatch*'
  */
+#include "solvers/systems_amg.hpp"
+
 #include "mfem.hpp"
 
 #include <array>
@@ -36,6 +38,7 @@
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
 #include "periodic_bcs/periodic_amgf.hpp"
+#include "periodic_bcs/periodic_condensation.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
 #include "periodic_bcs/periodic_warm_start.hpp"
 #include "periodic_bcs/periodicity_mask.hpp"
@@ -52,8 +55,26 @@ enum class Pattern { HOMOGENEOUS, STRIP, CHECKERBOARD };
 /// GetGradient() = K with the essential rows and columns eliminated
 class LinearElasticOperator : public mfem::Operator {
 public:
-    LinearElasticOperator(mfem::HypreParMatrix& K, const mfem::Array<int>& ess_tdofs)
-        : mfem::Operator(K.Height()), m_K(K), m_ess(ess_tdofs), m_K_e(new mfem::HypreParMatrix(K)) {
+    /// A K_e that is not a HypreParMatrix, as with ExaConstit's EA / PA assembly
+    class MatrixFree : public mfem::Operator {
+    public:
+        explicit MatrixFree(const mfem::HypreParMatrix& K) : mfem::Operator(K.Height()), m_K(K) {}
+        void Mult(const mfem::Vector& x, mfem::Vector& y) const override {
+            m_K.Mult(x, y);
+        }
+        void AssembleDiagonal(mfem::Vector& diag) const override {
+            m_K.AssembleDiagonal(diag);
+        }
+
+    private:
+        const mfem::HypreParMatrix& m_K;
+    };
+
+    LinearElasticOperator(mfem::HypreParMatrix& K,
+                          const mfem::Array<int>& ess_tdofs,
+                          bool matrix_free = false)
+        : mfem::Operator(K.Height()), m_K(K), m_ess(ess_tdofs), m_K_e(new mfem::HypreParMatrix(K)),
+          m_matrix_free(matrix_free), m_K_e_free(*m_K_e) {
         delete m_K_e->EliminateRowsCols(m_ess);
     }
     void Mult(const mfem::Vector& u, mfem::Vector& y) const override {
@@ -61,13 +82,45 @@ public:
         y.SetSubVector(m_ess, 0.0);
     }
     mfem::Operator& GetGradient(const mfem::Vector&) const override {
+        if (m_matrix_free) {
+            return m_K_e_free;
+        }
         return *m_K_e;
+    }
+
+    /// The 3x3 node blocks of K_e in MechOperatorJacobiSmoother::SetupBlocks() layout (byNODES):
+    /// vector s holds K_e[(n,c), (n,c+s)] at (n,c), read from the local (diag) part of K_e
+    const mfem::Vector& NodeBlocks() const {
+        const int n = m_K_e->Height(), nodes = n / 3;
+        m_node_blocks.SetSize(3 * n);
+        m_node_blocks.UseDevice(true);
+        double* t = m_node_blocks.HostWrite();
+        m_K_e->HostRead();
+        hypre_ParCSRMatrix* h = *m_K_e;
+        const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(h);
+        for (int i = 0; i < n; i++) {
+            for (int shift = 0; shift < 3; shift++) {
+                const int j = i % nodes + nodes * ((i / nodes + shift) % 3);
+                double value = 0.0;
+                for (HYPRE_Int k = hypre_CSRMatrixI(diag)[i]; k < hypre_CSRMatrixI(diag)[i + 1];
+                     k++) {
+                    if (hypre_CSRMatrixJ(diag)[k] == j) {
+                        value += hypre_CSRMatrixData(diag)[k];
+                    }
+                }
+                t[shift * n + i] = value;
+            }
+        }
+        return m_node_blocks;
     }
 
 private:
     mfem::HypreParMatrix& m_K;
     mfem::Array<int> m_ess;
     std::unique_ptr<mfem::HypreParMatrix> m_K_e;
+    bool m_matrix_free;
+    mutable MatrixFree m_K_e_free;
+    mutable mfem::Vector m_node_blocks;
 };
 
 /// Mesh variations of the patch RVE
@@ -77,25 +130,48 @@ struct MeshVariant {
     bool graded = false;
     /// Box edge length (the length unit must not matter)
     double length = 1.0;
-    /// AMGF (periodic_amgf.hpp) instead of AMG on the velocity block, with the augmented
-    /// (gamma = 3) block-triangular preconditioner
-    bool amgf = false;
+    /// How the Newton step is solved
+    enum class Solve {
+        AMG,              ///< GMRES on the saddle point, AMG on the velocity block (gamma = 0)
+        AMGF,             ///< GMRES, AMGF on the augmented (gamma = 3) velocity block
+        CONDENSED_AMG,    ///< CG on the condensed system (§14.7), AMG on the assembled matrix
+        CONDENSED_JACOBI, ///< CG on the condensed system, matrix-free K_e, Jacobi (EA / PA path)
+        CONDENSED_BLOCK_JACOBI, ///< the same with 3x3 node-block Jacobi
+        CONDENSED_GMRES,        ///< GMRES on the condensed system, AMG
+        CONDENSED_MINRES,       ///< MINRES on the condensed system, AMG
+    };
+    Solve solve = Solve::AMG;
+    /// AMG: the augmented (gamma = 3) block-triangular preconditioner, as AMGF uses
+    bool augmented = false;
+    /// Elements per box edge
+    int cells = 4;
+    /// More than one rank: rank 1 gets only the elements without a boundary vertex (its local
+    /// AMGF subspace is empty), rank 0 the rest
+    bool interior_rank = false;
 };
 
 struct PatchResult {
-    double fluctuation;     ///< ||u - u_lin||_inf
-    double average_F_error; ///< ||<F> - F_bar||_inf
-    double constraint_res;  ///< ||C u - g||_inf
+    double fluctuation;             ///< ||u - u_lin||_inf
+    double average_F_error;         ///< ||<F> - F_bar||_inf
+    double constraint_res;          ///< ||C u - g||_inf
+    int krylov_iterations;          ///< Iterations of the last linear solve
+    HYPRE_BigInt amgf_subspace = 0; ///< AMGF subspace size (AMGF only)
 };
 
-PatchResult RunPatch(mfem::Element::Type type,
-                     int order,
-                     Pattern pattern,
-                     bool perturb,
-                     const PeriodicityMask& mask = PeriodicityMask::Full(),
-                     int* num_rotation_pins = nullptr,
-                     const MeshVariant& variant = MeshVariant()) {
-    const int n = 4;
+/// The 4^3 patch RVE: mesh, order-p vector H1 space (byNODES) and reference coordinates
+struct PatchSpace {
+    std::unique_ptr<mfem::ParMesh> mesh;
+    std::unique_ptr<mfem::H1_FECollection> fec;
+    std::unique_ptr<mfem::ParFiniteElementSpace> fes;
+    std::unique_ptr<mfem::ParGridFunction> X;
+};
+
+PatchSpace MakePatchSpace(mfem::Element::Type type,
+                          int order,
+                          Pattern pattern,
+                          bool perturb,
+                          const MeshVariant& variant = MeshVariant()) {
+    const int n = variant.cells;
     mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(n, n, n, type, 1.0, 1.0, 1.0, false);
     for (int e = 0; e < serial.GetNE(); e++) {
         mfem::Vector c;
@@ -127,12 +203,47 @@ PatchResult RunPatch(mfem::Element::Type type,
             x[d] *= variant.length;
         }
     }
-    mfem::ParMesh mesh(MPI_COMM_WORLD, serial);
-    mesh.SetCurvature(order, false, 3, mfem::Ordering::byNODES);
-    mfem::H1_FECollection fec(order, 3);
-    mfem::ParFiniteElementSpace fes(&mesh, &fec, 3, mfem::Ordering::byNODES);
-    mfem::ParGridFunction X(&fes);
-    mesh.GetNodes(X);
+    PatchSpace p;
+    int num_ranks = 1;
+    MPI_Comm_size(MPI_COMM_WORLD, &num_ranks);
+    if (variant.interior_rank && num_ranks > 1) {
+        mfem::Array<int> partitioning(serial.GetNE());
+        for (int e = 0; e < serial.GetNE(); e++) {
+            mfem::Array<int> vertices;
+            serial.GetElementVertices(e, vertices);
+            bool interior = true;
+            for (int v : vertices) {
+                const double* x = serial.GetVertex(v);
+                for (int d = 0; d < 3; d++) {
+                    interior = interior && x[d] > 1e-12 && x[d] < 1.0 - 1e-12;
+                }
+            }
+            partitioning[e] = interior ? 1 : 0;
+        }
+        p.mesh = std::make_unique<mfem::ParMesh>(MPI_COMM_WORLD, serial, partitioning.GetData());
+    } else {
+        p.mesh = std::make_unique<mfem::ParMesh>(MPI_COMM_WORLD, serial);
+    }
+    p.mesh->SetCurvature(order, false, 3, mfem::Ordering::byNODES);
+    p.fec = std::make_unique<mfem::H1_FECollection>(order, 3);
+    p.fes = std::make_unique<mfem::ParFiniteElementSpace>(
+        p.mesh.get(), p.fec.get(), 3, mfem::Ordering::byNODES);
+    p.X = std::make_unique<mfem::ParGridFunction>(p.fes.get());
+    p.mesh->GetNodes(*p.X);
+    return p;
+}
+
+PatchResult RunPatch(mfem::Element::Type type,
+                     int order,
+                     Pattern pattern,
+                     bool perturb,
+                     const PeriodicityMask& mask = PeriodicityMask::Full(),
+                     int* num_rotation_pins = nullptr,
+                     const MeshVariant& variant = MeshVariant()) {
+    PatchSpace space = MakePatchSpace(type, order, pattern, perturb, variant);
+    mfem::ParMesh& mesh = *space.mesh;
+    mfem::ParFiniteElementSpace& fes = *space.fes;
+    mfem::ParGridFunction& X = *space.X;
 
     // Material: E per attribute, nu = 0.3
     const double nu = 0.3;
@@ -175,7 +286,13 @@ PatchResult RunPatch(mfem::Element::Type type,
     if (num_rotation_pins != nullptr) {
         *num_rotation_pins = constraints.NumRotationPins();
     }
-    LinearElasticOperator elastic(*K, constraints.GetCornerTrueDofs());
+    using Solve = MeshVariant::Solve;
+    const bool matrix_free = variant.solve == Solve::CONDENSED_JACOBI ||
+                             variant.solve == Solve::CONDENSED_BLOCK_JACOBI;
+    const bool condensed = matrix_free || variant.solve == Solve::CONDENSED_AMG ||
+                           variant.solve == Solve::CONDENSED_GMRES ||
+                           variant.solve == Solve::CONDENSED_MINRES;
+    LinearElasticOperator elastic(*K, constraints.GetCornerTrueDofs(), matrix_free);
     ConstrainedMechOperator op(elastic, constraints);
     mfem::Vector g;
     constraints.RightHandSide(F_minus_I, g);
@@ -184,35 +301,69 @@ PatchResult RunPatch(mfem::Element::Type type,
     std::shared_ptr<mfem::Solver> tangent;
     bool upper_triangular = false;
     double gamma = 0.0;
-    if (variant.amgf) {
-#if defined(MFEM_USE_SUPERLU)
-        tangent = std::make_shared<PeriodicAMGF>(constraints, 3, true, 0);
+    std::shared_ptr<PeriodicAMGF> amgf;
+    if (variant.solve == Solve::AMGF) {
+        amgf = std::make_shared<PeriodicAMGF>(constraints, 3, true, 0);
+        tangent = amgf;
         upper_triangular = true;
         gamma = SaddlePointPreconditioner::DEFAULT_GAMMA;
-#endif
-    } else {
-        auto amg = std::make_shared<mfem::HypreBoomerAMG>();
-        amg->SetSystemsOptions(3, true);
+    } else if (!matrix_free) {
+        auto amg = std::make_shared<SystemsBoomerAMG>(3, true);
         amg->SetPrintLevel(0);
         tangent = amg;
+        if (variant.augmented) {
+            upper_triangular = true;
+            gamma = SaddlePointPreconditioner::DEFAULT_GAMMA;
+        }
     }
-    SaddlePointPreconditioner prec(constraints, tangent, upper_triangular, gamma);
-    mfem::GMRESSolver gmres(MPI_COMM_WORLD);
     // Relative tolerances only: an absolute one would depend on the length unit of the mesh
-    gmres.SetRelTol(1e-13);
-    gmres.SetAbsTol(0.0);
-    gmres.SetMaxIter(3000);
-    gmres.SetKDim(200);
-    gmres.SetPreconditioner(prec);
+    std::unique_ptr<mfem::IterativeSolver> linear;
+    std::unique_ptr<SaddlePointPreconditioner> prec;
+    if (condensed) {
+        std::shared_ptr<mfem::IterativeSolver> krylov;
+        if (variant.solve == Solve::CONDENSED_GMRES) {
+            auto gmres = std::make_shared<mfem::GMRESSolver>(MPI_COMM_WORLD);
+            gmres->SetKDim(200);
+            krylov = gmres;
+        } else if (variant.solve == Solve::CONDENSED_MINRES) {
+            krylov = std::make_shared<mfem::MINRESSolver>(MPI_COMM_WORLD);
+        } else {
+            krylov = std::make_shared<mfem::CGSolver>(MPI_COMM_WORLD);
+        }
+        CondensedSaddlePointSolver::NodeBlocks node_blocks;
+        if (variant.solve == Solve::CONDENSED_BLOCK_JACOBI) {
+            node_blocks = [&]() -> const mfem::Vector& {
+                return elastic.NodeBlocks();
+            };
+        }
+        linear = std::make_unique<CondensedSaddlePointSolver>(
+            constraints, krylov, tangent, node_blocks, false);
+        linear->SetMaxIter(3000);
+        if (std::getenv("PERIODIC_PATCH_VERBOSE")) {
+            krylov->SetPrintLevel(mfem::IterativeSolver::PrintLevel().Summary());
+        }
+    } else {
+        prec = std::make_unique<SaddlePointPreconditioner>(
+            constraints, tangent, upper_triangular, gamma);
+        auto gmres = std::make_unique<mfem::GMRESSolver>(MPI_COMM_WORLD);
+        gmres->SetMaxIter(3000);
+        gmres->SetKDim(200);
+        gmres->SetPreconditioner(*prec);
+        if (std::getenv("PERIODIC_PATCH_VERBOSE")) {
+            gmres->SetPrintLevel(mfem::IterativeSolver::PrintLevel().Summary());
+        }
+        linear = std::move(gmres);
+    }
+    linear->SetRelTol(1e-13);
+    linear->SetAbsTol(0.0);
     mfem::NewtonSolver newton(MPI_COMM_WORLD);
-    newton.SetSolver(gmres);
+    newton.SetSolver(*linear);
     newton.SetOperator(op);
     newton.SetRelTol(1e-12);
     newton.SetAbsTol(0.0);
     newton.SetMaxIter(3);
     newton.iterative_mode = true;
     if (std::getenv("PERIODIC_PATCH_VERBOSE")) {
-        gmres.SetPrintLevel(mfem::IterativeSolver::PrintLevel().Summary());
         newton.SetPrintLevel(mfem::IterativeSolver::PrintLevel().Iterations());
     }
 
@@ -233,6 +384,10 @@ PatchResult RunPatch(mfem::Element::Type type,
     EXPECT_TRUE(newton.GetConverged());
 
     PatchResult result;
+    result.krylov_iterations = linear->GetNumIterations();
+    if (amgf) {
+        result.amgf_subspace = amgf->GetSubspaceSize();
+    }
     mfem::Vector u(op.GetBlockOffsets()[1]);
     u.UseDevice(true);
     exaconstit::periodic::CopyFromBlock(x, 0, u);
@@ -409,8 +564,7 @@ TEST(PeriodicPatchPreconditioner, DefiningIdentities) {
     std::unique_ptr<mfem::HypreParMatrix> K_gamma(mfem::Add(1.0, K_e, gamma, *CtSC));
 
     for (bool triangular : {true, false}) {
-        auto amg = std::make_shared<mfem::HypreBoomerAMG>();
-        amg->SetSystemsOptions(3, true);
+        auto amg = std::make_shared<SystemsBoomerAMG>(3, true);
         amg->SetPrintLevel(0);
         auto exact = std::make_shared<mfem::CGSolver>(MPI_COMM_WORLD);
         exact->SetRelTol(1e-14);
@@ -458,10 +612,16 @@ TEST(PeriodicPatchPreconditioner, DefiningIdentities) {
     }
 }
 
-TEST(PeriodicPatchWarmStart, LinearStepIsExact) {
-    // Theory manual (13.2c), periodic_warm_start.hpp: for a linear material the warm start from
-    // (v = 0, any lambda) to new corner values is the exact solution of the step, so the full
-    // residual [K v + C_e^T lambda; C v - g] must vanish once the corners take their values.
+/**
+ * Theory manual (13.2c), periodic_warm_start.hpp: for a linear material the warm start from a
+ * previous state (v_prev, any lambda) to new corner values is the exact solution of the step, so
+ * the full residual [K v + C_e^T lambda; C v - g] must vanish once the corners take their values.
+ *
+ * @param nonzero_previous v_prev = 0 (so R = 0), or a random v_prev with R = K v_prev (essential
+ *                         rows zeroed), which exercises the v_prev and R terms of (13.2c)
+ * @param condensed        The linear solve: GMRES on the saddle point, or the condensed CG
+ */
+void CheckWarmStart(bool nonzero_previous, bool condensed) {
     const int n = 4;
     mfem::Mesh serial = mfem::Mesh::MakeCartesian3D(
         n, n, n, mfem::Element::HEXAHEDRON, 1.0, 1.0, 1.0, false);
@@ -513,21 +673,33 @@ TEST(PeriodicPatchWarmStart, LinearStepIsExact) {
     op.SetConstraintRightHandSide(g);
     const int num_v = fes.GetTrueVSize(), num_l = constraints.NumRows();
 
-    // deltaF: the new corner values (v_prev = 0); force = K_full deltaF, essential rows zeroed
-    mfem::Vector delta_F(num_v), force(num_v);
+    // v_prev: zero, or random with the corners at half their new values. deltaF: the change of the
+    // corner values. force = R + K_full deltaF with R = K v_prev, essential rows zeroed (what the
+    // driver gets from GetUpdateBCsAction()). v_target = v_prev + deltaF.
+    mfem::Vector v_prev(num_v), delta_F(num_v), force(num_v), R(num_v), v_target(num_v);
+    v_prev = 0.0;
+    if (nonzero_previous) {
+        v_prev.Randomize(11 + mfem::Mpi::WorldRank());
+        v_prev *= 0.01;
+    }
     delta_F = 0.0;
     {
+        double* p_h = v_prev.HostReadWrite();
         double* d_h = delta_F.HostReadWrite();
         const double* u_h = u_lin.HostRead();
         for (int t : constraints.GetCornerTrueDofs()) {
-            d_h[t] = u_h[t];
+            p_h[t] = nonzero_previous ? 0.5 * u_h[t] : 0.0;
+            d_h[t] = u_h[t] - p_h[t];
         }
     }
+    elastic.Mult(v_prev, R);
     K->Mult(delta_F, force);
     force.SetSubVector(constraints.GetCornerTrueDofs(), 0.0);
+    force += R;
+    v_target = v_prev;
+    v_target += delta_F;
 
-    auto amg = std::make_shared<mfem::HypreBoomerAMG>();
-    amg->SetSystemsOptions(3, true);
+    auto amg = std::make_shared<SystemsBoomerAMG>(3, true);
     amg->SetPrintLevel(0);
     SaddlePointPreconditioner prec(constraints, amg, true);
     mfem::GMRESSolver gmres(MPI_COMM_WORLD);
@@ -536,12 +708,20 @@ TEST(PeriodicPatchWarmStart, LinearStepIsExact) {
     gmres.SetMaxIter(2000);
     gmres.SetKDim(200);
     gmres.SetPreconditioner(prec);
+    auto cg = std::make_shared<mfem::CGSolver>(MPI_COMM_WORLD);
+    CondensedSaddlePointSolver condensed_solver(constraints, cg, amg);
+    condensed_solver.SetRelTol(1e-14);
+    condensed_solver.SetAbsTol(0.0);
+    condensed_solver.SetMaxIter(2000);
+    mfem::IterativeSolver& linear = condensed
+                                        ? static_cast<mfem::IterativeSolver&>(condensed_solver)
+                                        : static_cast<mfem::IterativeSolver&>(gmres);
     mfem::Vector r0(num_v + num_l);
     {
-        // residual at the start (v = deltaF, lambda = 0), the scale of the check
+        // residual at the start (v = v_target, lambda = 0), the scale of the check
         mfem::Vector start(num_v + num_l);
         start = 0.0;
-        exaconstit::periodic::CopyIntoBlock(start, 0, delta_F);
+        exaconstit::periodic::CopyIntoBlock(start, 0, v_target);
         op.Mult(start, r0);
     }
     // Start from arbitrary multipliers: the step is linear, so the result must not depend on
@@ -551,21 +731,21 @@ TEST(PeriodicPatchWarmStart, LinearStepIsExact) {
     lambda *= 100.0;
     exaconstit::periodic::SolvePeriodicWarmStart(
         constraints,
-        elastic.GetGradient(delta_F),
+        elastic.GetGradient(v_target),
         force,
-        delta_F,
+        v_target,
         g,
         lambda,
         dv,
         [&](mfem::Operator& A, const mfem::Vector& rhs, mfem::Vector& sol) {
-            gmres.SetOperator(A);
-            gmres.Mult(rhs, sol);
+            linear.SetOperator(A);
+            linear.Mult(rhs, sol);
         });
-    ASSERT_TRUE(gmres.GetConverged());
+    ASSERT_TRUE(linear.GetConverged());
 
-    // v = v_prev - dv = -dv, then the corners take their new values
-    mfem::Vector v(dv);
-    v.Neg();
+    // v = v_prev - dv, then the corners take their new values
+    mfem::Vector v(v_prev);
+    v -= dv;
     {
         double* v_h = v.HostReadWrite();
         const double* u_h = u_lin.HostRead();
@@ -586,6 +766,18 @@ TEST(PeriodicPatchWarmStart, LinearStepIsExact) {
     EXPECT_LT(r_norm, 1e-10 * r0_norm);
 }
 
+TEST(PeriodicPatchWarmStart, LinearStepIsExact) {
+    CheckWarmStart(false, false);
+}
+
+TEST(PeriodicPatchWarmStart, FromAPreviousStateIsExact) {
+    CheckWarmStart(true, false);
+}
+
+TEST(PeriodicPatchWarmStart, CondensedSolveIsExact) {
+    CheckWarmStart(true, true);
+}
+
 #if defined(MFEM_USE_SUPERLU)
 TEST(PeriodicPatchAmgf, SolvesHeterogeneousRve) {
     // AMGF on the augmented velocity block (SuperLU_DIST on the constraint DOFs) must solve the
@@ -593,7 +785,7 @@ TEST(PeriodicPatchAmgf, SolvesHeterogeneousRve) {
     for (const Pattern pattern : {Pattern::STRIP, Pattern::CHECKERBOARD}) {
         for (const bool perturb : {false, true}) {
             MeshVariant amgf;
-            amgf.amgf = true;
+            amgf.solve = MeshVariant::Solve::AMGF;
             const PatchResult a = RunPatch(mfem::Element::HEXAHEDRON,
                                            1,
                                            pattern,
@@ -608,7 +800,156 @@ TEST(PeriodicPatchAmgf, SolvesHeterogeneousRve) {
         }
     }
 }
+
+TEST(PeriodicPatchAmgf, SubspaceIsTheConstrainedSurface) {
+    // 4^3 hex box: 98 surface nodes. Full periodicity couples all of them but the 8 pinned
+    // corners, in 3 components: 270. x faces only: their 50 nodes but the 8 corners: 126.
+    MeshVariant amgf;
+    amgf.solve = MeshVariant::Solve::AMGF;
+    const PatchResult full = RunPatch(mfem::Element::HEXAHEDRON,
+                                      1,
+                                      Pattern::CHECKERBOARD,
+                                      false,
+                                      PeriodicityMask::Full(),
+                                      nullptr,
+                                      amgf);
+    EXPECT_EQ(full.amgf_subspace, 270);
+    PeriodicityMask x_only;
+    x_only.face_pair = {{{true, true, true}, {false, false, false}, {false, false, false}}};
+    const PatchResult x = RunPatch(
+        mfem::Element::HEXAHEDRON, 1, Pattern::CHECKERBOARD, false, x_only, nullptr, amgf);
+    EXPECT_EQ(x.amgf_subspace, 126);
+}
+
+TEST(PeriodicPatchAmgf, RankWithEmptySubspace) {
+    // 6^3 box; with 2 or more ranks, rank 1 owns only elements without a boundary vertex, so its
+    // part of the AMGF subspace (and of SuperLU's matrix) is empty; ranks 2 and up own nothing.
+    // The answer must still be AMG's.
+    MeshVariant amg, amgf;
+    amg.cells = amgf.cells = 6;
+    amg.interior_rank = amgf.interior_rank = true;
+    amgf.solve = MeshVariant::Solve::AMGF;
+    const PatchResult a = RunPatch(
+        mfem::Element::HEXAHEDRON, 1, Pattern::STRIP, false, PeriodicityMask::Full(), nullptr, amg);
+    const PatchResult f = RunPatch(mfem::Element::HEXAHEDRON,
+                                   1,
+                                   Pattern::STRIP,
+                                   false,
+                                   PeriodicityMask::Full(),
+                                   nullptr,
+                                   amgf);
+    EXPECT_LT(f.constraint_res, 1e-9);
+    EXPECT_NEAR(f.fluctuation, a.fluctuation, 1e-9 * a.fluctuation);
+}
 #endif
+
+TEST_P(PeriodicPatchTest, CondensedSolveMatchesSaddlePoint) {
+    // The condensation (theory manual §14.7) is an exact solve of the same Newton step: CG on the
+    // condensed system, with AMG on its assembled matrix (full assembly) or Jacobi on its
+    // approximate diagonal with a matrix-free K_e (the EA / PA path), must give the saddle-point
+    // answer, and the constraint must hold
+    const auto [type, order, pattern, perturb] = GetParam();
+    const PatchResult reference = RunPatch(type, order, pattern, perturb);
+    for (const auto solve : {MeshVariant::Solve::CONDENSED_AMG,
+                             MeshVariant::Solve::CONDENSED_JACOBI,
+                             MeshVariant::Solve::CONDENSED_BLOCK_JACOBI,
+                             MeshVariant::Solve::CONDENSED_GMRES,
+                             MeshVariant::Solve::CONDENSED_MINRES}) {
+        MeshVariant variant;
+        variant.solve = solve;
+        const PatchResult r = RunPatch(
+            type, order, pattern, perturb, PeriodicityMask::Full(), nullptr, variant);
+        EXPECT_LT(r.constraint_res, 1e-9);
+        EXPECT_NEAR(r.average_F_error, reference.average_F_error, 1e-9);
+        EXPECT_NEAR(r.fluctuation, reference.fluctuation, 1e-8 * reference.fluctuation + 1e-10)
+            << "condensed variant " << static_cast<int>(solve);
+    }
+}
+
+TEST(PeriodicCondensation, NullSpaceIdentities) {
+    // For Q = E_S C_S^-1 and Z = I - Q C_e (§14.7), on matching and non-matching hex and tet
+    // meshes, orders 1 and 2, full and partial masks:
+    //   C_e Q = I                 (Q r_lambda satisfies the constraint rows)
+    //   C_e Z = 0                 (Z w satisfies the homogeneous constraint)
+    //   (Z x)_R = x_R             (Z keeps the non-slave entries)
+    //   Z (mask_S o x) = 0        (Z ignores the slave entries)
+    PeriodicityMask xy;
+    xy.face_pair = {{{true, true, false}, {true, true, false}, {false, false, false}}};
+    PeriodicityMask x_only;
+    x_only.face_pair = {{{true, true, true}, {false, false, false}, {false, false, false}}};
+    for (const auto type : {mfem::Element::HEXAHEDRON, mfem::Element::TETRAHEDRON}) {
+        for (const int order : {1, 2}) {
+            for (const bool perturb : {false, true}) {
+                for (const PeriodicityMask& mask : {PeriodicityMask::Full(), xy, x_only}) {
+                    PatchSpace space = MakePatchSpace(type, order, Pattern::HOMOGENEOUS, perturb);
+                    PeriodicConstraints constraints(*space.fes, *space.X, mask);
+                    auto cg = std::make_shared<mfem::CGSolver>(MPI_COMM_WORLD);
+                    CondensedSaddlePointSolver solver(constraints, cg, nullptr);
+                    const mfem::HypreParMatrix& C = constraints.GetJacobianBlock();
+                    const mfem::HypreParMatrix& Q = solver.GetQ();
+                    const mfem::HypreParMatrix& Z = solver.GetZ();
+                    const int num_v = C.Width(), num_rows = C.Height();
+
+                    mfem::Vector y(num_rows), x(num_v), Qy(num_v), CQy(num_rows);
+                    mfem::Vector Zx(num_v), CZx(num_rows), Cx(num_rows), xs(num_v), Zxs(num_v);
+                    for (mfem::Vector* v : {&y, &x, &Qy, &CQy, &Zx, &CZx, &Cx, &xs, &Zxs}) {
+                        v->UseDevice(true);
+                    }
+                    y.Randomize(1 + mfem::Mpi::WorldRank());
+                    x.Randomize(7 + mfem::Mpi::WorldRank());
+                    {
+                        double* x_h = x.HostReadWrite();
+                        const mfem::Array<int>& ess = constraints.GetEssentialTrueDofs();
+                        const int* ess_h = ess.HostRead(); // read on the device by the Jacobi
+                        for (int k = 0; k < ess.Size(); k++) {
+                            x_h[ess_h[k]] = 0.0; // C_e has no essential columns anyway
+                        }
+                    }
+                    Q.Mult(y, Qy);
+                    C.Mult(Qy, CQy);
+                    CQy -= y;
+                    Z.Mult(x, Zx);
+                    C.Mult(Zx, CZx);
+                    C.Mult(x, Cx);
+                    // Host loop through Host* pointers (the vectors were last used on the device)
+                    double keep_error = 0.0;
+                    {
+                        const double* mask_h = solver.GetSlaveMask().HostRead();
+                        const double* x_h = x.HostRead();
+                        const double* Zx_h = Zx.HostRead();
+                        double* xs_h = xs.HostWrite();
+                        for (int j = 0; j < num_v; j++) {
+                            xs_h[j] = mask_h[j] * x_h[j];
+                            if (mask_h[j] == 0.0) {
+                                keep_error = std::max(keep_error, std::abs(Zx_h[j] - x_h[j]));
+                            }
+                        }
+                    }
+                    Z.Mult(xs, Zxs);
+                    auto global_max = [](const mfem::Vector& v) {
+                        return mfem::GlobalLpNorm(mfem::infinity(), v.Normlinf(), MPI_COMM_WORLD);
+                    };
+                    keep_error = mfem::GlobalLpNorm(mfem::infinity(), keep_error, MPI_COMM_WORLD);
+                    const std::string where = std::string(type == mfem::Element::HEXAHEDRON
+                                                              ? "hex"
+                                                              : "tet") +
+                                              " p" + std::to_string(order) +
+                                              (perturb ? " non-matching" : " matching");
+                    EXPECT_LT(global_max(CQy), 1e-11 * global_max(y)) << where;
+                    EXPECT_LT(global_max(CZx), 1e-11 * global_max(Cx)) << where;
+                    EXPECT_EQ(keep_error, 0.0) << where;
+                    EXPECT_LT(global_max(Zxs), 1e-11 * global_max(xs)) << where;
+                    EXPECT_GE(solver.GetSeriesLength(), 0);
+                    EXPECT_LE(solver.GetSeriesLength(), 3);
+                    if (mfem::Mpi::Root() && order == 1 && !perturb && mask.face_pair[1][1]) {
+                        std::cout << "  " << where << ": series length " << solver.GetSeriesLength()
+                                  << "\n";
+                    }
+                }
+            }
+        }
+    }
+}
 
 class PeriodicPatchMeshTest : public ::testing::TestWithParam<mfem::Element::Type> {};
 

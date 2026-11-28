@@ -502,6 +502,18 @@ public:
     }
 
     /**
+     * @brief The 3x3 node blocks of the tangent (block Jacobi with EA / PA only)
+     *
+     * Three true-DOF vectors one after the other, in the layout of
+     * MechOperatorJacobiSmoother::SetupBlocks(); current after GetGradient(). Used by the
+     * condensed periodic solve to build the node blocks of its own operator.
+     */
+    const mfem::Vector& GetNodeBlocks() const {
+        MFEM_VERIFY(m_block_jacobi, "GetNodeBlocks: block Jacobi is not in use");
+        return m_node_blocks_t;
+    }
+
+    /**
      * @brief Clean up mechanics operator resources and material model.
      *
      * Destructor for NonlinearMechOperator that properly deallocates resources

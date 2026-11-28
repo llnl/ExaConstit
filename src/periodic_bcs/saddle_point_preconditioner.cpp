@@ -4,34 +4,9 @@
 
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
+#include "periodic_bcs/hypre_matrix_utils.hpp"
 
 namespace exaconstit::periodic {
-
-namespace {
-
-/// Applies f(row, value&) to every stored entry of a hypre matrix (diag and offd parts), on
-/// hypre's memory: `mfem::hypre_forall` runs where hypre keeps its data (the host for a CPU hypre,
-/// even in a GPU build of MFEM), and any vector f reads must be read on that side too
-/// (`Read(mfem::HypreUsingGPU())`)
-template <typename RowFunc>
-void ForEachRowEntry(mfem::HypreParMatrix& A, RowFunc f) {
-    A.HypreReadWrite();
-    hypre_ParCSRMatrix* h = A;
-    for (hypre_CSRMatrix* block : {hypre_ParCSRMatrixDiag(h), hypre_ParCSRMatrixOffd(h)}) {
-        if (hypre_CSRMatrixNumNonzeros(block) == 0) {
-            continue;
-        }
-        const HYPRE_Int* row_start = hypre_CSRMatrixI(block);
-        double* data = hypre_CSRMatrixData(block);
-        mfem::hypre_forall(hypre_CSRMatrixNumRows(block), [=] MFEM_HOST_DEVICE(int i) {
-            for (HYPRE_Int k = row_start[i]; k < row_start[i + 1]; k++) {
-                f(i, data[k]);
-            }
-        });
-    }
-}
-
-} // namespace
 
 SaddlePointPreconditioner::SaddlePointPreconditioner(PeriodicConstraints& constraints,
                                                      std::shared_ptr<mfem::Solver> tangent_prec,

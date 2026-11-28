@@ -31,20 +31,45 @@ struct Entry {
 };
 
 /**
- * @brief An all-dropped element (component c) whose host is not on this rank (see EmitRows)
+ * @brief A candidate host of the multiplier extension (see EmitRows), compared the same way on
+ *        every rank
  *
- * Its row entries are kept until the neighbour ranks have proposed a host
- * (ResolveRemoteHosts); they then go to the host's multiplier row on whichever rank owns it.
+ * The best candidate is the kept node closest to the element's centroid; exact distance ties go
+ * to the smallest reference coordinates (x, then y, then z). Both keys are computed from the same
+ * doubles on every rank, so the choice does not depend on the partition or on any DOF numbering.
+ */
+struct HostCandidate {
+    bool found = false;
+    double distance2 = 0.0;         ///< Squared distance to the element's centroid
+    std::array<double, 3> key = {}; ///< Reference coordinates of the node (tie-break)
+    int node = -1;                  ///< Surface node (on the rank that found it)
+    HYPRE_BigInt row = -1;          ///< Global multiplier true DOF of the node's component-c row
+
+    bool BetterThan(const HostCandidate& other) const {
+        return found && (!other.found || distance2 < other.distance2 ||
+                         (distance2 == other.distance2 && key < other.key));
+    }
+};
+
+/**
+ * @brief An all-dropped element (component c) whose host is chosen across ranks (see EmitRows)
+ *
+ * Every all-dropped element with a vertex shared with another rank is resolved this way, because a
+ * closer candidate may live there; the local candidate is the starting point. Its row entries are
+ * kept until ResolveHosts() has chosen the host; they then go to the host's multiplier row on
+ * whichever rank owns it.
  */
 struct PendingExtension {
-    int element;   ///< Index in the face or edge-segment list
-    bool is_face;  ///< Face element (true) or box-edge segment (false)
-    int entity;    ///< Box face or edge of the element
-    int component; ///< Velocity component c
-    double centroid[3];
-    double size; ///< Element diameter (sets the node matching tolerance)
-    std::vector<int> nodes;
-    double row_integral = 0.0;
+    int element;               ///< Index in the face or edge-segment list
+    bool is_face;              ///< Face element (true) or box-edge segment (false)
+    int entity;                ///< Box face or edge of the element
+    int component;             ///< Velocity component c
+    double centroid[3];        ///< Centroid of the element's vertices
+    std::vector<int> vertices; ///< Vertex surface nodes (3 or 4 for a face, 2 for a segment)
+    HostCandidate best;        ///< Best candidate so far (this rank's, then the merged one)
+    double row_integral = 0.0; ///< int_E 1 (the element's lumped masses summed)
+    /// The extension row: the element's own (lower-level) columns, then the summed mortar columns
+    /// (element nodes + sum of the partners' nodes entries)
     std::vector<std::pair<HYPRE_BigInt, double>> columns;
 };
 
@@ -241,199 +266,6 @@ bool NodeDropped(const PeriodicSurface& surface,
     return e.on_lower_entity[k] && mask.DropsMultiplier(surface.GetNodeLocation(node), c);
 }
 
-/**
- * @brief Constraint rows of one non-mortar element, for every tied component
- *
- * @param tied     tied[c]: this element's face pair or edge group ties component c
- */
-void EmitRows(const PeriodicSurface& surface,
-              const SurfaceElement& e,
-              const std::vector<MortarPartner>& partners,
-              const ElementIntegrals& I,
-              const std::array<bool, 3>& tied,
-              const PeriodicityMask& mask,
-              std::vector<Entry>& entries,
-              mfem::Vector& row_integrals_l,
-              mfem::Vector& row_activity_l,
-              const std::function<int(int)>& host_node,
-              const std::vector<std::array<bool, 3>>& constrained_elsewhere,
-              int element_index,
-              bool is_face,
-              std::vector<PendingExtension>& pending,
-              int& num_extended) {
-    const int n = I.num_nodes;
-    mfem::DenseMatrix mass(n);
-    mfem::Vector lumped(n);
-    for (int k = 0; k < n; k++) {
-        lumped(k) = I.lumped[k];
-        for (int j = 0; j < n; j++) {
-            mass(k, j) = I.mass[k * MAX_DUAL_NODES + j];
-        }
-    }
-    const DualCoefficients A0 = ElementDualBasisCoefficients(mass, lumped);
-    bool extended = false; // some component needed the extension (counted once per element)
-
-    for (int c = 0; c < 3; c++) {
-        if (!tied[c]) {
-            continue;
-        }
-        std::array<bool, MAX_DUAL_NODES> dropped = {false, false, false, false};
-        for (int k = 0; k < n; k++) {
-            dropped[k] = NodeDropped(surface, e, k, c, mask, constrained_elsewhere);
-        }
-        const DualCoefficients A = ModifiedDualBasisCoefficients(e.geom, A0, dropped);
-        if (std::all_of(dropped.begin(), dropped.begin() + n, [](bool d) {
-                return d;
-            })) {
-            // Every node is constrained at a lower level: extend the multiplier of a kept node of a
-            // neighbouring element (the host) onto this element as the constant 1, so the
-            // multipliers still sum to 1 here. Its row gets int_E 1 N_j = s_j in the (lower-level)
-            // columns of this element and int 1 N^+_l = sum_k B_kl in the mortar columns.
-            const int host = host_node(c);
-            if (host < 0) {
-                // No host on this rank: ask the neighbour ranks (ResolveRemoteHosts)
-                PendingExtension pe;
-                pe.element = element_index;
-                pe.is_face = is_face;
-                pe.entity = e.entity;
-                pe.component = c;
-                pe.nodes.assign(e.nodes.begin(), e.nodes.begin() + n);
-                const int nv = mfem::Geometry::NumVerts[e.geom];
-                for (int d = 0; d < 3; d++) {
-                    pe.centroid[d] = 0.0;
-                    for (int k = 0; k < nv; k++) {
-                        pe.centroid[d] += surface.GetNodeCoordinate(e.nodes[k], d) / nv;
-                    }
-                }
-                pe.size = 0.0;
-                for (int k = 0; k < nv; k++) {
-                    double dist = 0.0;
-                    for (int d = 0; d < 3; d++) {
-                        const double dx = surface.GetNodeCoordinate(e.nodes[k], d) - pe.centroid[d];
-                        dist += dx * dx;
-                    }
-                    pe.size = std::max(pe.size, 2.0 * std::sqrt(dist));
-                }
-                for (int j = 0; j < n; j++) {
-                    pe.row_integral += I.lumped[j];
-                    pe.columns.push_back({surface.GetVelocityTrueDof(e.nodes[j], c), -I.lumped[j]});
-                }
-                for (size_t p = 0; p < partners.size(); p++) {
-                    for (int l = 0; l < I.partner_nodes[p]; l++) {
-                        double column = 0.0;
-                        for (int k = 0; k < n; k++) {
-                            column += I.coupling[p][k * MAX_DUAL_NODES + l];
-                        }
-                        pe.columns.push_back({partners[p].velocity_tdofs[l][c], column});
-                    }
-                }
-                pending.push_back(std::move(pe));
-                continue;
-            }
-            extended = true;
-            const int row = surface.GetMultiplierVDof(host, c);
-            row_activity_l(row) += 1.0;
-            for (int j = 0; j < n; j++) {
-                row_integrals_l(row) += I.lumped[j];
-                entries.push_back({row, surface.GetVelocityTrueDof(e.nodes[j], c), -I.lumped[j]});
-            }
-            for (size_t p = 0; p < partners.size(); p++) {
-                for (int l = 0; l < I.partner_nodes[p]; l++) {
-                    double column = 0.0;
-                    for (int k = 0; k < n; k++) {
-                        column += I.coupling[p][k * MAX_DUAL_NODES + l];
-                    }
-                    entries.push_back({row, partners[p].velocity_tdofs[l][c], column});
-                }
-            }
-            continue;
-        }
-        for (int i = 0; i < n; i++) {
-            if (dropped[i]) {
-                continue;
-            }
-            const int row = surface.GetMultiplierVDof(e.nodes[i], c);
-            row_activity_l(row) += 1.0;
-            // W_i = (A s)_i, D_ij = (A M^E)_ij, A^m_il = (A B)_il
-            for (int k = 0; k < n; k++) {
-                row_integrals_l(row) += A[i * MAX_DUAL_NODES + k] * I.lumped[k];
-            }
-            for (int j = 0; j < n; j++) {
-                double D_ij = 0.0;
-                for (int k = 0; k < n; k++) {
-                    D_ij += A[i * MAX_DUAL_NODES + k] * I.mass[k * MAX_DUAL_NODES + j];
-                }
-                entries.push_back({row, surface.GetVelocityTrueDof(e.nodes[j], c), -D_ij});
-            }
-            for (size_t p = 0; p < partners.size(); p++) {
-                for (int l = 0; l < I.partner_nodes[p]; l++) {
-                    double Am_il = 0.0;
-                    for (int k = 0; k < n; k++) {
-                        Am_il += A[i * MAX_DUAL_NODES + k] * I.coupling[p][k * MAX_DUAL_NODES + l];
-                    }
-                    entries.push_back({row, partners[p].velocity_tdofs[l][c], Am_il});
-                }
-            }
-        }
-    }
-    num_extended += extended;
-}
-
-/**
- * @brief Host of the multiplier extension for an element whose nodes are all dropped (see EmitRows)
- *
- * Candidates are the kept nodes (for component c) of the elements of the same box entity that share
- * a vertex with the element, on this rank. The candidate closest to the element's centroid is the
- * host (ties: smallest velocity true DOF, so the choice does not depend on element order).
- *
- * @return The host node, or -1 if no neighbouring element of this rank has a kept node
- */
-int FindHostNode(const PeriodicSurface& surface,
-                 const std::vector<SurfaceElement>& elements,
-                 const std::vector<std::vector<int>>& elements_of_node,
-                 int element,
-                 int c,
-                 const PeriodicityMask& mask,
-                 const std::vector<std::array<bool, 3>>& constrained_elsewhere) {
-    const SurfaceElement& e = elements[element];
-    const int n = mfem::Geometry::NumVerts[e.geom];
-    double centroid[3] = {0.0, 0.0, 0.0};
-    for (int k = 0; k < n; k++) {
-        for (int d = 0; d < 3; d++) {
-            centroid[d] += surface.GetNodeCoordinate(e.nodes[k], d) / n;
-        }
-    }
-    int best = -1;
-    double best_dist = 0.0;
-    for (int k = 0; k < n; k++) {
-        for (int other : elements_of_node[e.nodes[k]]) {
-            const SurfaceElement& f = elements[other];
-            if (other == element || f.entity != e.entity) {
-                continue;
-            }
-            for (int m = 0; m < mfem::Geometry::NumVerts[f.geom]; m++) {
-                const int node = f.nodes[m];
-                if (NodeDropped(surface, f, m, c, mask, constrained_elsewhere)) {
-                    continue;
-                }
-                double dist = 0.0;
-                for (int d = 0; d < 3; d++) {
-                    const double dx = surface.GetNodeCoordinate(node, d) - centroid[d];
-                    dist += dx * dx;
-                }
-                const bool closer = best < 0 || dist < best_dist ||
-                                    (dist == best_dist && surface.GetVelocityTrueDof(node, c) <
-                                                              surface.GetVelocityTrueDof(best, c));
-                if (closer) {
-                    best = node;
-                    best_dist = dist;
-                }
-            }
-        }
-    }
-    return best;
-}
-
 /// For each surface node, the elements of the list that contain it
 std::vector<std::vector<int>> ElementsOfNode(const PeriodicSurface& surface,
                                              const std::vector<SurfaceElement>& elements) {
@@ -446,39 +278,202 @@ std::vector<std::vector<int>> ElementsOfNode(const PeriodicSurface& surface,
     return result;
 }
 
-/**
- * @brief Hosts on neighbour ranks for the pending extensions (collective)
- *
- * The same rule as FindHostNode, across ranks: the candidates are the kept nodes (component c) of
- * the elements of the same box entity that share a vertex with the pending element. Each pending
- * element asks only the ranks that share one of its nodes (the multiplier space's group
- * topology), sending its centroid and node coordinates. Every rank answers with its best candidate
- * (squared distance to the centroid, then the smallest global velocity true DOF), and the asking
- * rank keeps the best answer, so the choice does not depend on the partition. Nodes are matched by
- * coordinates, to a tolerance relative to the element size.
- *
- * @return For each pending extension, the global multiplier true DOF of its host row, or -1 if no
- *         rank has a candidate
- */
-std::vector<HYPRE_BigInt>
-ResolveRemoteHosts(PeriodicSurface& surface,
-                   const std::vector<SurfaceElement>& faces,
-                   const std::vector<SurfaceElement>& segments,
-                   const std::vector<std::vector<int>>& faces_of_node,
-                   const std::vector<std::vector<int>>& segments_of_node,
-                   const PeriodicityMask& mask,
-                   const std::vector<std::array<bool, 3>>& constrained_elsewhere,
-                   const std::vector<PendingExtension>& pending) {
-    mfem::ParFiniteElementSpace& mfes = surface.GetMultiplierSpace();
-    MPI_Comm comm = mfes.GetComm();
-    int any = pending.empty() ? 0 : 1;
-    MPI_Allreduce(MPI_IN_PLACE, &any, 1, MPI_INT, MPI_MAX, comm);
-    std::vector<HYPRE_BigInt> hosts(pending.size(), -1);
-    if (!any) {
-        return hosts;
-    }
+/// What every EmitRows() call shares: the inputs that do not change per element, and the outputs
+struct EmitContext {
+    const PeriodicSurface& surface;
+    const PeriodicityMask& mask;
+    /// constrained_elsewhere[node][c]: node fixed in component c by another BC table (may be empty)
+    const std::vector<std::array<bool, 3>>& constrained_elsewhere;
+    /// shared_node[node]: the node is shared with another rank (its host may be found there)
+    const std::vector<bool>& shared_node;
+    std::vector<Entry>& entries;
+    mfem::Vector& row_integrals_l;
+    mfem::Vector& row_activity_l;
+    std::vector<PendingExtension>& pending;
+    /// Elements extended with a host on this rank (keys 2 element + (face ? 0 : 1))
+    std::set<int>& extended;
+};
 
-    // Ranks sharing each multiplier L-DOF (group topology of the multiplier space)
+/**
+ * @brief Score the kept nodes (component c) of the elements of box entity `entity` that contain one
+ *        of `nodes`, against a centroid; keeps the best in `best`
+ *
+ * The one rule for the extension's host, used by this rank for its own elements and to answer
+ * the neighbour ranks (ResolveHosts()).
+ */
+void ScoreHostCandidates(const EmitContext& ctx,
+                         const std::vector<SurfaceElement>& elements,
+                         const std::vector<std::vector<int>>& elements_of_node,
+                         const std::vector<int>& nodes,
+                         int exclude_element,
+                         int entity,
+                         int c,
+                         const double centroid[3],
+                         HostCandidate& best) {
+    mfem::ParFiniteElementSpace& mfes =
+        const_cast<PeriodicSurface&>(ctx.surface).GetMultiplierSpace();
+    for (int node : nodes) {
+        for (int other : elements_of_node[node]) {
+            const SurfaceElement& f = elements[other];
+            if (other == exclude_element || f.entity != entity) {
+                continue;
+            }
+            for (int m = 0; m < mfem::Geometry::NumVerts[f.geom]; m++) {
+                if (NodeDropped(ctx.surface, f, m, c, ctx.mask, ctx.constrained_elsewhere)) {
+                    continue;
+                }
+                HostCandidate candidate;
+                candidate.found = true;
+                candidate.node = f.nodes[m];
+                for (int d = 0; d < 3; d++) {
+                    candidate.key[d] = ctx.surface.GetNodeCoordinate(candidate.node, d);
+                    const double dx = candidate.key[d] - centroid[d];
+                    candidate.distance2 += dx * dx;
+                }
+                if (candidate.BetterThan(best)) {
+                    candidate.row = mfes.GetGlobalTDofNumber(
+                        ctx.surface.GetMultiplierVDof(candidate.node, c));
+                    best = candidate;
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief Constraint rows of one non-mortar element, for every tied component
+ *
+ * @param tied             tied[c]: this element's face pair or edge group ties component c
+ * @param elements         The face or edge-segment list the element belongs to
+ * @param elements_of_node ElementsOfNode() of that list
+ */
+void EmitRows(EmitContext& ctx,
+              const SurfaceElement& e,
+              const std::vector<MortarPartner>& partners,
+              const ElementIntegrals& I,
+              const std::array<bool, 3>& tied,
+              const std::vector<SurfaceElement>& elements,
+              const std::vector<std::vector<int>>& elements_of_node,
+              int element_index,
+              bool is_face) {
+    const PeriodicSurface& surface = ctx.surface;
+    const int n = I.num_nodes;
+    mfem::DenseMatrix mass(n);
+    mfem::Vector lumped(n);
+    for (int k = 0; k < n; k++) {
+        lumped(k) = I.lumped[k];
+        for (int j = 0; j < n; j++) {
+            mass(k, j) = I.mass[k * MAX_DUAL_NODES + j];
+        }
+    }
+    const DualCoefficients A0 = ElementDualBasisCoefficients(mass, lumped);
+    const int key = 2 * element_index + (is_face ? 0 : 1);
+
+    for (int c = 0; c < 3; c++) {
+        if (!tied[c]) {
+            continue;
+        }
+        std::array<bool, MAX_DUAL_NODES> dropped = {false, false, false, false};
+        for (int k = 0; k < n; k++) {
+            dropped[k] = NodeDropped(surface, e, k, c, ctx.mask, ctx.constrained_elsewhere);
+        }
+        const DualCoefficients A = ModifiedDualBasisCoefficients(e.geom, A0, dropped);
+        if (std::all_of(dropped.begin(), dropped.begin() + n, [](bool d) {
+                return d;
+            })) {
+            // Every node is constrained at a lower level: extend the multiplier of a kept node of a
+            // neighbouring element (the host) onto this element as the constant 1, so the
+            // multipliers still sum to 1 here. Its row gets int_E 1 N_j = s_j in the (lower-level)
+            // columns of this element and int 1 N^+_l = sum_k B_kl in the mortar columns.
+            PendingExtension pe;
+            pe.element = element_index;
+            pe.is_face = is_face;
+            pe.entity = e.entity;
+            pe.component = c;
+            const int nv = mfem::Geometry::NumVerts[e.geom];
+            pe.vertices.assign(e.nodes.begin(), e.nodes.begin() + nv);
+            for (int d = 0; d < 3; d++) {
+                pe.centroid[d] = 0.0;
+                for (int k = 0; k < nv; k++) {
+                    pe.centroid[d] += surface.GetNodeCoordinate(e.nodes[k], d) / nv;
+                }
+            }
+            for (int j = 0; j < n; j++) {
+                pe.row_integral += I.lumped[j];
+                pe.columns.push_back({surface.GetVelocityTrueDof(e.nodes[j], c), -I.lumped[j]});
+            }
+            for (size_t p = 0; p < partners.size(); p++) {
+                for (int l = 0; l < I.partner_nodes[p]; l++) {
+                    double column = 0.0;
+                    for (int k = 0; k < n; k++) {
+                        column += I.coupling[p][k * MAX_DUAL_NODES + l];
+                    }
+                    pe.columns.push_back({partners[p].velocity_tdofs[l][c], column});
+                }
+            }
+            ScoreHostCandidates(ctx,
+                                elements,
+                                elements_of_node,
+                                pe.vertices,
+                                element_index,
+                                e.entity,
+                                c,
+                                pe.centroid,
+                                pe.best);
+            const bool shared = std::any_of(pe.vertices.begin(), pe.vertices.end(), [&](int v) {
+                return ctx.shared_node[v];
+            });
+            if (shared || !pe.best.found) {
+                // A closer candidate may be on a rank sharing a vertex (ResolveHosts)
+                ctx.pending.push_back(std::move(pe));
+                continue;
+            }
+            ctx.extended.insert(key);
+            const int row = surface.GetMultiplierVDof(pe.best.node, c);
+            ctx.row_activity_l(row) += 1.0;
+            ctx.row_integrals_l(row) += pe.row_integral;
+            for (const auto& [col, value] : pe.columns) {
+                ctx.entries.push_back({row, col, value});
+            }
+            continue;
+        }
+        for (int i = 0; i < n; i++) {
+            if (dropped[i]) {
+                continue;
+            }
+            const int row = surface.GetMultiplierVDof(e.nodes[i], c);
+            ctx.row_activity_l(row) += 1.0;
+            // W_i = (A s)_i, D_ij = (A M^E)_ij, A^m_il = (A B)_il
+            for (int k = 0; k < n; k++) {
+                ctx.row_integrals_l(row) += A[i * MAX_DUAL_NODES + k] * I.lumped[k];
+            }
+            for (int j = 0; j < n; j++) {
+                double D_ij = 0.0;
+                for (int k = 0; k < n; k++) {
+                    D_ij += A[i * MAX_DUAL_NODES + k] * I.mass[k * MAX_DUAL_NODES + j];
+                }
+                ctx.entries.push_back({row, surface.GetVelocityTrueDof(e.nodes[j], c), -D_ij});
+            }
+            for (size_t p = 0; p < partners.size(); p++) {
+                for (int l = 0; l < I.partner_nodes[p]; l++) {
+                    double Am_il = 0.0;
+                    for (int k = 0; k < n; k++) {
+                        Am_il += A[i * MAX_DUAL_NODES + k] * I.coupling[p][k * MAX_DUAL_NODES + l];
+                    }
+                    ctx.entries.push_back({row, partners[p].velocity_tdofs[l][c], Am_il});
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief Ranks that share each multiplier L-DOF (local "L-DOF" = this rank's copy of a node's DOF)
+ *
+ * From the multiplier space's group topology: a group is a set of ranks that hold the same nodes.
+ * Only local information, no communication.
+ */
+std::map<int, std::vector<int>> RanksOfSharedLDofs(mfem::ParFiniteElementSpace& mfes) {
     const mfem::GroupCommunicator& gcomm = mfes.GroupComm();
     const mfem::Table& group_ldofs = gcomm.GroupLDofTable();
     const mfem::GroupTopology& gtopo = gcomm.GetGroupTopology();
@@ -494,16 +489,50 @@ ResolveRemoteHosts(PeriodicSurface& surface,
             }
         }
     }
+    return ranks_of_ldof;
+}
 
-    // Requests: id, kind, entity, component, centroid, size, node count, node coordinates
+/**
+ * @brief Choose the hosts of the pending extensions across ranks (collective)
+ *
+ * Each pending element asks the ranks that share one of its vertices, sending its centroid and
+ * the global multiplier true DOFs (component 0) of its shared vertices, an exact key for the
+ * node on every rank. Each rank answers with its best candidate under the same rule
+ * (ScoreHostCandidates() from its copies of those vertices), and the asking rank keeps the best of
+ * its own candidate and the answers. The pending list is updated in place (PendingExtension::best).
+ *
+ * @return Whether any rank had a pending extension (the caller's collective branch)
+ */
+bool ResolveHosts(const EmitContext& ctx,
+                  const std::vector<SurfaceElement>& faces,
+                  const std::vector<SurfaceElement>& segments,
+                  const std::vector<std::vector<int>>& faces_of_node,
+                  const std::vector<std::vector<int>>& segments_of_node,
+                  const std::map<int, std::vector<int>>& ranks_of_ldof,
+                  std::vector<PendingExtension>& pending) {
+    PeriodicSurface& surface = const_cast<PeriodicSurface&>(ctx.surface);
+    mfem::ParFiniteElementSpace& mfes = surface.GetMultiplierSpace();
+    MPI_Comm comm = mfes.GetComm();
+    int any = pending.empty() ? 0 : 1;
+    MPI_Allreduce(MPI_IN_PLACE, &any, 1, MPI_INT, MPI_MAX, comm);
+    if (!any) {
+        return false;
+    }
+    auto node_key = [&](int node) {
+        return mfes.GetGlobalTDofNumber(surface.GetMultiplierVDof(node, 0));
+    };
+
+    // Requests: id, kind, entity, component, centroid, number of shared vertices, their keys
     std::map<int, std::vector<char>> requests;
     for (size_t id = 0; id < pending.size(); id++) {
         const PendingExtension& pe = pending[id];
         std::set<int> destinations;
-        for (int node : pe.nodes) {
+        std::vector<HYPRE_BigInt> shared_keys;
+        for (int node : pe.vertices) {
             const auto it = ranks_of_ldof.find(surface.GetMultiplierVDof(node, 0));
             if (it != ranks_of_ldof.end()) {
                 destinations.insert(it->second.begin(), it->second.end());
+                shared_keys.push_back(node_key(node));
             }
         }
         for (int rank : destinations) {
@@ -513,16 +542,25 @@ ResolveRemoteHosts(PeriodicSurface& surface,
             AppendToMessage(m, pe.entity);
             AppendToMessage(m, pe.component);
             AppendToMessage(m, pe.centroid, 3);
-            AppendToMessage(m, pe.size);
-            AppendToMessage(m, static_cast<int>(pe.nodes.size()));
-            for (int node : pe.nodes) {
-                AppendToMessage(m, surface.GetNodeCoordinates(node), 3);
+            AppendToMessage(m, static_cast<int>(shared_keys.size()));
+            for (HYPRE_BigInt k : shared_keys) {
+                AppendToMessage(m, k);
             }
         }
     }
     const auto received = SparseExchange(comm, requests);
 
-    // Answers: id, found, squared distance, tie (global velocity true DOF), host row
+    // This rank's shared nodes by key (built once per call)
+    std::map<HYPRE_BigInt, int> node_of_key;
+    if (!received.empty()) {
+        for (int node = 0; node < surface.GetNumNodes(); node++) {
+            if (ctx.shared_node[node]) {
+                node_of_key[node_key(node)] = node;
+            }
+        }
+    }
+
+    // Answers: id, found, squared distance, key, host row
     std::map<int, std::vector<char>> answers;
     for (const auto& [rank, message] : received) {
         MessageReader reader(message);
@@ -534,87 +572,47 @@ ResolveRemoteHosts(PeriodicSurface& surface,
             const int c = reader.Read<int>();
             double centroid[3];
             reader.Read(centroid, 3);
-            const double size = reader.Read<double>();
-            const int num_nodes = reader.Read<int>();
-            std::vector<double> coords(3 * num_nodes);
-            reader.Read(coords.data(), coords.size());
-            const auto& elements = is_face ? faces : segments;
-            const auto& elements_of_node = is_face ? faces_of_node : segments_of_node;
-            const double tol = 1.0e-8 * size;
-            int best = -1;
-            double best_dist = 0.0;
-            for (int node = 0; node < surface.GetNumNodes(); node++) {
-                bool shared = false;
-                for (int k = 0; k < num_nodes && !shared; k++) {
-                    shared = true;
-                    for (int d = 0; d < 3; d++) {
-                        shared = shared && std::abs(surface.GetNodeCoordinate(node, d) -
-                                                    coords[3 * k + d]) <= tol;
-                    }
-                }
-                if (!shared) {
-                    continue;
-                }
-                for (int other : elements_of_node[node]) {
-                    const SurfaceElement& f = elements[other];
-                    if (f.entity != entity) {
-                        continue;
-                    }
-                    for (int m = 0; m < mfem::Geometry::NumVerts[f.geom]; m++) {
-                        const int candidate = f.nodes[m];
-                        if (NodeDropped(surface, f, m, c, mask, constrained_elsewhere)) {
-                            continue;
-                        }
-                        double dist = 0.0;
-                        for (int d = 0; d < 3; d++) {
-                            const double dx = surface.GetNodeCoordinate(candidate, d) - centroid[d];
-                            dist += dx * dx;
-                        }
-                        const bool closer = best < 0 || dist < best_dist ||
-                                            (dist == best_dist &&
-                                             surface.GetVelocityTrueDof(candidate, c) <
-                                                 surface.GetVelocityTrueDof(best, c));
-                        if (closer) {
-                            best = candidate;
-                            best_dist = dist;
-                        }
-                    }
+            const int num_keys = reader.Read<int>();
+            std::vector<int> nodes;
+            for (int k = 0; k < num_keys; k++) {
+                const auto it = node_of_key.find(reader.Read<HYPRE_BigInt>());
+                if (it != node_of_key.end()) {
+                    nodes.push_back(it->second);
                 }
             }
+            HostCandidate best;
+            ScoreHostCandidates(ctx,
+                                is_face ? faces : segments,
+                                is_face ? faces_of_node : segments_of_node,
+                                nodes,
+                                -1, // the asking element lives on the asking rank only
+                                entity,
+                                c,
+                                centroid,
+                                best);
             AppendToMessage(out, id);
-            AppendToMessage(out, static_cast<int>(best >= 0));
-            AppendToMessage(out, best_dist);
-            const HYPRE_BigInt tie = best >= 0 ? surface.GetVelocityTrueDof(best, c) : 0;
-            const HYPRE_BigInt row = best >= 0 ? mfes.GetGlobalTDofNumber(
-                                                     surface.GetMultiplierVDof(best, c))
-                                               : -1;
-            AppendToMessage(out, tie);
-            AppendToMessage(out, row);
+            AppendToMessage(out, static_cast<int>(best.found));
+            AppendToMessage(out, best.distance2);
+            AppendToMessage(out, best.key.data(), 3);
+            AppendToMessage(out, best.row);
         }
     }
     const auto replies = SparseExchange(comm, answers);
-    std::vector<double> best_dist(pending.size(), 0.0);
-    std::vector<HYPRE_BigInt> best_tie(pending.size(), 0);
     for (const auto& [rank, message] : replies) {
         MessageReader reader(message);
         while (!reader.AtEnd()) {
+            HostCandidate answer;
             const int id = reader.Read<int>();
-            const bool found = reader.Read<int>() != 0;
-            const double dist = reader.Read<double>();
-            const HYPRE_BigInt tie = reader.Read<HYPRE_BigInt>();
-            const HYPRE_BigInt row = reader.Read<HYPRE_BigInt>();
-            if (!found) {
-                continue;
-            }
-            if (hosts[id] < 0 || dist < best_dist[id] ||
-                (dist == best_dist[id] && tie < best_tie[id])) {
-                hosts[id] = row;
-                best_dist[id] = dist;
-                best_tie[id] = tie;
+            answer.found = reader.Read<int>() != 0;
+            answer.distance2 = reader.Read<double>();
+            reader.Read(answer.key.data(), 3);
+            answer.row = reader.Read<HYPRE_BigInt>();
+            if (answer.BetterThan(pending[id].best)) {
+                pending[id].best = answer;
             }
         }
     }
-    return hosts;
+    return true;
 }
 
 } // namespace
@@ -652,14 +650,28 @@ AssembleMortarConstraints(PeriodicSurface& surface,
     mfem::Vector row_integrals_l(num_rows_l), row_activity_l(num_rows_l);
     row_integrals_l = 0.0;
     row_activity_l = 0.0;
-    int num_extended = 0, num_without_multiplier = 0;
     std::vector<Entry> entries;
     std::vector<PendingExtension> pending;
+    std::set<int> extended;
 
     const auto& faces = surface.GetFaceElements();
     const auto& segments = surface.GetEdgeSegments();
     const auto faces_of_node = ElementsOfNode(surface, faces);
     const auto segments_of_node = ElementsOfNode(surface, segments);
+    const auto ranks_of_ldof = RanksOfSharedLDofs(multiplier_fes);
+    std::vector<bool> shared_node(surface.GetNumNodes(), false);
+    for (int node = 0; node < surface.GetNumNodes(); node++) {
+        shared_node[node] = ranks_of_ldof.count(surface.GetMultiplierVDof(node, 0)) > 0;
+    }
+    EmitContext ctx{surface,
+                    mask,
+                    constrained_elsewhere,
+                    shared_node,
+                    entries,
+                    row_integrals_l,
+                    row_activity_l,
+                    pending,
+                    extended};
     for (size_t i = 0; i < faces.size(); i++) {
         const SurfaceElement& e = faces[i];
         const int axis = e.entity / 2;
@@ -667,30 +679,15 @@ AssembleMortarConstraints(PeriodicSurface& surface,
             !(mask.face_pair[axis][0] || mask.face_pair[axis][1] || mask.face_pair[axis][2])) {
             continue; // mortar side, or a face pair that ties nothing
         }
-        EmitRows(
-            surface,
-            e,
-            pairing.face_partners[i],
-            integrals.faces[i],
-            mask.face_pair[axis],
-            mask,
-            entries,
-            row_integrals_l,
-            row_activity_l,
-            [&](int c) {
-                return FindHostNode(surface,
-                                    faces,
-                                    faces_of_node,
-                                    static_cast<int>(i),
-                                    c,
-                                    mask,
-                                    constrained_elsewhere);
-            },
-            constrained_elsewhere,
-            static_cast<int>(i),
-            true,
-            pending,
-            num_extended);
+        EmitRows(ctx,
+                 e,
+                 pairing.face_partners[i],
+                 integrals.faces[i],
+                 mask.face_pair[axis],
+                 faces,
+                 faces_of_node,
+                 static_cast<int>(i),
+                 true);
     }
     for (size_t i = 0; i < segments.size(); i++) {
         const SurfaceElement& s = segments[i];
@@ -700,41 +697,20 @@ AssembleMortarConstraints(PeriodicSurface& surface,
         if (s.entity % 4 == 0 || !(tied[0] || tied[1] || tied[2])) {
             continue; // reference edge, or an edge group that ties nothing
         }
-        EmitRows(
-            surface,
-            s,
-            pairing.edge_partners[i],
-            integrals.edges[i],
-            tied,
-            mask,
-            entries,
-            row_integrals_l,
-            row_activity_l,
-            [&](int c) {
-                return FindHostNode(surface,
-                                    segments,
-                                    segments_of_node,
-                                    static_cast<int>(i),
-                                    c,
-                                    mask,
-                                    constrained_elsewhere);
-            },
-            constrained_elsewhere,
-            static_cast<int>(i),
-            false,
-            pending,
-            num_extended);
+        EmitRows(ctx,
+                 s,
+                 pairing.edge_partners[i],
+                 integrals.edges[i],
+                 tied,
+                 segments,
+                 segments_of_node,
+                 static_cast<int>(i),
+                 false);
     }
 
-    // Elements whose host lives on a neighbour rank
-    std::vector<HYPRE_BigInt> remote_rows = ResolveRemoteHosts(surface,
-                                                               faces,
-                                                               segments,
-                                                               faces_of_node,
-                                                               segments_of_node,
-                                                               mask,
-                                                               constrained_elsewhere,
-                                                               pending);
+    // Extensions whose host may be on another rank
+    const bool any_pending = ResolveHosts(
+        ctx, faces, segments, faces_of_node, segments_of_node, ranks_of_ldof, pending);
 
     // Local CSR, rows = multiplier L-DOFs, duplicate (row, col) entries summed
     std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
@@ -776,22 +752,22 @@ AssembleMortarConstraints(PeriodicSurface& surface,
     result.row_activity.SetSize(multiplier_fes.GetTrueVSize());
     P_lambda->MultTranspose(row_activity_l, result.row_activity);
 
-    // Extensions hosted on another rank: their rows go to the host's multiplier true DOF, owned
-    // anywhere. Q holds them in local rows k, T^T (k -> host row) moves them, C += T Q; the
-    // row integrals and activities follow the same map. Collective only when some rank has one.
-    int any_remote = pending.empty() ? 0 : 1;
-    MPI_Allreduce(MPI_IN_PLACE, &any_remote, 1, MPI_INT, MPI_MAX, multiplier_fes.GetComm());
-    std::set<int> extended_elements, unhosted_elements;
-    if (any_remote) {
+    // Pending extensions: their rows go to the host's multiplier true DOF, owned by any rank. This
+    // rank cannot write into a row another rank owns, so it builds a matrix Q with one row k per
+    // resolved extension (k numbered across ranks), T^T (k -> host row) moves those rows to their
+    // owners through hypre's product, and C += T Q. Q may hold a column twice in a row (one mortar
+    // node in two partners); the product sums them. The row integrals and activities follow T.
+    std::set<int> unhosted;
+    if (any_pending) {
         MPI_Comm comm = multiplier_fes.GetComm();
         std::vector<int> resolved;
         for (size_t k = 0; k < pending.size(); k++) {
             const int key = 2 * pending[k].element + (pending[k].is_face ? 0 : 1);
-            if (remote_rows[k] >= 0) {
+            if (pending[k].best.found) {
                 resolved.push_back(static_cast<int>(k));
-                extended_elements.insert(key);
+                extended.insert(key);
             } else {
-                unhosted_elements.insert(key);
+                unhosted.insert(key);
             }
         }
         const HYPRE_BigInt num_k = static_cast<HYPRE_BigInt>(resolved.size());
@@ -807,7 +783,7 @@ AssembleMortarConstraints(PeriodicSurface& surface,
         Ti[0] = Qi[0] = 0;
         for (int r = 0; r < static_cast<int>(num_k); r++) {
             const PendingExtension& pe = pending[resolved[r]];
-            Tj.push_back(remote_rows[resolved[r]]);
+            Tj.push_back(pe.best.row);
             Tv.push_back(1.0);
             Ti[r + 1] = r + 1;
             for (const auto& [col, value] : pe.columns) {
@@ -842,9 +818,9 @@ AssembleMortarConstraints(PeriodicSurface& surface,
         T->Mult(1.0, k_integrals, 1.0, result.row_integrals);
         T->Mult(1.0, k_activity, 1.0, result.row_activity);
     }
-    result.num_extended_elements = num_extended + static_cast<int>(extended_elements.size());
-    result.num_elements_without_multiplier = num_without_multiplier +
-                                             static_cast<int>(unhosted_elements.size());
+    // Per element, once (an element may be extended in several components)
+    result.num_extended_elements = static_cast<int>(extended.size());
+    result.num_elements_without_multiplier = static_cast<int>(unhosted.size());
     return result;
 }
 

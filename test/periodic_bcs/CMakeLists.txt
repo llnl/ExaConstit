@@ -88,6 +88,10 @@ endforeach()
 #   periodic_partial  the same box periodic in x and y, BCs.velocity_bcs on the z faces
 #   periodic_mask_change fully periodic for 2 steps, then x and y only (constraint rebuilt mid-run)
 #   periodic_retry    automatic time stepping with failing steps retried at a smaller dt
+#   Derived decks, against the same references (the same Newton steps): every deck above runs the
+#   default condensed formulation (theory manual §14.7); *_saddle the saddle-point one; *_cg CG,
+#   *_block CG with node-block Jacobi, *_pa_cg partial assembly; periodic_voce_amgf AMGF on the
+#   saddle-point formulation (MFEM with SuperLU_DIST only)
 # Also, per deck, the average deformation gradient of the periodic columns against
 # (I + dt Lbar)^n, exact for any material (check_average_deformation.py)
 # The average stress must match between the rank counts and the stored reference
@@ -103,13 +107,53 @@ if(Python3_Interpreter_FOUND)
             list(APPEND _pv_rank_counts ${_np})
         endif()
     endforeach()
-    foreach(_deck periodic_voce_ea periodic_voce_full periodic_partial periodic_mask_change
-                  periodic_retry)
+    # Derived decks: the same Newton steps with another solver path, so the same reference.
+    # Periodic runs default to the condensed formulation (theory manual §14.7); the _saddle decks
+    # solve the saddle-point system with the multipliers instead.
+    set(_saddle "[Solvers.Krylov]\n        periodic_formulation = \"SADDLE_POINT\"")
+    set(_src_periodic_voce_ea_saddle periodic_voce_ea)
+    set(_edit_periodic_voce_ea_saddle "[Solvers.Krylov]" "${_saddle}")
+    set(_src_periodic_voce_ea_cg periodic_voce_ea)
+    set(_edit_periodic_voce_ea_cg "solver = \"MINRES\"" "solver = \"CG\"")
+    set(_src_periodic_voce_ea_block periodic_voce_ea)
+    set(_edit_periodic_voce_ea_block "solver = \"MINRES\"" "solver = \"CG\""
+                                     "preconditioner = \"JACOBI\"" "preconditioner = \"BLOCK_JACOBI\"")
+    set(_src_periodic_voce_pa_cg periodic_voce_ea)
+    set(_edit_periodic_voce_pa_cg "solver = \"MINRES\"" "solver = \"CG\""
+                                  "assembly = \"EA\"" "assembly = \"PA\"")
+    set(_src_periodic_voce_full_saddle periodic_voce_full)
+    set(_edit_periodic_voce_full_saddle "[Solvers.Krylov]" "${_saddle}")
+    set(_src_periodic_voce_full_cg periodic_voce_full)
+    set(_edit_periodic_voce_full_cg "solver = \"GMRES\"" "solver = \"CG\"")
+    set(_src_periodic_mask_change_saddle periodic_mask_change)
+    set(_edit_periodic_mask_change_saddle "[Solvers.Krylov]" "${_saddle}")
+    set(_pv_decks periodic_voce_ea periodic_voce_full periodic_partial periodic_mask_change
+                  periodic_retry periodic_voce_ea_saddle periodic_voce_ea_cg periodic_voce_ea_block
+                  periodic_voce_pa_cg periodic_voce_full_saddle periodic_voce_full_cg
+                  periodic_mask_change_saddle)
+    if(MFEM_USE_SUPERLU)
+        # AMGF (saddle point) over many Newton iterations (SuperLU refactors, ordering kept)
+        set(_src_periodic_voce_amgf periodic_voce_full)
+        set(_edit_periodic_voce_amgf "preconditioner = \"AMG\"" "preconditioner = \"AMGF\""
+                                     "[Solvers.Krylov]" "${_saddle}")
+        list(APPEND _pv_decks periodic_voce_amgf)
+    endif()
+    foreach(_deck ${_pv_decks})
+        set(_src ${_deck})
+        if(DEFINED _src_${_deck})
+            set(_src ${_src_${_deck}})
+        endif()
         foreach(_np ${_pv_rank_counts})
             set(_run_dir ${CMAKE_CURRENT_BINARY_DIR}/${_deck}/np${_np})
             file(MAKE_DIRECTORY ${_run_dir})
-            configure_file(${CMAKE_CURRENT_SOURCE_DIR}/data/${_deck}.toml.in
-                           ${_run_dir}/${_deck}.toml @ONLY)
+            file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/${_src}.toml.in _text)
+            string(CONFIGURE "${_text}" _text @ONLY)
+            set(_edits ${_edit_${_deck}})
+            while(_edits)
+                list(POP_FRONT _edits _from _to)
+                string(REPLACE "${_from}" "${_to}" _text "${_text}")
+            endwhile()
+            file(WRITE ${_run_dir}/${_deck}.toml "${_text}")
             add_test(NAME              test_${_deck}_clean_np${_np}
                      COMMAND           ${CMAKE_COMMAND} -E rm -rf ${_run_dir}/results)
             set_tests_properties(test_${_deck}_clean_np${_np} PROPERTIES
@@ -123,16 +167,16 @@ if(Python3_Interpreter_FOUND)
                                  FIXTURES_SETUP    ${_deck}_np${_np})
             blt_add_test(NAME    test_${_deck}_reference_np${_np}
                          COMMAND ${_pv_compare} ${_run_dir}/results
-                                 ${CMAKE_CURRENT_SOURCE_DIR}/data/${_deck}_avg_stress.txt)
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/data/${_src}_avg_stress.txt)
             set_tests_properties(test_${_deck}_reference_np${_np} PROPERTIES
                                  FIXTURES_REQUIRED ${_deck}_np${_np})
             # x and y are periodic in every deck, z only in the fully periodic ones
             set(_columns 012)
-            if(_deck STREQUAL "periodic_partial" OR _deck STREQUAL "periodic_mask_change")
+            if(_src STREQUAL "periodic_partial" OR _src STREQUAL "periodic_mask_change")
                 set(_columns 01)
             endif()
             set(_dt 1.0)
-            if(_deck STREQUAL "periodic_retry")
+            if(_src STREQUAL "periodic_retry")
                 set(_dt auto) # each accepted step's dt from the time column
             endif()
             blt_add_test(NAME    test_${_deck}_average_F_np${_np}
@@ -154,13 +198,21 @@ if(Python3_Interpreter_FOUND)
 endif()
 
 # Option checks that must refuse a periodic run with a clear message (PASS_REGULAR_EXPRESSION; the
-# runs end with MPI_Abort): CG (the system is indefinite), the trust-region solver (no Jacobian
-# transpose yet), and a BCs.velocity_bcs entry that fixes a periodic component of a periodic face.
+# runs end with MPI_Abort): CG on the saddle-point formulation (indefinite), AMGF on the condensed
+# one (nothing to filter) or with element assembly, the trust-region solver (no Jacobian transpose yet), and a BCs.velocity_bcs entry that
+# fixes a periodic component of a periodic face.
 if(Python3_Interpreter_FOUND)
     set(EXACONSTIT_TEST_DATA_DIR ${CMAKE_SOURCE_DIR}/test/data)
     file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/periodic_voce_ea.toml.in _refuse_base)
     string(CONFIGURE "${_refuse_base}" _refuse_base @ONLY)
-    string(REPLACE "solver = \"MINRES\"" "solver = \"CG\"" _refuse_cg "${_refuse_base}")
+    string(REPLACE "solver = \"MINRES\"" "solver = \"CG\"" _refuse_cg_saddle "${_refuse_base}")
+    string(REPLACE "[Solvers.Krylov]" "[Solvers.Krylov]\n        periodic_formulation = \"SADDLE_POINT\""
+                   _refuse_cg_saddle "${_refuse_cg_saddle}")
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/periodic_voce_full.toml.in _refuse_cg_amgf)
+    string(CONFIGURE "${_refuse_cg_amgf}" _refuse_cg_amgf @ONLY)
+    string(REPLACE "solver = \"GMRES\"" "solver = \"CG\"" _refuse_cg_amgf "${_refuse_cg_amgf}")
+    string(REPLACE "preconditioner = \"AMG\"" "preconditioner = \"AMGF\""
+                   _refuse_cg_amgf "${_refuse_cg_amgf}")
     string(REPLACE "        iter = 25\n" "        iter = 25\n        nl_solver = \"TRDOG\"\n"
                    _refuse_trdog "${_refuse_base}")
     string(REPLACE "    [[BCs.velocity_gradient_bcs]]"
@@ -171,10 +223,18 @@ if(Python3_Interpreter_FOUND)
     string(REPLACE "essential_ids = [1, 2, 3, 4, 5, 6]\n        essential_comps = [7, 7, 7, 7, 7, 7]"
                    "essential_ids = [2, 3, 4, 5, 6]\n        essential_comps = [7, 7, 7, 7, 7]"
                    _refuse_velocity "${_refuse_velocity}")
-    set(_refuse_cg_regex "CG cannot solve it")
+    set(_refuse_cg_saddle_regex "saddle-point system is indefinite")
+    set(_refuse_cg_amgf_regex "AMGF preconditions the periodic saddle-point system")
+    string(REPLACE "preconditioner = \"JACOBI\"" "preconditioner = \"AMGF\""
+                   _refuse_amgf_ea "${_refuse_base}")
+    set(_refuse_amgf_ea_regex "AMGF preconditioner needs .FULL. assembly")
     set(_refuse_trdog_regex "trust-region \\(TRDOG\\)")
     set(_refuse_velocity_regex "which is periodic on that face")
-    foreach(_case cg trdog velocity)
+    set(_refuse_cases cg_saddle trdog velocity)
+    if(MFEM_USE_SUPERLU)
+        list(APPEND _refuse_cases cg_amgf amgf_ea) # without SuperLU, AMGF is refused for that
+    endif()
+    foreach(_case ${_refuse_cases})
         set(_dir ${CMAKE_CURRENT_BINARY_DIR}/periodic_refuse_${_case})
         file(MAKE_DIRECTORY ${_dir})
         file(WRITE ${_dir}/refuse.toml "${_refuse_${_case}}")

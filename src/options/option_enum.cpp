@@ -106,6 +106,19 @@ LinearSolverType string_to_linear_solver_type(const std::string& str) {
 }
 
 /**
+ * @brief Convert string to PeriodicFormulation enum
+ * @param str "CONDENSED" or "SADDLE_POINT"
+ * @return Corresponding PeriodicFormulation enum value
+ */
+PeriodicFormulation string_to_periodic_formulation(const std::string& str) {
+    static const std::map<std::string, PeriodicFormulation> mapping = {
+        {"CONDENSED", PeriodicFormulation::CONDENSED},
+        {"SADDLE_POINT", PeriodicFormulation::SADDLE_POINT}};
+
+    return string_to_enum(str, mapping, PeriodicFormulation::NOTYPE, "periodic formulation");
+}
+
+/**
  * @brief Convert string to NonlinearSolverType enum
  * @param str String representation of nonlinear solver type ("NR", "NRLS", "TRDOG")
  * @return Corresponding NonlinearSolverType enum value

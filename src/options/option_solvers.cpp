@@ -60,6 +60,11 @@ LinearSolverOptions LinearSolverOptions::from_toml(const toml::value& toml_input
                                                            : toml::get<double>(value);
     }
 
+    if (toml_input.contains("periodic_formulation")) {
+        options.periodic_formulation = string_to_periodic_formulation(
+            toml::find<std::string>(toml_input, "periodic_formulation"));
+    }
+
     if (toml_input.contains("abs_tol")) {
         options.abs_tol = toml::find<double>(toml_input, "abs_tol");
     }
@@ -244,7 +249,7 @@ bool LinearSolverOptions::validate() const {
 
     if (preconditioner == PreconditionerType::NOTYPE) {
         WARNING_0_OPT("Error: LinearSolver table did not provide a valid preconditioner type "
-                      "(JACOBI, AMG, ILU, L1GS, CHEBYSHEV)");
+                      "(JACOBI, BLOCK_JACOBI, AMG, ILU, L1GS, CHEBYSHEV, AMGF)");
         return false;
     }
 
@@ -397,6 +402,14 @@ bool SolverOptions::validate() {
 
     if (ea_node_blocks && assembly != AssemblyType::EA) {
         WARNING_0_OPT("Solver table: ea_node_blocks only applies to `EA` assembly: it is ignored");
+    }
+
+    // AMGF is never downgraded silently: a periodic run asked for it on purpose
+    if (linear_solver.preconditioner == PreconditionerType::AMGF &&
+        (assembly != AssemblyType::FULL || rtmodel == RTModel::GPU)) {
+        WARNING_0_OPT("Error: the AMGF preconditioner needs `FULL` assembly and a CPU rtmodel "
+                      "(its subspace solve, SuperLU_DIST, runs on the host)");
+        return false;
     }
 
     if (!preconditioner_allowed(assembly, rtmodel, linear_solver.preconditioner)) {

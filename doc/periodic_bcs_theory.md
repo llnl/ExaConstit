@@ -218,6 +218,7 @@ relevant pair is C versus D, and the choice is D (§5.2).
 | Path B | AMGF on the dual Schur complement | documented alternative |
 | Path C | block-triangular preconditioner | documented alternative |
 | **Path D** | augmented Lagrangian + AMGF on $K_\gamma$ | **performance target** |
+| **Path E** | condensation of the non-mortar velocities, any Krylov solver on an SPD system (§14.7) | **default** |
 
 ### The transfer-argument chain (§3.6)
 
@@ -2501,7 +2502,8 @@ $$
 =-\begin{bmatrix}R^{(n)}+K_{\text{full}}\,\delta_F+C_e^T\lambda^{(n)}\\ C(v^{(n)}+\delta_F)-g^{(n+1)}\end{bmatrix}.
 \tag{13.2c}
 $$
-The code (`SystemDriver::SolveInit`) solves this system for the negated increments: it
+The code (`SolvePeriodicWarmStart`, called from `SystemDriver::SolveInit`) solves this system
+for the negated increments: it
 uses ExaConstit's sign convention, with the right-hand side unnegated. It then sets
 $v=v^{(n)}-(\ldots)$ and $\lambda=\lambda^{(n)}-(\ldots)$. The corner entries get their new
 values in the following velocity update.
@@ -2628,7 +2630,9 @@ The augmentation fixes the multiplier (Schur) block; AMG-with-filtering (AMGF) f
 the conditioning of the stiffness block near the constraint boundary. AMGF
 (Petrides et al. 2025) augments a standard algebraic-multigrid V-cycle with an *exact
 direct solve on a small problematic subspace* — here, the displacement DOFs adjacent to
-the periodicity boundary, typically 1–5% of $n_u$. Let $\Pi_{\text{sub}}$ be the
+the periodicity boundary. In ExaConstit the subspace is every velocity DOF the constraint
+couples (the box surface), about $6/n$ of $n_u$ on an $n^3$ hex mesh (45 % at $n=10$, 5 %
+only from $n\approx120$). Let $\Pi_{\text{sub}}$ be the
 Boolean operator that injects that subspace (a tall matrix with one unit entry per
 subspace DOF). The filtered subspace operator $\Pi_{\text{sub}}^TA\,\Pi_{\text{sub}}$ is
 just the *principal submatrix* of $A$ on those DOFs (for the augmented block,
@@ -2641,8 +2645,11 @@ solve, so only the bulk AMG quality enters $\beta$, and the troublesome
 boundary-adjacent modes no longer pollute the bound. The direct solve on the small
 subspace uses a sparse direct solver; the chosen backend is the native parallel direct
 solver wrapping SuperLU_DIST. (MUMPS is rejected for lack of GPU support; STRUMPACK is
-the documented backup.) The subspace factorization is computed once per Newton step and
-reused across all the step's Krylov iterations, so its cost amortizes.
+the documented backup.) The subspace factorization is computed once per Newton iteration
+(the matrix changes with the tangent) and reused across that iteration's Krylov iterations;
+its column ordering is kept while the sparsity pattern does not change. Without ParMETIS,
+SuperLU_DIST gathers the subspace pattern on every rank to order it, which makes the direct
+solve the part that scales worst (phase 6 measurements).
 
 ExaConstit pursues two of the four integration paths tabulated in §0.2. **Path A** —
 AMGF on $K$ — is the lower-risk infrastructure step: it tests whether the stiffness
@@ -2671,7 +2678,9 @@ informs AMG of the three-component system structure (so it coarsens node-wise), 
 conservative strength-of-connection threshold, and combines an $\ell_1$-symmetric
 Gauss–Seidel smoother with a Schwarz smoother on the finest levels — a combination that
 converges across the whole plastic deformation history. AMGF *wraps* this configuration
-unchanged; it does not modify the bulk-AMG tuning.
+unchanged; it does not modify the bulk-AMG tuning. (ExaConstit currently uses only the
+first of these, MFEM's systems options with the velocity's component map; the smoother
+choices are the prototype's and are not set by either AMG path.)
 
 ## §14.5 The residual-imbalance problem and block scaling
 
@@ -2712,7 +2721,8 @@ current design; they are signposts.
   (Wiesner et al. 2021). This is the most directly relevant alternative and would be the
   first place to look if the block approach proved inadequate.
 - **DOF-condensation approaches** that eliminate the multiplier locally before solving,
-  recently developed for contact saddle systems (Duan, An & Mo 2024a, 2024b).
+  recently developed for contact saddle systems (Duan, An & Mo 2024a, 2024b). ExaConstit
+  now uses the classical dual-mortar form of this idea by default (§14.7).
 - **Domain-decomposition / substructuring solvers** — FETI-DP (Farhat et al. 2001) and
   balancing domain decomposition / BDD (Mandel 1993) — and the robust-coarse-space
   technology that supports them for heterogeneous PDE systems (Spillane et al. 2014).
@@ -2734,6 +2744,144 @@ none is used inline in the current formulation.
 > (2000). Mortar-contact saddle-AMG and condensation alternatives: Wiesner et al.
 > (2021); Duan, An & Mo (2024a, 2024b). Substructuring: Farhat et al. (2001); Mandel
 > (1993); Spillane et al. (2014).
+
+## §14.7 Condensation of the non-mortar velocities (the default solver path)
+
+The augmented-Lagrangian route of §14.1–§14.3 needs an assembled stiffness matrix: AMG,
+AMGF and the $K_\gamma$ product all act on a `HypreParMatrix`. With element or partial
+assembly (EA / PA, ExaConstit's GPU path) the only preconditioner is the diagonal of
+$K$, and a diagonal preconditioner on the indefinite system (13.1) does not converge on
+realistic polycrystals: on a $10^3$-element, 1000-grain RVE every linear solve hits the
+iteration cap for every $\gamma$ (phase 6 study). A Jacobi-preconditioned CG solve on the
+same mesh *without* periodicity converges. This section turns the periodic system back
+into that kind of problem. The idea is old: with a dual basis, the constraint can be
+solved locally for the non-mortar side, and the multipliers drop out of the solve
+(Wohlmuth 2000; Popp, Gee & Wall 2009 do the same for dual-mortar contact). In linear
+algebra terms it is the null-space method for saddle-point systems (Benzi, Golub & Liesen
+2005, §6).
+
+**What "solving the constraint for the non-mortar side" means.** Every constraint row
+belongs to one node of a non-mortar face (or non-reference box edge) and one velocity
+component: it is the multiplier of that node. Call the velocity DOF at the same node and
+component the row's **slave DOF**, and collect them in the set $S$ (one per row, all
+distinct). All other velocity DOFs, including the mortar side, the corners and every
+interior node, form the set $R$. Order the columns of $C$ (with the essential columns
+removed, the matrix the code calls $C_e$) as $[\,C_S\;\;C_R\,]$. The square block $C_S$
+holds each row's coefficients on the slave DOFs:
+
+- its diagonal is $-D_{ii}=-\int\tilde M_i N_i$, the dual-basis entry of the row's own
+  node, which is positive (§7);
+- its only other entries come from rows of a higher level of the hierarchy reaching a
+  slave DOF of a lower level. A face row of $x^-$ touches, through $A^m$ and through the
+  dropped perimeter nodes of $D$, the nodes on a non-reference box edge, which are the
+  slave DOFs of edge rows. Edge rows reach only the reference edge and the corners, and
+  neither has slave DOFs.
+
+So $C_S=-D_S(I-N)$ with $D_S$ diagonal and $N=D_S^{-1}O$ (where $O$ holds those
+off-diagonal entries) **nilpotent**: a slave DOF is reached only from a strictly higher
+level, so $N^2=0$ for the face/edge/corner hierarchy (the code builds the series until
+$N^k=0$ and stops with an error past $k=3$). Hence, exactly,
+$$
+C_S^{-1}=-(I+N+N^2)\,D_S^{-1},
+\tag{14.7}
+$$
+a sparse matrix with the sparsity of $C$ on the box surface. Nothing global is inverted.
+
+**The null-space basis.** Let $E_S$ inject the multiplier space into the slave DOFs
+($E_S e_r=e_{s(r)}$, an $n_u\times n_\lambda$ Boolean matrix) and define
+$$
+Q=E_S\,C_S^{-1},\qquad Z=I-Q\,C_e .
+\tag{14.8}
+$$
+Three properties follow in one line each:
+- $C_eQ=C_S C_S^{-1}=I$, so $C_eZ=C_e-C_e=0$: every $Zw$ satisfies the homogeneous
+  constraint;
+- $Q$ writes only slave entries, so $(Zw)_R=w_R$: $Z$ keeps the $R$ entries;
+- $Z E_S=E_S-QC_S=0$: $Z$ ignores the slave entries of $w$.
+
+In words, $Zw$ takes the $R$ part of $w$ and fills in the slave DOFs so that periodicity
+holds. For matching meshes, the slave value is the mortar value
+(a copy); for non-matching meshes it is the mortar-side interpolation $D^{-1}A^m$.
+
+**The condensed Newton step.** ExaConstit's Newton solves $J\,d=r$ with
+$J=\begin{bmatrix}K_e&C_e^T\\C_e&0\end{bmatrix}$ and subtracts $d$ (§13.4). Write
+$d=(d_v,d_\lambda)$ and $r=(r_v,r_\lambda)$. Then:
+1. **Particular solution of the constraint:** $d_p=Q\,r_\lambda$, so $C_ed_p=r_\lambda$.
+2. **Condensed SPD system:** $d_v=d_p+Zw$ satisfies the constraint row for every $w$.
+   The rows of the equilibrium block that do not involve the multipliers are $Z^T(\cdot)$,
+   since $Z^TC_e^T=(C_eZ)^T=0$:
+   $$
+   \big(Z^TK_eZ+\Pi_S\Delta\big)\,w=Z^T\big(r_v-K_ed_p\big).
+   \tag{14.9}
+   $$
+   $Z^TK_eZ$ is zero on the slave rows and columns. $\Pi_S\Delta$ puts a positive diagonal
+   there ($\Delta=\operatorname{diag}K_e$ on $S$, so the scale matches the rest of the
+   matrix), and the right-hand side is zero there too, so $w_S=0$ and the term changes
+   nothing else. On $R$ the matrix is $K_e$ restricted to the periodic velocity fields, so
+   it is **symmetric positive definite** whenever $K_e$ is on those fields, so CG applies, as do
+GMRES, MINRES and BiCGSTAB (ExaConstit offers all of them with
+`periodic_formulation = "CONDENSED"`, the default).
+   Essential DOFs have no column in $C_e$, so $Ze_j=e_j$ for them and their identity rows
+   of $K_e$ survive unchanged.
+3. **Velocity:** $d_v=d_p+Zw$.
+4. **Multipliers** from the slave rows of the equilibrium block,
+   $E_S^T(K_ed_v+C_e^Td_\lambda)=E_S^Tr_v$:
+   $$
+   d_\lambda=Q^T\big(r_v-K_ed_v\big).
+   \tag{14.10}
+   $$
+Steps 2 and 4 together are the whole equilibrium block, because $[\,Z\;\;E_S\,]$ spans
+the velocity space. The step is therefore the *exact* solution of (13.1) up to the CG
+tolerance, and the Newton iteration, the warm start (13.2c), the multiplier carry-over
+and the stress recovery from $\lambda$ are unchanged. One difference is useful: the
+constraint row $C_ed_v=r_\lambda$ holds to round-off whatever the CG tolerance, because
+CG only chooses $w$.
+
+**Cost and preconditioning.** The vectors in (14.9) have the size of the velocity, with
+the usual ordering, so ExaConstit's preconditioners take them as they are.
+- *Full assembly:* $Z$ is assembled once per constraint change (two sparse products of
+  surface-sized matrices plus an identity), and $Z^TK_eZ$ is one hypre RAP product per
+  Newton iteration. Every preconditioner (AMG with the systems options, ILU, L1GS,
+  Chebyshev, Jacobi) applies to it; there is no multiplier block, augmentation or AMGF.
+  The RAP adds fill only where a mortar node meets its slave images' neighbours, on the
+  box surface.
+- *EA and PA:* $Z$ is applied in factored form,
+  $Zx=x-Q(C_ex)$ and $Z^Tx=x-C_e^T(Q^Tx)$, so each CG iteration costs one $K_e$ product
+  plus four sparse products on the surface. The Jacobi preconditioner uses
+  $$
+  \operatorname{diag}(Z^TK_eZ)\approx (Z\circ Z)^T\operatorname{diag}K_e ,
+  \tag{14.11}
+  $$
+  where $Z\circ Z$ squares each entry. This is exact except for the products
+  $2Z_{aj}Z_{bj}(K_e)_{ab}$ of two slave DOFs $a\ne b$ fed by the same column $j$ that
+  share an element. Those arise only on non-matching faces, where one mortar node feeds
+  several neighbouring non-mortar nodes. It is an approximation inside a preconditioner,
+  so it changes the iteration count and not the answer. The nodal 3×3 block-Jacobi
+  preconditioner uses the node blocks of the condensed matrix in the same approximation,
+  $$
+  \tilde B_n = B_n + \sum_{m} D_{mn} B_m D_{mn},\qquad
+  D_{mn}=\operatorname{diag}_c Z_{(m,c),(n,c)} ,
+  $$
+  from the node blocks $B_m$ of $K_e$: each is symmetric positive definite, so the
+  preconditioner is too. The entry $(c,c+s)$ of all blocks at once is one sparse product
+  with $W_s=Z^T\circ(P_sZ^TP_s^T)$, where $P_s$ permutes component $c$ to $c+s$ within each
+  node (the components of a node live on one rank).
+
+**What it requires.** The slave DOF of every row must be distinct, not essential, and
+have a nonzero diagonal $D_{ii}$. The hierarchy of §12 guarantees all three: a node keeps
+its multiplier only where no lower level constrains it, the corners and the other BCs'
+DOFs drop their multipliers, and $D_{ii}>0$ for the dual basis. The code checks them at
+setup and stops with a message if one fails. The multiplier extension (an element whose
+nodes all dropped their multiplier, §12) adds entries to a *host* row on the dropped
+nodes. Those are lower-level DOFs, so the extension does not change the structure.
+
+**Communication.** $C_e$, $Q$ and $Z$ are `HypreParMatrix` objects with the velocity's
+row distribution. Their products exchange only the box-surface values that cross ranks,
+like a product with $C$, and a rank without boundary DOFs holds empty blocks.
+
+> **Sources.** Dual-basis condensation of the non-mortar side: Wohlmuth (2000); for
+> dual-mortar contact, Popp, Gee & Wall (2009). Null-space methods for saddle-point
+> systems: Benzi, Golub & Liesen (2005).
 
 ---
 

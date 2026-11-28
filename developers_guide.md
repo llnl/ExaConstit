@@ -63,11 +63,11 @@ For detailed installation instructions, refer to the build scripts in `scripts/i
 - **CHAI** (≥2025.12.x): (GPU-only) Performance portability framework
 - **BLT**: LLNL build system
 - **SNLS**: Nonlinear solver library
+- **Axom** (with Sidre, Conduit and HDF5): Checkpoint/restart support and the polygon clipping of periodic BCs; `-DAXOM_DIR=<axom install>/lib/cmake` (see `doc/restart.md`)
 
 **Optional Dependencies:**
 - **ADIOS2**: (MFEM-based) High-performance I/O for visualization
 - **Caliper**: Performance profiling
-- **Axom** (with Sidre, Conduit and HDF5): Checkpoint/restart support, enabled with `-DAXOM_DIR=<axom install>/lib/cmake` (see `doc/restart.md`)
 
 ### Basic Build Process
 ```bash
@@ -121,7 +121,9 @@ cmake .. \
   -DMFEM_USE_RAJA=ON \     # v2025.12.x+
   -DMFEM_USE_ADIOS2=ON \   # Optional: high-performance I/O
   -DMFEM_USE_CONDUIT=ON \  # Optional: Conduit visualization output; needs CONDUIT_DIR, HDF5_DIR
-  -DMFEM_USE_ZLIB=ON       # Optional: compressed mesh support
+  -DMFEM_USE_ZLIB=ON \     # Optional: compressed mesh support
+  -DMFEM_USE_SUPERLU=ON    # Optional: the AMGF preconditioner of periodic BCs; SuperLU_DIST
+                           # without ParMETIS works (AMGF orders with minimum degree)
 ```
 
 **Conduit**: MFEM's Conduit visualization output (`[Visualizations] conduit = true`) needs the fork commit that makes `ConduitDataCollection` compile with the fork's shared quadrature spaces and write ranks without elements (`[Claude] Build ConduitDataCollection again and let it write ranks without elements`); `74ded90191cacabfa294b974e7d69d11ea84d364` and `733857e0292c167f63702bff1c23a63d0ac7cf9e` predate it and do not compile with `MFEM_USE_CONDUIT=ON`. Conduit is optional for MFEM: without it, ExaConstit still builds, and runs skip `conduit = true` with a note.
@@ -252,8 +254,11 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`mortar_pairing.hpp/cpp`**, **`sparse_exchange.hpp/cpp`**: Opposite-face element pairs from a tile rendezvous with neighbour-only messages
 - **`plane_polygon.hpp/cpp`**, **`mortar_dual_basis.hpp/cpp`**: Overlap clipping (Axom) and dual multiplier bases
 - **`mortar_assembly.hpp/cpp`**, **`periodic_constraints.hpp/cpp`**: The constraint C v = g as a HypreParMatrix, corner pins, F_bar
-- **`constrained_mech_operator.hpp/cpp`**, **`saddle_point_preconditioner.hpp/cpp`**: The [v; lambda] residual, its Jacobian and preconditioner
-- **`block_vector_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why)
+- **`constrained_mech_operator.hpp/cpp`**, **`saddle_point_preconditioner.hpp/cpp`**: The [v; lambda] residual, its Jacobian and the saddle-point preconditioner (GMRES / MINRES)
+- **`periodic_condensation.hpp/cpp`**: The CG path: an exact Newton-step solve that condenses the non-mortar velocities (theory §14.7)
+- **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
+- **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
+- **`block_vector_utils.hpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why) and small hypre matrix kernels
 
 **Used by**: `SystemDriver` when `[Mesh] periodicity = true`
 
