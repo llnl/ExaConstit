@@ -1,0 +1,266 @@
+#include "periodic_bcs/periodic_constraints.hpp"
+
+#include "utilities/mechanics_log.hpp"
+
+#include <algorithm>
+
+#include "periodic_bcs/mortar_assembly.hpp"
+
+namespace exaconstit::periodic {
+
+namespace {
+
+/// Boolean matrix selecting the rows of a parallel vector space whose marker is set: one row per
+/// selected entry, rows numbered by a prefix sum over the ranks (collective)
+std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
+                                                   const mfem::Array<int>& selected_local,
+                                                   HYPRE_BigInt first_col,
+                                                   HYPRE_BigInt global_cols,
+                                                   HYPRE_BigInt* col_starts) {
+    const HYPRE_BigInt num_local = selected_local.Size();
+    HYPRE_BigInt end = 0, global_rows = 0;
+    MPI_Scan(&num_local, &end, 1, HYPRE_MPI_BIG_INT, MPI_SUM, comm);
+    MPI_Allreduce(&num_local, &global_rows, 1, HYPRE_MPI_BIG_INT, MPI_SUM, comm);
+    HYPRE_BigInt row_starts[2] = {end - num_local, end};
+    mfem::Array<int> I(static_cast<int>(num_local) + 1);
+    mfem::Array<HYPRE_BigInt> J(static_cast<int>(num_local));
+    mfem::Vector data(static_cast<int>(num_local));
+    for (int k = 0; k < num_local; k++) {
+        I[k] = k;
+        J[k] = first_col + selected_local[k];
+        data(k) = 1.0;
+    }
+    I[static_cast<int>(num_local)] = static_cast<int>(num_local);
+    return std::make_unique<mfem::HypreParMatrix>(comm,
+                                                  static_cast<int>(num_local),
+                                                  global_rows,
+                                                  global_cols,
+                                                  I.GetData(),
+                                                  J.GetData(),
+                                                  data.HostRead(),
+                                                  row_starts,
+                                                  col_starts);
+}
+
+} // namespace
+
+PeriodicConstraints::PeriodicConstraints(mfem::ParFiniteElementSpace& velocity_fes,
+                                         const mfem::ParGridFunction& ref_coords,
+                                         const PeriodicityMask& mask)
+    : m_velocity_fes(velocity_fes), m_ref_coords(ref_coords), m_mask(mask) {
+    CALI_CXX_MARK_SCOPE("periodic_constraints_setup");
+    MPI_Comm_dup(velocity_fes.GetComm(), &m_comm);
+    m_box = std::make_unique<PeriodicBox>(ref_coords);
+    m_surface = std::make_unique<PeriodicSurface>(*m_box, velocity_fes, ref_coords);
+    m_pairing = PairMortarElements(*m_box, *m_surface, m_comm);
+    m_integrals = std::make_unique<SurfaceIntegrals>(IntegrateSurface(*m_surface, m_pairing));
+    Assemble();
+}
+
+PeriodicConstraints::~PeriodicConstraints() {
+    MPI_Comm_free(&m_comm);
+}
+
+void PeriodicConstraints::SetMask(const PeriodicityMask& mask) {
+    m_mask = mask;
+    Assemble();
+}
+
+void PeriodicConstraints::SetOtherEssentialTrueDofs(const mfem::Array<int>& tdofs) {
+    m_other_essential_tdofs = tdofs;
+    Assemble();
+}
+
+void PeriodicConstraints::Assemble() {
+    CALI_CXX_MARK_SCOPE("periodic_constraints_assemble");
+    // Surface nodes fixed by the other BC tables: their true-DOF marker, prolongated to this rank's
+    // L-DOFs (so shared nodes are flagged on every rank that holds them)
+    std::vector<std::array<bool, 3>> constrained_elsewhere;
+    // Collective decision: every rank must take the same branch (the prolongation communicates)
+    int any_other = m_other_essential_tdofs.Size() > 0;
+    MPI_Allreduce(MPI_IN_PLACE, &any_other, 1, MPI_INT, MPI_MAX, m_comm);
+    if (any_other) {
+        mfem::Vector marker_t(m_velocity_fes.GetTrueVSize()), marker_l(m_velocity_fes.GetVSize());
+        marker_t = 0.0;
+        for (int t : m_other_essential_tdofs) {
+            marker_t(t) = 1.0;
+        }
+        m_velocity_fes.GetProlongationMatrix()->Mult(marker_t, marker_l);
+        marker_l.HostRead();
+        constrained_elsewhere.resize(m_surface->GetNumNodes());
+        for (int node = 0; node < m_surface->GetNumNodes(); node++) {
+            for (int c = 0; c < 3; c++) {
+                constrained_elsewhere[node][c] = marker_l(m_surface->GetVelocityVDof(node, c)) >
+                                                 0.5;
+            }
+        }
+    }
+    AssembledConstraints ac = AssembleMortarConstraints(
+        *m_surface, m_pairing, *m_integrals, m_velocity_fes, m_mask, constrained_elsewhere);
+    mfem::ParFiniteElementSpace& mfes = m_surface->GetMultiplierSpace();
+
+    // Keep the non-empty rows. Velocity component of each multiplier true DOF from the L-DOF maps.
+    mfem::Array<int> component_of_tdof(mfes.GetTrueVSize());
+    component_of_tdof = -1;
+    for (int node = 0; node < m_surface->GetNumNodes(); node++) {
+        for (int c = 0; c < 3; c++) {
+            const int t = mfes.GetLocalTDofNumber(m_surface->GetMultiplierVDof(node, c));
+            if (t >= 0) {
+                component_of_tdof[t] = c;
+            }
+        }
+    }
+    ac.row_activity.HostRead();
+    ac.row_integrals.HostRead();
+    mfem::Array<int> active;
+    for (int t = 0; t < mfes.GetTrueVSize(); t++) {
+        if (ac.row_activity(t) > 0.0) {
+            active.Append(t);
+        }
+    }
+    std::unique_ptr<mfem::HypreParMatrix> S = RowSelection(
+        m_comm, active, mfes.GetMyTDofOffset(), mfes.GlobalTrueVSize(), mfes.GetTrueDofOffsets());
+    m_C_e.reset(mfem::ParMult(S.get(), ac.C.get(), true));
+    m_row_tdofs = active;
+    m_row_integrals.SetSize(active.Size());
+    m_row_component.SetSize(active.Size());
+    for (int r = 0; r < active.Size(); r++) {
+        m_row_integrals(r) = ac.row_integrals(active[r]);
+        m_row_component[r] = component_of_tdof[active[r]];
+        MFEM_VERIFY(m_row_component[r] >= 0, "Constraint row without a velocity component");
+    }
+
+    // Corners: scan this rank's velocity nodes (the owner of a corner true DOF need not hold a
+    // boundary element at that corner, so the surface nodes are not enough).
+    m_ref_coords.HostRead();
+    m_corner_tdofs.SetSize(0);
+    for (auto& corner : m_reference_corner_vdofs) {
+        corner = {-1, -1, -1};
+    }
+    for (int node = 0; node < m_velocity_fes.GetNDofs(); node++) {
+        double X[3];
+        for (int c = 0; c < 3; c++) {
+            X[c] = m_ref_coords(m_velocity_fes.DofToVDof(node, c));
+        }
+        const BoxLocation loc = m_box->Locate(X);
+        if (loc.NumFaces() != 3) {
+            continue;
+        }
+        const int corner = PeriodicBox::CornerIndex(loc.side[0], loc.side[1], loc.side[2]);
+        // The anchor and the three corners one box length away from it along each axis
+        // 0: the anchor (corner 0); 1, 2, 3: the corners at +L_x, +L_y, +L_z (corners 1, 2, 4)
+        const int reference_of_corner[8] = {0, 1, 2, -1, 3, -1, -1, -1};
+        const int reference_index = reference_of_corner[corner];
+        for (int c = 0; c < 3; c++) {
+            const int vdof = m_velocity_fes.DofToVDof(node, c);
+            const int t = m_velocity_fes.GetLocalTDofNumber(vdof);
+            if (t < 0) {
+                continue; // counted by the owner
+            }
+            if (reference_index >= 0) {
+                m_reference_corner_vdofs[reference_index][c] = vdof;
+            }
+            if (m_mask.CornerPinned(corner, c)) {
+                m_corner_tdofs.Append(t);
+            }
+        }
+    }
+    m_corner_tdofs.Sort();
+    m_essential_tdofs = m_corner_tdofs;
+    m_essential_tdofs.Append(m_other_essential_tdofs);
+    m_essential_tdofs.Sort();
+    m_essential_tdofs.Unique();
+    m_reference_corner_vdof_list.SetSize(12);
+    for (int i = 0; i < 4; i++) {
+        for (int c = 0; c < 3; c++) {
+            m_reference_corner_vdof_list[3 * i + c] = m_reference_corner_vdofs[i][c];
+        }
+    }
+
+    // G_k = C X_k with all columns, then split C into C_e (corner columns removed) and C_c
+    // EliminateCols takes the list of local column (true DOF) indices, not a marker
+    m_C_c.reset(m_C_e->EliminateCols(m_essential_tdofs));
+    mfem::ParGridFunction Xk(&m_velocity_fes);
+    mfem::Vector Xk_true(m_velocity_fes.GetTrueVSize()), tmp(NumRows());
+    for (int k = 0; k < 3; k++) {
+        Xk.HostWrite();
+        for (int node = 0; node < m_velocity_fes.GetNDofs(); node++) {
+            // Relative to the box minimum: C kills constants, so G_k does not change, but large
+            // absolute coordinates would cost digits
+            const double x = m_ref_coords(m_velocity_fes.DofToVDof(node, k)) - m_box->GetLower(k);
+            for (int c = 0; c < 3; c++) {
+                Xk(m_velocity_fes.DofToVDof(node, c)) = x;
+            }
+        }
+        Xk.GetTrueDofs(Xk_true);
+        m_G[k].SetSize(NumRows());
+        m_G[k].UseDevice(true);
+        Mult(Xk_true, m_G[k]);
+    }
+
+    long long counts[2] = {ac.num_extended_elements, ac.num_elements_without_multiplier};
+    MPI_Allreduce(MPI_IN_PLACE, counts, 2, MPI_LONG_LONG, MPI_SUM, m_comm);
+    m_num_extended_elements = counts[0];
+    m_num_elements_without_multiplier = counts[1];
+    // Such an element would leave part of a face untested and make C depend on the partition (its
+    // host is searched on its own rank only). Refuse rather than give partition-dependent results.
+    MFEM_VERIFY(m_num_elements_without_multiplier == 0,
+                "Periodic BCs: " << m_num_elements_without_multiplier
+                                 << " boundary element(s) at a box edge or corner have every node "
+                                    "constrained at a lower level and no neighbouring element on "
+                                    "the same rank to take over their multiplier. Use a finer "
+                                    "boundary mesh, or a partition that keeps face corners whole "
+                                    "on a rank.");
+}
+
+void PeriodicConstraints::Mult(const mfem::Vector& v, mfem::Vector& Cv) const {
+    m_C_e->Mult(v, Cv);
+    m_C_c->Mult(1.0, v, 1.0, Cv);
+}
+
+void PeriodicConstraints::RightHandSide(const mfem::DenseMatrix& F_bar_dot, mfem::Vector& g) const {
+    g.SetSize(NumRows());
+    g.UseDevice(true);
+    double F[9];
+    for (int c = 0; c < 3; c++) {
+        for (int k = 0; k < 3; k++) {
+            F[3 * c + k] = F_bar_dot(c, k);
+        }
+    }
+    const auto G0 = m_G[0].Read();
+    const auto G1 = m_G[1].Read();
+    const auto G2 = m_G[2].Read();
+    const auto comp = m_row_component.Read();
+    auto out = g.Write();
+    mfem::forall(NumRows(), [=] MFEM_HOST_DEVICE(int r) {
+        const int c = comp[r];
+        out[r] = F[3 * c] * G0[r] + F[3 * c + 1] * G1[r] + F[3 * c + 2] * G2[r];
+    });
+}
+
+void PeriodicConstraints::MacroscopicDeformationGradient(
+    const mfem::ParGridFunction& current_coords, mfem::DenseMatrix& F_bar) const {
+    // x[corner][comp]: gathered on the device (12 values), summed over the owners of each corner
+    m_corner_values.SetSize(12);
+    m_corner_values.UseDevice(true);
+    {
+        const auto idx = m_reference_corner_vdof_list.Read();
+        const auto x = current_coords.Read();
+        auto out = m_corner_values.Write();
+        mfem::forall(12, [=] MFEM_HOST_DEVICE(int k) {
+            out[k] = idx[k] >= 0 ? x[idx[k]] : 0.0;
+        });
+    }
+    double x[12];
+    const double* h = m_corner_values.HostRead();
+    std::copy(h, h + 12, x);
+    MPI_Allreduce(MPI_IN_PLACE, x, 12, MPI_DOUBLE, MPI_SUM, m_comm);
+    F_bar.SetSize(3);
+    for (int k = 0; k < 3; k++) {
+        for (int c = 0; c < 3; c++) {
+            F_bar(c, k) = (x[3 * (k + 1) + c] - x[c]) / m_box->GetLength(k);
+        }
+    }
+}
+
+} // namespace exaconstit::periodic

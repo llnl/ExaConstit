@@ -34,6 +34,13 @@ set(EXACONSTIT_HEADERS
     postprocessing/postprocessing_hdf5_file.hpp
     periodic_bcs/periodic_box.hpp
     periodic_bcs/mortar_dual_basis.hpp
+    periodic_bcs/sparse_exchange.hpp
+    periodic_bcs/periodic_surface.hpp
+    periodic_bcs/mortar_pairing.hpp
+    periodic_bcs/plane_polygon.hpp
+    periodic_bcs/periodicity_mask.hpp
+    periodic_bcs/mortar_assembly.hpp
+    periodic_bcs/periodic_constraints.hpp
     sim_state/simulation_state.hpp
     sim_state/microstructure_hook.hpp
     sim_state/exa_sidre_parmesh.hpp
@@ -90,6 +97,12 @@ set(EXACONSTIT_SOURCES
     postprocessing/postprocessing_hdf5_file.cpp
     periodic_bcs/periodic_box.cpp
     periodic_bcs/mortar_dual_basis.cpp
+    periodic_bcs/sparse_exchange.cpp
+    periodic_bcs/periodic_surface.cpp
+    periodic_bcs/mortar_pairing.cpp
+    periodic_bcs/plane_polygon.cpp
+    periodic_bcs/mortar_assembly.cpp
+    periodic_bcs/periodic_constraints.cpp
     sim_state/simulation_state.cpp
     sim_state/microstructure_hook.cpp
     sim_state/exa_sidre_parmesh.cpp

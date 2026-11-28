@@ -1,0 +1,198 @@
+#pragma once
+
+#include "mfem.hpp"
+
+#include <memory>
+
+#include "periodic_bcs/mortar_assembly.hpp"
+#include "periodic_bcs/mortar_pairing.hpp"
+#include "periodic_bcs/periodic_box.hpp"
+#include "periodic_bcs/periodic_surface.hpp"
+#include "periodic_bcs/periodicity_mask.hpp"
+
+/**
+ * @file periodic_constraints.hpp
+ * @brief The periodic constraint \f$C v = g\f$ as the Newton solver uses it
+ *
+ * ExaConstit solves for the total velocity v (total-primal convention, theory manual
+ * `doc/periodic_bcs_theory.md`, §5.2). Periodicity enters as
+ * - essential conditions at the pinned corners: \f$v_c = \bar L (x_c - x_0)\f$, set by the existing
+ *   velocity-gradient boundary condition code on the corner true DOFs (GetCornerTrueDofs());
+ * - the weak periodicity constraint \f$C v = g\f$ on the remaining boundary, with one Lagrange
+ *   multiplier per row of C (§6, §13).
+ *
+ * The right-hand side is built from the tracked macroscopic state, never from the live boundary
+ * (§3.4, (3.8)):
+ * \f[
+ *     g = C\,(\dot{\bar F} X), \qquad \dot{\bar F} = \bar L \bar F ,
+ * \f]
+ * where \f$\dot{\bar F} X\f$ is the affine field evaluated at the reference nodes. Because C never
+ * couples different velocity components, \f$g_{(i,c)} = \sum_k \dot{\bar F}_{ck} G_{k,(i,c)}\f$
+ * with the three fixed vectors \f$G_k = C X_k\f$ (\f$X_k\f$: the reference coordinate k put in
+ * every component), computed once. \f$\bar F\f$ itself comes from the corners, which follow the
+ * affine motion exactly: column k of \f$\bar F\f$ is \f$(x_{c_k} - x_{c_0}) / L_k\f$, with
+ * \f$c_0\f$ the anchor corner and \f$c_k\f$ the corner one box length away along axis k (§3.1:
+ * exact, not integrated in time).
+ *
+ * The corner columns of C are known values during a Newton iteration, so the Jacobian uses
+ * \f$C_e\f$, C with those columns removed, while the residual \f$C v - g\f$ uses all columns:
+ * \f$C v = C_e v + C_c v\f$, with \f$C_c\f$ the small block of corner columns (§5.3, §13.4).
+ *
+ * Rows: one per multiplier that exists for the current PeriodicityMask (empty rows of the assembly
+ * are removed, so the multiplier block of the saddle-point system has no zero rows). A mask change
+ * (SetMask()) only recombines data known since setup: the pairing and the geometric integrals of
+ * every element are kept, so no quadrature or rendezvous is repeated; the rows are re-formed with
+ * the new drops and the parallel matrix is rebuilt.
+ *
+ * Memory per rank: the surface, the pairing and C, all proportional to this rank's share of the
+ * boundary; three multiplier-sized vectors G_k. Nothing global.
+ */
+
+namespace exaconstit::periodic {
+
+class PeriodicConstraints {
+public:
+    /**
+     * @brief Build the surface, pair the mortar elements and assemble C (collective)
+     *
+     * @param velocity_fes The velocity space (vector H1)
+     * @param ref_coords   Reference coordinates (SimulationState::GetRefCoords())
+     * @param mask         Active face pairs and components
+     */
+    PeriodicConstraints(mfem::ParFiniteElementSpace& velocity_fes,
+                        const mfem::ParGridFunction& ref_coords,
+                        const PeriodicityMask& mask = PeriodicityMask::Full());
+
+    ~PeriodicConstraints();
+
+    /// Change the active face pairs and components: re-assembles C (collective)
+    void SetMask(const PeriodicityMask& mask);
+
+    /**
+     * @brief Velocity true DOFs fixed by the other BC tables (`[[BCs.velocity_bcs]]`, ...)
+     *
+     * Partial periodicity can combine with ordinary essential BCs on the faces and components that
+     * are not periodic. Those DOFs are treated like a lower level of the hierarchy: they lose their
+     * multiplier, and their columns are removed from the Jacobian block like the corners'.
+     * Re-assembles C (collective).
+     *
+     * @param tdofs Local velocity true DOFs (the list ExaConstit's BC code produces)
+     */
+    void SetOtherEssentialTrueDofs(const mfem::Array<int>& tdofs);
+
+    /// All essential true DOFs the mechanics operator must eliminate: the pinned corners and the
+    /// other BCs' DOFs (sorted, unique)
+    const mfem::Array<int>& GetEssentialTrueDofs() const {
+        return m_essential_tdofs;
+    }
+
+    /// Multiplier-space true DOF of each constraint row of this rank (to carry lambda over mask
+    /// changes and restarts)
+    const mfem::Array<int>& GetRowTrueDofs() const {
+        return m_row_tdofs;
+    }
+
+    /// The current mask
+    const PeriodicityMask& GetMask() const {
+        return m_mask;
+    }
+
+    /// Box geometry
+    const PeriodicBox& GetBox() const {
+        return *m_box;
+    }
+
+    /// Number of constraint rows (multipliers) on this rank
+    int NumRows() const {
+        return m_C_e->Height();
+    }
+
+    /// C with the pinned corner columns removed (zeroed): the constraint block of the Jacobian
+    mfem::HypreParMatrix& GetJacobianBlock() const {
+        return *m_C_e;
+    }
+
+    /// Integral of each row's multiplier, \f$\int \tilde M_i\f$ (rows of this rank)
+    const mfem::Vector& GetRowIntegrals() const {
+        return m_row_integrals;
+    }
+
+    /// Velocity component of each row of this rank
+    const mfem::Array<int>& GetRowComponents() const {
+        return m_row_component;
+    }
+
+    /// Local velocity true DOFs pinned at the corners (essential true DOFs, §12.3)
+    const mfem::Array<int>& GetCornerTrueDofs() const {
+        return m_corner_tdofs;
+    }
+
+    /// \f$C v\f$ with all columns (corners included)
+    void Mult(const mfem::Vector& v, mfem::Vector& Cv) const;
+
+    /// \f$g = \sum_k \dot{\bar F}_{ck} G_k\f$ for the macroscopic rate \f$\dot{\bar F}\f$
+    /// (row-major 3x3)
+    void RightHandSide(const mfem::DenseMatrix& F_bar_dot, mfem::Vector& g) const;
+
+    /**
+     * @brief Exact macroscopic deformation gradient from the current corner positions (collective)
+     *
+     * @param current_coords Current nodal coordinates on the velocity space's nodes
+     * @param F_bar          Output 3x3
+     */
+    void MacroscopicDeformationGradient(const mfem::ParGridFunction& current_coords,
+                                        mfem::DenseMatrix& F_bar) const;
+
+    /// Non-mortar elements, over all ranks, whose every node is constrained at a lower level, and
+    /// that are covered by an extended neighbouring multiplier (reported at setup)
+    long long NumExtendedElements() const {
+        return m_num_extended_elements;
+    }
+
+    /// Such elements without a host on their rank: no multiplier tests their area (should be 0)
+    long long NumElementsWithoutMultiplier() const {
+        return m_num_elements_without_multiplier;
+    }
+
+private:
+    /// Assemble C for m_mask and build every derived quantity (collective)
+    void Assemble();
+
+    mfem::ParFiniteElementSpace& m_velocity_fes;
+    const mfem::ParGridFunction& m_ref_coords;
+    PeriodicityMask m_mask;
+    /// Communicator reserved for the setup exchanges
+    MPI_Comm m_comm;
+    std::unique_ptr<PeriodicBox> m_box;
+    std::unique_ptr<PeriodicSurface> m_surface;
+    /// Mortar partners; kept so that a mask change does not repeat the rendezvous
+    MortarPairing m_pairing;
+    /// Geometric integrals of the non-mortar elements; kept so that a mask change only recombines
+    std::unique_ptr<SurfaceIntegrals> m_integrals;
+    /// Constraint rows with the corner columns removed
+    std::unique_ptr<mfem::HypreParMatrix> m_C_e;
+    /// The corner columns of the constraint rows (C = C_e + C_c)
+    std::unique_ptr<mfem::HypreParMatrix> m_C_c;
+    /// Rows of C applied to the reference coordinate k in every component, k = 0, 1, 2
+    std::array<mfem::Vector, 3> m_G;
+    mfem::Vector m_row_integrals;
+    mfem::Array<int> m_row_component;
+    mfem::Array<int> m_corner_tdofs;
+    /// Velocity true DOFs of the other BC tables
+    mfem::Array<int> m_other_essential_tdofs;
+    /// m_corner_tdofs and m_other_essential_tdofs together
+    mfem::Array<int> m_essential_tdofs;
+    /// Multiplier true DOF of each constraint row
+    mfem::Array<int> m_row_tdofs;
+    /// Velocity L-DOFs of the four reference corners [corner][comp], -1 where not owned here,
+    /// in a device-readable array for the per-step gather
+    mfem::Array<int> m_reference_corner_vdof_list;
+    /// Velocity L-DOFs of the anchor corner and of the corners at +L_k (index [corner][comp]); -1
+    /// where the corner is not on this rank. Only the owner of the true DOF contributes.
+    std::array<std::array<int, 3>, 4> m_reference_corner_vdofs;
+    mutable mfem::Vector m_corner_values;
+    long long m_num_extended_elements = 0;
+    long long m_num_elements_without_multiplier = 0;
+};
+
+} // namespace exaconstit::periodic
