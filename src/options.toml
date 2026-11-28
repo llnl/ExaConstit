@@ -1489,6 +1489,10 @@ grain_file = "grains.txt"
     #     preconditioner is built from the augmented matrix K + gamma C^T S^-1 C
     #     (periodic_augmentation); "AMGF" (needs SuperLU_DIST) is available only
     #     here. "ILU", "CHEBYSHEV" and "JACOBI" stall on large polycrystals.
+    #   - With "AMG", periodic runs coarsen aggressively on the finest level and keep at
+    #     most two interpolation entries per row: the periodic coupling across the box
+    #     makes the usual hierarchy larger, and with these settings the run needs about
+    #     the memory of the same mesh without periodic BCs (more, cheaper iterations).
     #   - Not available yet: the TRDOG nonlinear solver and restarts.
     # Which faces / components are periodic: [[BCs.periodic_bcs]] (default: all).
     # periodicity = false
