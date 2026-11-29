@@ -8,6 +8,7 @@
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
 #include "periodic_bcs/hypre_matrix_utils.hpp"
+#include "periodic_bcs/rigid_mode_correction.hpp"
 
 namespace exaconstit::periodic {
 
@@ -261,6 +262,24 @@ void CondensedSaddlePointSolver::Setup() {
         m_jacobi = std::make_shared<MechOperatorJacobiSmoother>(
             m_diag_K, m_constraints.GetEssentialTrueDofs());
     }
+    {
+        // Rigid body modes on the DOFs the condensed solve changes: not the non-mortar DOFs
+        // (w is zero there) and not the essential ones (§14.8)
+        mfem::Vector select(num_v);
+        select.UseDevice(true);
+        {
+            const auto mask = m_nonmortar_mask.Read();
+            auto S = select.Write();
+            mfem::forall(num_v, [=] MFEM_HOST_DEVICE(int i) {
+                S[i] = 1.0 - mask[i];
+            });
+        }
+        select.SetSubVector(m_constraints.GetEssentialTrueDofs(), 0.0);
+        mfem::Vector coords;
+        m_constraints.GetReferenceCoordinates().GetTrueDofs(coords);
+        m_rigid = std::make_unique<RigidModeCorrection>(
+            GetComm(), RigidModeCorrection::RigidBodyModes(coords, select, m_by_vdim, GetComm()));
+    }
     m_built = true;
 }
 
@@ -426,7 +445,10 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
             m_A_full.reset(mfem::RAP(K_hypre, Z.get()));
         }
         AddNonmortarDiagonal();
-        m_krylov->SetPreconditioner(*m_prec);
+        // The rigid body modes around the user's preconditioner (§14.8); the Krylov solver's
+        // SetOperator() passes the condensed matrix on to both
+        m_rigid->SetPreconditioner(*m_prec);
+        m_krylov->SetPreconditioner(*m_rigid);
         m_krylov->SetOperator(*m_A_full);
     } else {
         if (m_node_blocks) {
@@ -453,7 +475,8 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
             m_jacobi->Setup(m_condensed_blocks);
         }
         m_A_operator.SetTangent(*m_K);
-        m_krylov->SetPreconditioner(*m_jacobi);
+        m_rigid->SetPreconditioner(*m_jacobi);
+        m_krylov->SetPreconditioner(*m_rigid);
         m_krylov->SetOperator(m_A_operator);
     }
 }

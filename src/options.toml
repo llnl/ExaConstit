@@ -769,6 +769,10 @@ grain_file = "grains.txt"
         # Periodic BCs: how each Newton step is solved (see [Mesh] periodicity):
         # "CONDENSED" (default; any solver, symmetric positive definite system) or
         # "SADDLE_POINT" (velocities and Lagrange multipliers together; not CG).
+        # CONDENSED always adds a coarse correction with the six rigid body modes around the
+        # chosen preconditioner: a periodic box is held against rigid motion only by its pinned
+        # corners, and the correction saves most of the Krylov iterations those modes cost
+        # (theory manual section 14.8). It needs no option.
         # periodic_formulation = "CONDENSED"
         
         # Output verbosity (0 = quiet, 1+ = show iterations)

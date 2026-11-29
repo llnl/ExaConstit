@@ -29,6 +29,14 @@ blt_add_test(NAME          test_plane_element_map
              COMMAND       exaconstit_tests --gtest_filter=PlaneElementMap.*
              NUM_MPI_TASKS 1)
 
+# Rigid-mode coarse correction of the condensed solve: symmetry, exactness on the modes, fewer CG
+# iterations to the same solution, independence of length unit and DOF ordering (suite
+# RigidModeCorrection; serial elastic cube pinned at three points)
+exaconstit_add_test_sources(test_rigid_mode_correction.cpp)
+blt_add_test(NAME          test_rigid_mode_correction
+             COMMAND       exaconstit_tests --gtest_filter=RigidModeCorrection.*
+             NUM_MPI_TASKS 1)
+
 # SparseExchange, the NBX message exchange of the setup rendezvous (suite SparseExchange)
 exaconstit_add_test_sources(test_sparse_exchange.cpp)
 foreach(_np 1 3 4)

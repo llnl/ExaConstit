@@ -2916,6 +2916,51 @@ products exchange only the box-surface values that cross ranks, like a product w
 > dual-mortar contact, Popp, Gee & Wall (2009). Null-space methods for saddle-point
 > systems: Benzi, Golub & Liesen (2005).
 
+## §14.8 Rigid-mode coarse correction of the condensed solve
+
+**The picture.** A non-periodic sample under the usual symmetry BCs is held against rigid motion
+by whole faces. A periodic box is held only by its pinned corners (§12): in a component that is
+not periodic, a translation or a rotation costs only the energy of the few pinned nodes. Those
+rigid body modes are near-null modes of the condensed matrix $A = Z^TK_eZ + \Pi_{\mathcal N}\Delta$.
+A point-wise preconditioner (Jacobi, block Jacobi) cannot represent a mode that spans the whole
+box, and AMG represents it only approximately, so the Krylov solver spends a large share of its
+iterations on a handful of modes. With periodicity in z only (uniaxial z loading, x and y free),
+the condensed Jacobi needed 2.2 times the iterations of the symmetry-BC run before this
+correction.
+
+**The correction.** With the columns of $T$ the six rigid body modes (three translations, three
+rotations about axes through the centroid), restricted to the DOFs the solve changes (not the
+non-mortar DOFs, where $w=0$, and not the essential ones) and normalized, the preconditioner $B$
+(AMG, Jacobi or block Jacobi) is replaced by the balanced form
+$$
+M = P + (I - PA)\,B\,(I - AP),\qquad P = T\,(T^TAT)^{+}\,T^T .
+\tag{14.8a}
+$$
+$P A$ is the $A$-orthogonal projection on $\operatorname{span}T$, so $M$ solves the problem exactly
+on that span and leaves $B$ to the $A$-orthogonal complement. For symmetric positive definite
+$A$ and $B$, $M$ is symmetric positive definite, and the effective condition number of $MA$ is
+not larger than that of $BA$ (Tang, Nabben, Vuik & Erlangga 2009): the correction cannot make the
+iteration worse. The
+pseudo-inverse drops directions of $\operatorname{span}T$ without energy (eigenvalues of the
+normalized $T^TAT$ below $10^{-12}$ of the largest). $AT$ is computed once per operator (every
+Newton iteration, from the current tangent), so an application costs one application of $B$,
+updates with the $2k$ stored vectors and two global reductions of $k\le 6$ values; no extra
+product with $A$.
+
+**Not the AMG rigid-body option of §14.4.** That option builds AMG's interpolation from the
+modes, frozen at setup, and hurt the Newton iteration once plastic flow starts. Here AMG is
+unchanged, and the coarse matrix $T^TAT$ is rebuilt from the current tangent at every Newton
+iteration. The modes are those of the reference configuration; any $T$ gives a correct
+preconditioner, the modes only decide how much it helps.
+
+**Effect** (30³ hexahedra, 1000-grain FCC RVE, periodicity in z, 4 ranks; local measurements):
+EA with Jacobi went from 1554 to 538 CG iterations per solve (the symmetry-BC run: 713), and the
+full-assembly AMG run from 60 to 50. The three translations alone gave 770 per solve with Jacobi,
+so the rotations matter too.
+
+> **Sources.** Deflated and balanced preconditioners: Nicolaides (1987); Mandel (1993); the
+> comparison of Tang, Nabben, Vuik & Erlangga (2009) shows the balanced form is the robust one.
+
 ---
 
 # §15. Consistency diagnostics and stress recovery
@@ -3358,6 +3403,16 @@ surveyed in §14.6 (those entries are included even though they are not used inl
   Krylov methods background (MINRES, GMRES, BiCGStab).
 - Trefethen, L. N. & Bau, D. (1997). *Numerical Linear Algebra*. SIAM. — Background on
   iterative methods and conditioning.
+- Nicolaides, R. A. (1987). Deflation of conjugate gradients with applications to boundary
+  value problems. *SIAM Journal on Numerical Analysis* 24(2), 355–365. DOI 10.1137/0724027. —
+  Deflation of near-null modes from CG (§14.8).
+- Mandel, J. (1993). Balancing domain decomposition. *Communications in Numerical Methods in
+  Engineering* 9(3), 233–241. DOI 10.1002/cnm.1640090307. — The balanced coarse correction
+  (14.8a).
+- Tang, J. M., Nabben, R., Vuik, C. & Erlangga, Y. A. (2009). Comparison of two-level
+  preconditioners derived from deflation, domain decomposition and multigrid methods.
+  *Journal of Scientific Computing* 39(3), 340–370. DOI 10.1007/s10915-009-9272-6. — Shows the
+  balanced form is robust and never worse than the one-level preconditioner (§14.8).
 - Xu, J. & Zikatanov, L. (2002). The method of alternating projections and the method
   of subspace corrections in Hilbert space. *Journal of the American Mathematical
   Society* 15(3), 573–597. — The subspace-correction framework underlying AMGF.

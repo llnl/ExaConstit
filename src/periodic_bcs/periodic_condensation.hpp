@@ -8,6 +8,7 @@
 
 #include "periodic_bcs/hypre_matrix_utils.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
+#include "periodic_bcs/rigid_mode_correction.hpp"
 
 /**
  * @file periodic_condensation.hpp
@@ -169,6 +170,8 @@ private:
     /// Full assembly: the user's preconditioner; EA / PA: m_jacobi
     std::shared_ptr<mfem::Solver> m_prec;
     std::shared_ptr<MechOperatorJacobiSmoother> m_jacobi;
+    /// Coarse correction with the rigid body modes around m_prec or m_jacobi (§14.8)
+    std::unique_ptr<RigidModeCorrection> m_rigid;
     const mfem::Operator* m_K = nullptr;
     int m_series_length = 0;
 

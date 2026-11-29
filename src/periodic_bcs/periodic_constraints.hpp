@@ -191,6 +191,11 @@ public:
         return m_num_rotation_pins;
     }
 
+    /// Reference coordinates of the velocity space (rigid body modes of the condensed solve)
+    const mfem::ParGridFunction& GetReferenceCoordinates() const {
+        return m_ref_coords;
+    }
+
 private:
     int m_num_rotation_pins = 0;
     /// Assemble C for m_mask and build every derived quantity (collective)
