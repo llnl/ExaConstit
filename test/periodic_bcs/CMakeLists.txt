@@ -22,6 +22,13 @@ blt_add_test(NAME          test_mortar_dual_basis
              COMMAND       exaconstit_tests --gtest_filter=MortarDualBasis.*
              NUM_MPI_TASKS 1)
 
+# Inverse of the plane map of a mortar face element: skinny triangles (unstructured tet meshes)
+# and bilinear quadrilaterals, in several length units (suite PlaneElementMap; serial, no mesh)
+exaconstit_add_test_sources(test_plane_element_map.cpp)
+blt_add_test(NAME          test_plane_element_map
+             COMMAND       exaconstit_tests --gtest_filter=PlaneElementMap.*
+             NUM_MPI_TASKS 1)
+
 # SparseExchange, the NBX message exchange of the setup rendezvous (suite SparseExchange)
 exaconstit_add_test_sources(test_sparse_exchange.cpp)
 foreach(_np 1 3 4)

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "periodic_bcs/mortar_dual_basis.hpp"
+#include "periodic_bcs/plane_element_map.hpp"
 #include "periodic_bcs/plane_polygon.hpp"
 #include "periodic_bcs/sparse_exchange.hpp"
 
@@ -71,57 +72,6 @@ struct PendingExtension {
     /// The extension row: the element's own (lower-level) columns, then the summed mortar columns
     /// (element nodes + sum of the partners' nodes entries)
     std::vector<std::pair<HYPRE_BigInt, double>> columns;
-};
-
-/// MFEM's linear element of a face geometry (shared, never modified)
-const mfem::FiniteElement& LinearFaceElement(mfem::Geometry::Type geom) {
-    static const mfem::Linear2DFiniteElement triangle;
-    static const mfem::BiLinear2DFiniteElement square;
-    MFEM_VERIFY(geom == mfem::Geometry::TRIANGLE || geom == mfem::Geometry::SQUARE,
-                "Mortar assembly: unsupported face geometry " << geom);
-    return geom == mfem::Geometry::TRIANGLE ? static_cast<const mfem::FiniteElement&>(triangle)
-                                            : static_cast<const mfem::FiniteElement&>(square);
-}
-
-/// Map of a face element in the plane of its face pair, with its inverse
-class PlaneElementMap {
-public:
-    PlaneElementMap(mfem::Geometry::Type geom, const std::array<std::array<double, 2>, 4>& pts)
-        : m_fe(LinearFaceElement(geom)), m_inverse(&m_trans) {
-        const int nv = m_fe.GetDof();
-        mfem::DenseMatrix point_mat(2, nv);
-        for (int k = 0; k < nv; k++) {
-            point_mat(0, k) = pts[k][0];
-            point_mat(1, k) = pts[k][1];
-        }
-        m_trans.SetFE(&m_fe);
-        m_trans.SetPointMat(point_mat);
-        m_inverse.SetPhysicalRelTol(1.0e-15);
-        m_inverse.SetReferenceTol(1.0e-15);
-    }
-
-    /// Reference coordinates of a point of the plane
-    mfem::IntegrationPoint ReferencePoint(double x, double y) {
-        mfem::Vector pt({x, y});
-        mfem::IntegrationPoint ip;
-        const int result = m_inverse.Transform(pt, ip);
-        MFEM_VERIFY(result != mfem::InverseElementTransformation::Unknown,
-                    "Mortar assembly: could not invert a face element map");
-        return ip;
-    }
-
-    const mfem::FiniteElement& Element() const {
-        return m_fe;
-    }
-
-    mfem::IsoparametricTransformation& Transformation() {
-        return m_trans;
-    }
-
-private:
-    const mfem::FiniteElement& m_fe;
-    mfem::IsoparametricTransformation m_trans;
-    mfem::InverseElementTransformation m_inverse;
 };
 
 /// M^E, s and B of one non-mortar face element

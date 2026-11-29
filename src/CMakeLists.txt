@@ -39,6 +39,7 @@ set(EXACONSTIT_HEADERS
     periodic_bcs/periodic_surface.hpp
     periodic_bcs/mortar_pairing.hpp
     periodic_bcs/plane_polygon.hpp
+    periodic_bcs/plane_element_map.hpp
     periodic_bcs/periodicity_mask.hpp
     periodic_bcs/mortar_assembly.hpp
     periodic_bcs/periodic_constraints.hpp

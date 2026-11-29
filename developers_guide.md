@@ -253,6 +253,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`periodic_surface.hpp/cpp`**: Boundary submesh, multiplier space and node maps (MFEM's own maps)
 - **`mortar_pairing.hpp/cpp`**, **`sparse_exchange.hpp/cpp`**: Opposite-face element pairs from a tile rendezvous with neighbour-only messages
 - **`plane_polygon.hpp/cpp`**, **`mortar_dual_basis.hpp/cpp`**: Overlap clipping (Axom) and dual multiplier bases
+- **`plane_element_map.hpp`**: Map of a mortar face element in its face plane and its inverse (exact for triangles, Newton relative to the element for quadrilaterals)
 - **`mortar_assembly.hpp/cpp`**, **`periodic_constraints.hpp/cpp`**: The constraint C v = g as a HypreParMatrix, corner pins, F_bar
 - **`constrained_mech_operator.hpp/cpp`**, **`saddle_point_preconditioner.hpp/cpp`**: The [v; lambda] residual, its Jacobian and the saddle-point preconditioner (GMRES / MINRES)
 - **`periodic_condensation.hpp/cpp`**: The default formulation: an exact Newton-step solve that condenses the non-mortar velocities, for any Krylov solver (theory §14.7)
