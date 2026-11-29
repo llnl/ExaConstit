@@ -6,6 +6,7 @@
 
 #include "periodic_bcs/hypre_matrix_utils.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
+#include "periodic_bcs/rigid_mode_correction.hpp"
 
 /**
  * @file saddle_point_preconditioner.hpp
@@ -63,7 +64,9 @@
  * SetOperator() (called by the Krylov solver with the block Jacobian at every Newton iteration)
  * recomputes \f$\hat S\f$ from \f$\mathrm{diag}(K_e)\f$ (`Operator::AssembleDiagonal`), forms
  * \f$K_\gamma\f$ (hypre products on the boundary-sized \f$C_e\f$, one sum with \f$K_e\f$) and
- * hands it to ExaConstit's preconditioner of choice (AMG, ILU, L1GS, Chebyshev, Jacobi). All
+ * hands it to ExaConstit's preconditioner of choice (AMG, ILU, L1GS, Chebyshev, Jacobi), wrapped in
+ * the rigid-mode coarse correction (RigidModeCorrection, theory manual §14.8), which plays the
+ * role of \f$M(K_\gamma)\f$ above. All
  * entry edits run as device kernels on hypre's memory. Memory: \f$K_\gamma\f$ is one extra matrix
  * of the size of \f$K_e\f$ (plus the small \f$C_e^T \hat S^{-1} C_e\f$).
  */
@@ -112,6 +115,8 @@ public:
 private:
     PeriodicConstraints& m_constraints;
     std::shared_ptr<mfem::Solver> m_tangent_prec;
+    /// Rigid-mode coarse correction around m_tangent_prec (theory manual §14.8)
+    std::unique_ptr<RigidModeCorrection> m_rigid;
     /// Entrywise square of C_e
     std::unique_ptr<mfem::HypreParMatrix> m_C_squared;
     /// C_e^T (for C_e^T S^-1 C_e)

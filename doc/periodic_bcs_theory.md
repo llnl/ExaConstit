@@ -2947,6 +2947,10 @@ Newton iteration, from the current tangent), so an application costs one applica
 updates with the $2k$ stored vectors and two global reductions of $k\le 6$ values; no extra
 product with $A$.
 
+**Saddle-point formulation.** The velocity-block preconditioner of §14.2 is wrapped the same way,
+with $A = K_\gamma$ and the modes on all non-essential velocity DOFs: a rigid motion satisfies the
+homogeneous constraint, so the augmentation leaves it near-null.
+
 **Not the AMG rigid-body option of §14.4.** That option builds AMG's interpolation from the
 modes, frozen at setup, and hurt the Newton iteration once plastic flow starts. Here AMG is
 unchanged, and the coarse matrix $T^TAT$ is rebuilt from the current tangent at every Newton

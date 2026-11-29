@@ -5,6 +5,7 @@
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
 #include "periodic_bcs/hypre_matrix_utils.hpp"
+#include "periodic_bcs/rigid_mode_correction.hpp"
 
 namespace exaconstit::periodic {
 
@@ -36,6 +37,20 @@ void SaddlePointPreconditioner::UpdateConstraints() {
         v->SetSize(C.Height());
         v->UseDevice(true);
     }
+    // Rigid body modes on the non-essential velocity DOFs around the velocity-block preconditioner
+    // (theory manual §14.8): the augmentation leaves them near-null, since a rigid motion
+    // satisfies the homogeneous constraint
+    mfem::Vector select(m_num_v);
+    select.UseDevice(true);
+    select = 1.0;
+    select.SetSubVector(m_constraints.GetEssentialTrueDofs(), 0.0);
+    mfem::Vector coords;
+    m_constraints.GetReferenceCoordinates().GetTrueDofs(coords);
+    const bool by_vdim = m_constraints.GetReferenceCoordinates().ParFESpace()->GetOrdering() ==
+                         mfem::Ordering::byVDIM;
+    m_rigid = std::make_unique<RigidModeCorrection>(
+        C.GetComm(), RigidModeCorrection::RigidBodyModes(coords, select, by_vdim, C.GetComm()));
+    m_rigid->SetPreconditioner(*m_tangent_prec);
 }
 
 void SaddlePointPreconditioner::SetOperator(const mfem::Operator& op) {
@@ -85,12 +100,12 @@ void SaddlePointPreconditioner::SetOperator(const mfem::Operator& op) {
         }
         m_K_gamma.reset(mfem::Add(1.0, *K_hypre, m_active_gamma, *CtSC));
         K_assembled.reset();
-        m_tangent_prec->SetOperator(*m_K_gamma);
+        m_rigid->SetOperator(*m_K_gamma);
     } else if (K_assembled) {
         m_K_gamma = std::move(K_assembled);
-        m_tangent_prec->SetOperator(*m_K_gamma);
+        m_rigid->SetOperator(*m_K_gamma);
     } else {
-        m_tangent_prec->SetOperator(K);
+        m_rigid->SetOperator(K);
     }
 }
 
@@ -117,7 +132,7 @@ void SaddlePointPreconditioner::Mult(const mfem::Vector& x, mfem::Vector& y) con
             1.0 + 2.0 * gamma, m_work_lambda, 1.0, m_work_v);
     }
     m_work_v_out = 0.0;
-    m_tangent_prec->Mult(m_work_v, m_work_v_out);
+    m_rigid->Mult(m_work_v, m_work_v_out);
 
     CopyIntoBlock(y, 0, m_work_v_out);
     {
