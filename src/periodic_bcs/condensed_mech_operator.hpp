@@ -1,0 +1,112 @@
+#pragma once
+
+#include "mfem.hpp"
+
+#include "periodic_bcs/constrained_mech_operator.hpp"
+#include "periodic_bcs/periodic_condensation.hpp"
+
+/**
+ * @file condensed_mech_operator.hpp
+ * @brief The periodic mechanics problem on the constraint manifold, for the trust-region solver
+ *        (theory manual §14.9)
+ *
+ * The trust-region dogleg solver (ExaTrustRegionSolver) measures progress with the merit
+ * \f$\tfrac12\|r\|^2\f$. On the saddle-point residual \f$[r_v; r_\lambda]\f$ that sum mixes a
+ * force with a constraint violation of other units, so its steps and radius would depend on the
+ * mesh length unit and the stiffness. Here the solver works instead on the reduced variable w of
+ * the condensation (§14.7): every iterate \f$v = v_p + Z w\f$ satisfies the constraint exactly
+ * (\f$C_e Z = 0\f$, and \f$v_p\f$ is made feasible once per step), and since
+ * \f$Z^T C_e^T = 0\f$ the multipliers drop out of
+ * \f[
+ *     R(w) = Z^T F(v_p + Z w), \qquad \frac{\partial R}{\partial w} = Z^T K_e Z .
+ * \f]
+ * With the multipliers \f$\lambda^* = -Q^T F(v)\f$, which zero the non-mortar rows, the full
+ * residual is \f$[Z^T F(v); 0]\f$, so \f$\tfrac12\|R\|^2\f$ is \f$\tfrac12\|r\|^2\f$ at consistent
+ * multipliers: a force residual, ExaConstit's usual merit with the constraint eliminated.
+ *
+ * Use: SetBase() with the step's starting [v; lambda] (projects v onto the constraint), the
+ * trust-region solve on w from 0 with CondensedStepSolver as its linear solver, then Recover().
+ */
+
+namespace exaconstit::periodic {
+
+class CondensedMechOperator : public mfem::Operator {
+public:
+    /**
+     * @param full      The saddle-point residual operator (provides F, the tangent and C v - g)
+     * @param condensed The condensed solver (Z, Q and the condensed Krylov solve)
+     */
+    CondensedMechOperator(ConstrainedMechOperator& full, CondensedSaddlePointSolver& condensed);
+
+    /// Re-read the sizes after the constraint changed
+    void UpdateSizes();
+
+    /// Base point: v_p = v - Q (C v - g) from x = [v; lambda] (exactly feasible; collective)
+    void SetBase(const mfem::Vector& x);
+
+    /// R = Z^T F(v_p + Z w)
+    void Mult(const mfem::Vector& w, mfem::Vector& R) const override;
+
+    /// Z^T K_e Z at v_p + Z w (Mult and MultTranspose)
+    mfem::Operator& GetGradient(const mfem::Vector& w) const override;
+
+    /**
+     * @brief x = [v; lambda*] with v = v_p + Z w and lambda* = -Q^T F(v)
+     *
+     * Uses F(v) of the last Mult(), which must have been at w (the trust-region solver ends with
+     * a residual evaluation at its final iterate).
+     */
+    void Recover(const mfem::Vector& w, mfem::Vector& x) const;
+
+    /// Z^T K_e Z (the Jacobian of R), with the saddle-point Jacobian it comes from
+    class Jacobian : public mfem::Operator {
+    public:
+        explicit Jacobian(const CondensedMechOperator& owner) : m_owner(owner) {}
+        void Set(const mfem::Operator& saddle_jacobian, int size);
+        /// The SaddlePointJacobian (CondensedStepSolver sets the condensed solver up from it)
+        const mfem::Operator& SaddleJacobian() const {
+            return *m_saddle;
+        }
+        void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
+        void MultTranspose(const mfem::Vector& x, mfem::Vector& y) const override;
+
+    private:
+        void Apply(const mfem::Vector& x, mfem::Vector& y, bool transpose) const;
+        const CondensedMechOperator& m_owner;
+        const mfem::Operator* m_saddle = nullptr;
+        mutable mfem::Vector m_zx, m_kzx;
+    };
+
+private:
+    /// v = v_p + Z w
+    void Velocity(const mfem::Vector& w, mfem::Vector& v) const;
+
+    ConstrainedMechOperator& m_full;
+    CondensedSaddlePointSolver& m_condensed;
+    mutable Jacobian m_jacobian;
+    mfem::Vector m_v_base;
+    /// Work: [v; 0], its residual, v, Z w, F(v) of the last Mult()
+    mutable mfem::Vector m_x_full, m_r_full, m_v, m_zw, m_f;
+};
+
+/**
+ * @brief The linear solver of the trust-region step on the condensed residual: A dw = R with the
+ *        condensed Krylov solve and preconditioner (CondensedSaddlePointSolver::SolveCondensed())
+ */
+class CondensedStepSolver : public mfem::IterativeSolver {
+public:
+    explicit CondensedStepSolver(CondensedSaddlePointSolver& condensed);
+
+    /// op: CondensedMechOperator::Jacobian (the trust-region step), or a SaddlePointJacobian (the
+    /// driver's solves on [v; lambda], passed on to the condensed solver unchanged)
+    void SetOperator(const mfem::Operator& op) override;
+
+    void Mult(const mfem::Vector& R, mfem::Vector& dw) const override;
+
+private:
+    CondensedSaddlePointSolver& m_condensed;
+    /// The last operator was a SaddlePointJacobian
+    bool m_saddle = false;
+};
+
+} // namespace exaconstit::periodic

@@ -787,8 +787,8 @@ bool ExaOptions::validate() {
 /**
  * @brief Periodic BC options against the rest: a periodic table needs periodicity; periodicity
  * needs a velocity gradient BC, valid tables (one, or one per update step), a sane box tolerance
- * and augmentation weight, Newton (not TRDOG), no monotonic-z BC, no restarts; no CG on the
- * saddle-point formulation, no AMGF on the condensed one.
+ * and augmentation weight, TRDOG only with the condensed formulation, no monotonic-z BC, no
+ * restarts; no CG on the saddle-point formulation, no AMGF on the condensed one.
  */
 bool ExaOptions::validate_periodic_bcs() const {
     const auto& bcs = boundary_conditions;
@@ -833,10 +833,12 @@ bool ExaOptions::validate_periodic_bcs() const {
         WARNING_0_OPT("Error: `Solvers.Krylov.periodic_augmentation` must be >= 0");
         return false;
     }
-    if (solvers.nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG) {
-        WARNING_0_OPT(
-            "Error: periodic BCs do not support the trust-region (TRDOG) nonlinear solver "
-            "yet; use `Solvers.NR.nl_solver = \"NR\"` or \"NRLS\"");
+    if (solvers.nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG &&
+        solvers.linear_solver.periodic_formulation != PeriodicFormulation::CONDENSED) {
+        // TRDOG runs on the condensed residual (theory manual §14.9): its merit on the
+        // saddle-point residual would mix a force with a constraint violation
+        WARNING_0_OPT("Error: periodic BCs with the trust-region (TRDOG) nonlinear solver need "
+                      "`Solvers.Krylov.periodic_formulation = \"CONDENSED\"` (the default)");
         return false;
     }
     if (bcs.mono_def_bcs) {

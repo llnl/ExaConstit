@@ -31,8 +31,8 @@
  *   internal forces of the boundary nodes are balanced by the periodic tractions (§13.1).
  * - \f$\|R\|\f$ of the Newton solver is the combined norm of both blocks (§13.1).
  *
- * ExaNewtonSolver and ExaNewtonLSSolver use this operator unchanged (ExaTrustRegionSolver needs
- * the Jacobian transpose, not provided yet: the options validation refuses TRDOG). The
+ * ExaNewtonSolver and ExaNewtonLSSolver use this operator unchanged. ExaTrustRegionSolver works on
+ * the condensed residual instead (CondensedMechOperator, theory manual §14.9). The
  * Jacobian (SaddlePointJacobian) is symmetric indefinite, so the Krylov solver must be MINRES or
  * GMRES; CG cannot be used (§13.2).
  *
@@ -99,6 +99,9 @@ public:
     /// Set the constraint right-hand side g for the current step
     /// (PeriodicConstraints::RightHandSide)
     void SetConstraintRightHandSide(const mfem::Vector& g);
+
+    /// r = C v - g (all columns; no mechanics evaluation)
+    void ConstraintResidual(const mfem::Vector& v, mfem::Vector& r) const;
 
     /// Re-read sizes after the constraint rows changed (PeriodicConstraints::SetMask)
     void UpdateSizes();

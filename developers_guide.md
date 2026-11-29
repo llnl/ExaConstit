@@ -258,6 +258,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`constrained_mech_operator.hpp/cpp`**, **`saddle_point_preconditioner.hpp/cpp`**: The [v; lambda] residual, its Jacobian and the saddle-point preconditioner (GMRES / MINRES)
 - **`periodic_condensation.hpp/cpp`**: The default formulation: an exact Newton-step solve that condenses the non-mortar velocities, for any Krylov solver (theory §14.7)
 - **`rigid_mode_correction.hpp/cpp`**: Balanced coarse correction with the rigid body modes around the condensed solve's preconditioner (theory §14.8)
+- **`condensed_mech_operator.hpp/cpp`**: The periodic residual on the constraint manifold, for the TRDOG solver, and its linear solver (theory §14.9)
 - **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
 - **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
 - **`block_vector_utils.hpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why) and small hypre matrix kernels

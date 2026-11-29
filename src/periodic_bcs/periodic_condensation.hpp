@@ -117,6 +117,11 @@ public:
     /// d = J^{-1} r for r, d = [v; lambda]
     void Mult(const mfem::Vector& r, mfem::Vector& d) const override;
 
+    /// w = A^{-1} rhs for the condensed matrix A of the last SetOperator() (velocity-sized; the
+    /// middle solve of Mult(), with this solver's tolerances). Used by the trust-region solver on
+    /// the condensed residual (CondensedMechOperator).
+    void SolveCondensed(const mfem::Vector& rhs, mfem::Vector& w) const;
+
     /// x = Q y, \f$Q = E_{\mathcal{N}} C_{\mathcal{N}}^{-1}\f$ (multiplier -> velocity): \f$C_e Q =
     /// I\f$
     void ApplyQ(const mfem::Vector& y, mfem::Vector& x) const;

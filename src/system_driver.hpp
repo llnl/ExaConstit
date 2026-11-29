@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "periodic_bcs/block_vector_utils.hpp"
+#include "periodic_bcs/condensed_mech_operator.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
 #include "periodic_bcs/periodic_amgf.hpp"
 #include "periodic_bcs/periodic_condensation.hpp"
@@ -131,6 +132,10 @@ private:
     /// periodic_formulation = "CONDENSED" (default): Newton's linear solver, condensing the
     /// non-mortar velocities
     std::shared_ptr<exaconstit::periodic::CondensedSaddlePointSolver> m_periodic_condensed;
+    /// TRDOG: the condensed residual on the constraint manifold and its linear solver (theory
+    /// manual §14.9)
+    std::shared_ptr<exaconstit::periodic::CondensedMechOperator> m_periodic_reduced;
+    std::shared_ptr<exaconstit::periodic::CondensedStepSolver> m_periodic_step_solver;
     mutable mfem::Vector m_lambda;
     mfem::Vector m_lambda_start;
     ///@}

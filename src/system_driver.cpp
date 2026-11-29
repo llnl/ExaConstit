@@ -534,7 +534,19 @@ void SystemDriver::SetupPeriodic() {
         m_periodic_condensed->SetRelTol(linear_solver.rel_tol);
         m_periodic_condensed->SetAbsTol(linear_solver.abs_tol);
         m_periodic_condensed->SetMaxIter(linear_solver.max_iter);
-        newton_solver->SetSolver(m_periodic_condensed);
+        if (options.solvers.nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG) {
+            // The trust region works on the condensed residual: its merit is a force residual
+            // with the constraint eliminated (theory manual §14.9)
+            m_periodic_reduced = std::make_shared<CondensedMechOperator>(*m_periodic_operator,
+                                                                         *m_periodic_condensed);
+            m_periodic_step_solver = std::make_shared<CondensedStepSolver>(*m_periodic_condensed);
+            m_periodic_step_solver->SetRelTol(linear_solver.rel_tol);
+            m_periodic_step_solver->SetAbsTol(linear_solver.abs_tol);
+            m_periodic_step_solver->SetMaxIter(linear_solver.max_iter);
+            newton_solver->SetSolver(m_periodic_step_solver);
+        } else {
+            newton_solver->SetSolver(m_periodic_condensed);
+        }
         if (!full) {
             // The condensed solve builds its own Jacobi from K_e's diagonal or node blocks
             mech_operator->SetOwnPreconditionerSetup(false);
@@ -605,7 +617,12 @@ void SystemDriver::UpdatePeriodicBCs() {
     if (m_periodic_condensed) {
         m_periodic_condensed->UpdateConstraints();
     }
-    newton_solver->SetOperator(m_periodic_operator);
+    if (m_periodic_reduced) {
+        m_periodic_reduced->UpdateSizes();
+        newton_solver->SetOperator(m_periodic_reduced);
+    } else {
+        newton_solver->SetOperator(m_periodic_operator);
+    }
 
     // Carry lambda over to the rows that still exist (same multiplier true DOF)
     const mfem::Array<int>& new_rows = m_periodic->GetRowTrueDofs();
@@ -683,7 +700,17 @@ void SystemDriver::Solve() {
         xb.UseDevice(true);
         CopyIntoBlock(xb, 0, *x);
         CopyIntoBlock(xb, offsets[1], m_lambda_start);
-        newton_solver->Mult(zero, xb);
+        if (m_periodic_reduced) {
+            // TRDOG on the condensed residual: from the feasible projection of the start, w = 0
+            m_periodic_reduced->SetBase(xb);
+            mfem::Vector w(offsets[1]);
+            w.UseDevice(true);
+            w = 0.0;
+            newton_solver->Mult(zero, w);
+            m_periodic_reduced->Recover(w, xb);
+        } else {
+            newton_solver->Mult(zero, xb);
+        }
         CopyFromBlock(xb, 0, *x);
         CopyFromBlock(xb, offsets[1], m_lambda);
     };

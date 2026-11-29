@@ -100,6 +100,13 @@ void ConstrainedMechOperator::Mult(const mfem::Vector& x, mfem::Vector& y) const
     CopyIntoBlock(y, num_v, m_r_lambda);
 }
 
+void ConstrainedMechOperator::ConstraintResidual(const mfem::Vector& v, mfem::Vector& r) const {
+    r.SetSize(m_offsets[2] - m_offsets[1]);
+    r.UseDevice(true);
+    m_constraints.Mult(v, r);
+    r -= m_g;
+}
+
 mfem::Operator& ConstrainedMechOperator::GetGradient(const mfem::Vector& x) const {
     CopyFromBlock(x, 0, m_v);
     m_jacobian->SetVelocityBlock(m_mech.GetGradient(m_v));

@@ -2965,6 +2965,54 @@ so the rotations matter too.
 > **Sources.** Deflated and balanced preconditioners: Nicolaides (1987); Mandel (1993); the
 > comparison of Tang, Nabben, Vuik & Erlangga (2009) shows the balanced form is the robust one.
 
+## §14.9 The trust-region solver on the condensed residual
+
+**Why the saddle-point residual is the wrong merit.** The trust-region dogleg solver accepts or
+rejects a step by comparing the actual and predicted decrease of $\tfrac12\|r\|^2$, and it measures
+step lengths against a radius. On $r=[r_v;\,r_\lambda]$ the first block is a force and the second a
+constraint violation (a velocity times an area): their ratio changes with the length unit, the
+stiffness and the element size (§14.5), so the accepted steps would too.
+
+**The merit on the constraint manifold.** The condensation of §14.7 gives the merit without that
+mixture. With $v_p$ feasible ($C v_p = g$) and $v = v_p + Zw$, every $w$ is feasible, since
+$C_e Z = 0$ (and $Z$ leaves the essential DOFs, which carry the corner values of $g$, unchanged).
+Because $Z^T C_e^T = 0$, the multipliers drop out of the projected force residual:
+$$
+R(w) = Z^T F(v_p + Zw), \qquad \frac{\partial R}{\partial w} = Z^T K_e Z ,
+\tag{14.9a}
+$$
+the condensed matrix of §14.7 (its non-mortar rows are empty and stay so: $R$ and every step are
+zero there). The trust region runs on $\phi(w)=\tfrac12\|R(w)\|^2$, its steepest-descent direction
+is $Z^T K_e^T Z\,R$ (the transpose of the tangent, as without periodicity), and its Newton step is
+the condensed solve with its preconditioner, rigid-mode correction included.
+
+**It is the residual norm.** With the multipliers
+$$
+\lambda^* = -Q^T F(v) ,
+\tag{14.9b}
+$$
+the non-mortar rows of $F + C_e^T\lambda^*$ vanish ($C_{\mathcal N}^T\lambda^* = -E_{\mathcal N}^TF$),
+and the kept rows are $\Pi_R F - Y^T E_{\mathcal N}^T F = Z^T F$. So at every feasible iterate
+$$
+r(v,\lambda^*) = \begin{bmatrix} Z^T F(v) \\ 0 \end{bmatrix},\qquad
+\tfrac12\|r(v,\lambda^*)\|^2 = \phi(w) :
+\tag{14.9c}
+$$
+the merit is the usual one at consistent multipliers. It is a force, as without periodicity, so
+the trust region behaves the same in any length unit (with a radius given in that unit).
+
+**The algorithm.** At the start of a time step, project once: $v_p = v - Q(Cv - g)$, which
+satisfies the constraint exactly ($C_e Q = I$; $Q$ has no essential entries). Run the unchanged
+trust-region solver on $w$ from $w = 0$. At the end, $v = v_p + Zw$ and $\lambda = \lambda^*$ from
+(14.9b), the multipliers the Newton solver of §14.7 would converge to. Only the condensed
+formulation supports it; with the saddle-point formulation the trust region is refused.
+
+**Checks.** The patch tests verify (14.9c) at a non-converged feasible point to round-off, the
+transpose $x\cdot(Jy) = y\cdot(J^Tx)$ of (14.9a), the Newton answer and multipliers on full and
+z-only periodicity with assembled and matrix-free tangents, and the same iteration count for a box
+1000 times larger. The `*_trdog` regression decks reach the Newton references to the Newton
+tolerance.
+
 ---
 
 # §15. Consistency diagnostics and stress recovery

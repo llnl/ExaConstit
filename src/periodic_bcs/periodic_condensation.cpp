@@ -513,14 +513,7 @@ void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) co
     ApplyZt(m_work, m_rhs);
 
     // Condensed SPD solve, with this solver's (Newton-adapted) tolerances
-    m_krylov->SetRelTol(rel_tol);
-    m_krylov->SetAbsTol(abs_tol);
-    m_krylov->SetMaxIter(max_iter);
-    m_w = 0.0;
-    m_krylov->Mult(m_rhs, m_w);
-    final_iter = m_krylov->GetNumIterations();
-    converged = m_krylov->GetConverged();
-    final_norm = m_krylov->GetFinalNorm();
+    SolveCondensed(m_rhs, m_w);
 
     // d_v = d_p + Z w
     ApplyZ(m_w, m_d_v);
@@ -535,6 +528,22 @@ void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) co
     d.UseDevice(true);
     CopyIntoBlock(d, 0, m_d_v);
     CopyIntoBlock(d, num_v, m_d_lambda);
+}
+
+void CondensedSaddlePointSolver::SolveCondensed(const mfem::Vector& rhs, mfem::Vector& w) const {
+    MFEM_VERIFY(m_built && m_K != nullptr,
+                "CondensedSaddlePointSolver: SetOperator() was not called since the last "
+                "UpdateConstraints()");
+    m_krylov->SetRelTol(rel_tol);
+    m_krylov->SetAbsTol(abs_tol);
+    m_krylov->SetMaxIter(max_iter);
+    w.SetSize(rhs.Size());
+    w.UseDevice(true);
+    w = 0.0;
+    m_krylov->Mult(rhs, w);
+    final_iter = m_krylov->GetNumIterations();
+    converged = m_krylov->GetConverged();
+    final_norm = m_krylov->GetFinalNorm();
 }
 
 } // namespace exaconstit::periodic

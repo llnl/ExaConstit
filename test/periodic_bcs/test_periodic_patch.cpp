@@ -25,6 +25,7 @@
  *     mpirun -np 2 exaconstit_tests --gtest_filter='*PeriodicPatch*'
  */
 #include "solvers/systems_amg.hpp"
+#include "solvers/trust_region_solver.hpp"
 
 #include "mfem.hpp"
 
@@ -36,6 +37,7 @@
 #include <tuple>
 
 #include "periodic_bcs/block_vector_utils.hpp"
+#include "periodic_bcs/condensed_mech_operator.hpp"
 #include "periodic_bcs/constrained_mech_operator.hpp"
 #include "periodic_bcs/hypre_matrix_utils.hpp"
 #include "periodic_bcs/periodic_amgf.hpp"
@@ -62,6 +64,9 @@ public:
         explicit MatrixFree(const mfem::HypreParMatrix& K) : mfem::Operator(K.Height()), m_K(K) {}
         void Mult(const mfem::Vector& x, mfem::Vector& y) const override {
             m_K.Mult(x, y);
+        }
+        void MultTranspose(const mfem::Vector& x, mfem::Vector& y) const override {
+            m_K.MultTranspose(x, y);
         }
         void AssembleDiagonal(mfem::Vector& diag) const override {
             m_K.AssembleDiagonal(diag);
@@ -155,6 +160,11 @@ struct MeshVariant {
     double linear_rel_tol = 1e-13;
     /// Newton iterations (a linear problem needs one with tight linear solves)
     int newton_iterations = 3;
+    /// Condensed solves only: ExaConstit's trust-region dogleg solver on the condensed residual
+    /// (CondensedMechOperator, theory manual §14.9) instead of MFEM's Newton solver
+    bool trust_region = false;
+    /// Trust region: initial radius (in velocity units; ExaConstit's default otherwise)
+    double trust_radius = 0.0;
 };
 
 struct PatchResult {
@@ -164,6 +174,13 @@ struct PatchResult {
     int krylov_iterations;          ///< Iterations of the last linear solve
     HYPRE_BigInt amgf_subspace = 0; ///< AMGF subspace size (AMGF only)
     double lambda_norm = 0.0;       ///< ||lambda||_2 (the multipliers, global)
+    /// Trust region only, at a non-converged feasible point: | ||r_full|| - ||R|| | / ||R|| with
+    /// the recovered multipliers, and ||C v - g||_inf / ||g||_inf there
+    double merit_identity_error = -1.0;
+    double recovered_constraint_res = -1.0;
+    /// Trust region only: |x . (J y) - y . (J^T x)| / |x . (J y)| of the condensed Jacobian
+    double transpose_error = -1.0;
+    int nonlinear_iterations = 0;
 };
 
 /// The 4^3 patch RVE: mesh, order-p vector H1 space (byNODES) and reference coordinates
@@ -388,12 +405,102 @@ PatchResult RunPatch(mfem::Element::Type type,
         }
     }
     mfem::Vector zero;
-    newton.Mult(zero, x);
-    if (variant.newton_iterations > 1) {
-        EXPECT_TRUE(newton.GetConverged());
+    PatchResult result;
+    if (variant.trust_region) {
+        auto* condensed_solver = dynamic_cast<CondensedSaddlePointSolver*>(linear.get());
+        EXPECT_NE(condensed_solver, nullptr) << "the trust region needs a condensed solve";
+        if (condensed_solver == nullptr) {
+            return result;
+        }
+        auto reduced = std::make_shared<CondensedMechOperator>(op, *condensed_solver);
+        auto step = std::make_shared<CondensedStepSolver>(*condensed_solver);
+        step->SetRelTol(variant.linear_rel_tol);
+        step->SetAbsTol(0.0);
+        step->SetMaxIter(3000);
+        reduced->SetBase(x);
+        const int n = op.GetBlockOffsets()[1];
+        // Identities at a non-converged feasible point w (smooth, non-zero)
+        {
+            mfem::Vector w(n), R(n), Rw(n), x_full(op.GetBlockOffsets()[2]),
+                r_full(op.GetBlockOffsets()[2]);
+            for (mfem::Vector* v : {&w, &R, &Rw, &x_full, &r_full}) {
+                v->UseDevice(true);
+            }
+            {
+                mfem::Vector X_t;
+                space.X->GetTrueDofs(X_t);
+                const double* xt = X_t.HostRead();
+                double* wh = w.HostWrite();
+                for (int i = 0; i < n; i++) {
+                    wh[i] = 1e-3 * variant.length * std::sin(3.0 * xt[i] / variant.length + i % 3);
+                }
+            }
+            // The solver never moves the essential (pinned corner) DOFs: Z is the identity there
+            w.SetSubVector(constraints.GetEssentialTrueDofs(), 0.0);
+            reduced->Mult(w, R);
+            reduced->Recover(w, x_full);
+            op.Mult(x_full, r_full);
+            const double norm_R = std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, R, R));
+            const double norm_full = std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, r_full, r_full));
+            result.merit_identity_error = std::abs(norm_full - norm_R) / norm_R;
+            mfem::Vector v(n), Cv(constraints.NumRows());
+            v.UseDevice(true);
+            exaconstit::periodic::CopyFromBlock(x_full, 0, v);
+            constraints.Mult(v, Cv);
+            Cv -= g;
+            result.recovered_constraint_res =
+                mfem::GlobalLpNorm(mfem::infinity(), Cv.Normlinf(), MPI_COMM_WORLD) /
+                mfem::GlobalLpNorm(mfem::infinity(), g.Normlinf(), MPI_COMM_WORLD);
+            // Transpose consistency of the condensed Jacobian
+            mfem::Operator& J = reduced->GetGradient(w);
+            mfem::Vector y(n), Jy(n), JTx(n);
+            for (mfem::Vector* v2 : {&y, &Jy, &JTx}) {
+                v2->UseDevice(true);
+            }
+            {
+                double* yh = y.HostWrite();
+                for (int i = 0; i < n; i++) {
+                    yh[i] = std::cos(0.37 * i + 0.1);
+                }
+            }
+            J.Mult(y, Jy);
+            J.MultTranspose(w, JTx);
+            const double a = mfem::InnerProduct(MPI_COMM_WORLD, w, Jy);
+            const double b = mfem::InnerProduct(MPI_COMM_WORLD, y, JTx);
+            result.transpose_error = std::abs(a - b) / std::abs(a);
+        }
+        ExaTrustRegionSolver tr(MPI_COMM_WORLD);
+        if (variant.trust_radius > 0.0) {
+            TrDeltaControl control;
+            control.deltaInit = variant.trust_radius;
+            control.deltaMax = 1e3 * variant.trust_radius;
+            control.deltaMin = 1e-12 * variant.trust_radius;
+            tr.SetTrustRegionControl(control);
+        }
+        tr.SetOperator(std::static_pointer_cast<mfem::Operator>(reduced));
+        tr.SetSolver(std::static_pointer_cast<mfem::Solver>(step));
+        tr.SetRelTol(1e-12);
+        tr.SetAbsTol(0.0);
+        tr.SetMaxIter(100);
+        tr.iterative_mode = true;
+        if (std::getenv("PERIODIC_PATCH_VERBOSE")) {
+            tr.SetPrintLevel(1);
+        }
+        mfem::Vector w(n);
+        w.UseDevice(true);
+        w = 0.0;
+        tr.Mult(zero, w);
+        EXPECT_TRUE(tr.GetConverged());
+        result.nonlinear_iterations = tr.GetNumIterations();
+        reduced->Recover(w, x);
+    } else {
+        newton.Mult(zero, x);
+        if (variant.newton_iterations > 1) {
+            EXPECT_TRUE(newton.GetConverged());
+        }
+        result.nonlinear_iterations = newton.GetNumIterations();
     }
 
-    PatchResult result;
     result.krylov_iterations = linear->GetNumIterations();
     {
         mfem::Vector lambda(constraints.NumRows());
@@ -1163,6 +1270,76 @@ TEST(PeriodicCondensation, RankWithoutBoundary) {
         EXPECT_NEAR(c.fluctuation, a.fluctuation, 1e-8 * a.fluctuation);
         EXPECT_NEAR(c.lambda_norm, a.lambda_norm, 1e-7 * a.lambda_norm);
     }
+}
+
+TEST(PeriodicCondensation, TrustRegionOnTheCondensedResidual) {
+    // ExaTrustRegionSolver on CondensedMechOperator (theory manual §14.9), against MFEM's Newton
+    // on the saddle-point system, for full periodicity and periodicity in z only (the uniaxial
+    // setup), with AMG on the assembled condensed matrix and Jacobi on the matrix-free one:
+    // - the merit identity ||[F + C_e^T lambda*; C v - g]|| = ||Z^T F|| at a non-converged
+    //   feasible point, where the recovered velocity satisfies the constraint exactly;
+    // - x . (J y) = y . (J^T x) for the condensed Jacobian;
+    // - the same solution and multipliers as Newton, with the constraint holding.
+    PeriodicityMask z_only;
+    z_only.face_pair = {{{false, false, true}, {false, false, true}, {false, false, true}}};
+    for (const PeriodicityMask& mask : {PeriodicityMask::Full(), z_only}) {
+        MeshVariant reference;
+        const PatchResult a = RunPatch(
+            mfem::Element::HEXAHEDRON, 1, Pattern::CHECKERBOARD, true, mask, nullptr, reference);
+        for (const auto solve :
+             {MeshVariant::Solve::CONDENSED_AMG, MeshVariant::Solve::CONDENSED_JACOBI}) {
+            MeshVariant v;
+            v.solve = solve;
+            v.trust_region = true;
+            v.trust_radius = 10.0; // larger than the step: the linear problem takes Newton steps
+            const PatchResult t = RunPatch(
+                mfem::Element::HEXAHEDRON, 1, Pattern::CHECKERBOARD, true, mask, nullptr, v);
+            if (mfem::Mpi::Root()) {
+                std::cout << "  trust region: " << t.nonlinear_iterations
+                          << " iterations, merit identity error " << t.merit_identity_error
+                          << ", transpose error " << t.transpose_error << "\n";
+            }
+            EXPECT_LT(t.merit_identity_error, 1e-10);
+            EXPECT_LT(t.recovered_constraint_res, 1e-12);
+            EXPECT_LT(t.transpose_error, 1e-10);
+            EXPECT_LT(t.constraint_res, 1e-9);
+            EXPECT_NEAR(t.fluctuation, a.fluctuation, 1e-8 * a.fluctuation);
+            EXPECT_NEAR(t.lambda_norm, a.lambda_norm, 1e-7 * a.lambda_norm);
+        }
+    }
+}
+
+TEST(PeriodicCondensation, TrustRegionInAnotherLengthUnit) {
+    // The same box 1000 times larger (and a radius in the same unit): the merit is a force, so
+    // the trust-region path and the fluctuation (relative to the box) are unchanged
+    MeshVariant unit, large;
+    for (MeshVariant* v : {&unit, &large}) {
+        v->solve = MeshVariant::Solve::CONDENSED_AMG;
+        v->trust_region = true;
+    }
+    unit.trust_radius = 0.01;
+    large.length = 1000.0;
+    large.trust_radius = 0.01 * large.length;
+    const PatchResult a = RunPatch(mfem::Element::HEXAHEDRON,
+                                   1,
+                                   Pattern::STRIP,
+                                   false,
+                                   PeriodicityMask::Full(),
+                                   nullptr,
+                                   unit);
+    const PatchResult b = RunPatch(mfem::Element::HEXAHEDRON,
+                                   1,
+                                   Pattern::STRIP,
+                                   false,
+                                   PeriodicityMask::Full(),
+                                   nullptr,
+                                   large);
+    if (mfem::Mpi::Root()) {
+        std::cout << "  trust-region iterations: length 1: " << a.nonlinear_iterations
+                  << ", length 1000: " << b.nonlinear_iterations << "\n";
+    }
+    EXPECT_EQ(a.nonlinear_iterations, b.nonlinear_iterations);
+    EXPECT_NEAR(b.fluctuation / large.length, a.fluctuation, 1e-8 * a.fluctuation);
 }
 
 INSTANTIATE_TEST_SUITE_P(Meshes,

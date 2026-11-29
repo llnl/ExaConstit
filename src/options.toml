@@ -1497,7 +1497,10 @@ grain_file = "grains.txt"
     #     most two interpolation entries per row: the periodic coupling across the box
     #     makes the usual hierarchy larger, and with these settings the run needs about
     #     the memory of the same mesh without periodic BCs (more, cheaper iterations).
-    #   - Not available yet: the TRDOG nonlinear solver and restarts.
+    #   - The TRDOG nonlinear solver works with periodic_formulation = "CONDENSED" (the
+    #     default): it runs on the residual with the constraint eliminated, a force residual
+    #     as without periodic BCs (theory manual section 14.9). Not with "SADDLE_POINT".
+    #   - Not available yet: restarts.
     # Which faces / components are periodic: [[BCs.periodic_bcs]] (default: all).
     # periodicity = false
 
