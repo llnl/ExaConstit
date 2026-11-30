@@ -2,7 +2,9 @@
 # Periodic boundary conditions (src/periodic_bcs, theory: doc/periodic_bcs_theory.md)
 ####################################
 # Part of the default suite: quick, and the only tests of the periodic boundary condition code.
-# All in exaconstit_tests (test/exaconstit_tests.hpp).
+# All in exaconstit_tests (test/exaconstit_tests.hpp). Each block adds its gtest filter to
+# _periodic_unit_suites, which the device runs at the end of the unit tests use.
+set(_periodic_unit_suites)
 
 # Box bounds, boundary attributes to faces, and the corner / edge / face classification of nodes,
 # on hex and tet meshes of order 1 and 2 (suites HexAndTet/PeriodicBoxTest, PeriodicBoxNumbering)
@@ -14,6 +16,7 @@ foreach(_np 1 2 4)
                      NUM_MPI_TASKS ${_np})
     endif()
 endforeach()
+list(APPEND _periodic_unit_suites "*PeriodicBox*")
 
 # Dual multiplier basis and the crosspoint modification, for every drop pattern
 # (suite MortarDualBasis; serial, no mesh)
@@ -21,6 +24,7 @@ exaconstit_add_test_sources(test_mortar_dual_basis.cpp)
 blt_add_test(NAME          test_mortar_dual_basis
              COMMAND       exaconstit_tests --gtest_filter=MortarDualBasis.*
              NUM_MPI_TASKS 1)
+list(APPEND _periodic_unit_suites "MortarDualBasis.*")
 
 # Inverse of the plane map of a mortar face element: skinny triangles (unstructured tet meshes)
 # and bilinear quadrilaterals, in several length units (suite PlaneElementMap; serial, no mesh)
@@ -28,6 +32,7 @@ exaconstit_add_test_sources(test_plane_element_map.cpp)
 blt_add_test(NAME          test_plane_element_map
              COMMAND       exaconstit_tests --gtest_filter=PlaneElementMap.*
              NUM_MPI_TASKS 1)
+list(APPEND _periodic_unit_suites "PlaneElementMap.*")
 
 # Rigid-mode coarse correction of the condensed solve: symmetry, exactness on the modes, fewer CG
 # iterations to the same solution, independence of length unit and DOF ordering, dropped modes
@@ -45,6 +50,8 @@ foreach(_np 1 2 4)
                      NUM_MPI_TASKS ${_np})
     endif()
 endforeach()
+list(APPEND _periodic_unit_suites "RigidModeCorrection.*")
+list(APPEND _periodic_unit_suites "RigidModeCorrectionParallel.*")
 
 # SparseExchange, the NBX message exchange of the setup rendezvous (suite SparseExchange)
 exaconstit_add_test_sources(test_sparse_exchange.cpp)
@@ -55,6 +62,7 @@ foreach(_np 1 3 4)
                      NUM_MPI_TASKS ${_np})
     endif()
 endforeach()
+list(APPEND _periodic_unit_suites "SparseExchange.*")
 
 # The periodic surface (linear face elements, box-edge segments, MFEM index maps) and the mortar
 # pairing rendezvous, on matching and non-matching hex / tet meshes of order 1 and 2, both DOF
@@ -67,6 +75,7 @@ foreach(_np 1 2 3 4 6)
                      NUM_MPI_TASKS ${_np})
     endif()
 endforeach()
+list(APPEND _periodic_unit_suites "*MortarPairing*")
 
 # The assembled constraint matrix C = [-D | A^m]: constant and linear reproduction, C u = 0 for
 # periodic fields on matching meshes, expected rows for full and partial periodicity masks, on hex
@@ -80,6 +89,7 @@ foreach(_np 1 2 3 4)
                      NUM_MPI_TASKS ${_np})
     endif()
 endforeach()
+list(APPEND _periodic_unit_suites "*MortarAssembly*")
 
 # PeriodicConstraints: corner pins per mask, non-empty rows, C v = g for affine velocities,
 # exact F_bar from the corners, mask round trip (suites Meshes/PeriodicConstraintsTest,
@@ -92,6 +102,7 @@ foreach(_np 1 2 3 4)
                      NUM_MPI_TASKS ${_np})
     endif()
 endforeach()
+list(APPEND _periodic_unit_suites "*PeriodicConstraints*")
 
 # Patch tests of the whole saddle-point system on linear elasticity (homogeneous, strip and
 # checkerboard RVEs, matching and non-matching faces, hex / tet, order 1 / 2), compared with the old
@@ -104,27 +115,38 @@ foreach(_np 1 2 4)
                      NUM_MPI_TASKS ${_np})
     endif()
 endforeach()
+list(APPEND _periodic_unit_suites "*PeriodicPatch*")
 
-# GPU builds: all the suites above with the device configured (exaconstit_tests --device), on one
-# and two ranks
-if(ENABLE_CUDA OR ENABLE_HIP)
-    if(ENABLE_CUDA)
-        set(_periodic_device cuda)
-    else()
-        set(_periodic_device hip)
+# All the suites above with a device configured (exaconstit_tests --device): MFEM's debug device
+# in every build, which faults on host access to data that is valid on the "device" only
+# (host/device validity bugs, without a GPU), on one rank (it runs every suite, and is the slowest
+# periodic unit test); the GPU in GPU builds, on one and two ranks
+# (also the periodic AMG setting of SystemsBoomerAMG, test/test_systems_amg.cpp, which differs
+# with hypre on a GPU)
+list(APPEND _periodic_unit_suites "SystemsAmg.PeriodicCoarsening*")
+list(JOIN _periodic_unit_suites ":" _periodic_suites)
+set(_periodic_devices debug)
+if(ENABLE_CUDA)
+    list(APPEND _periodic_devices cuda)
+elseif(ENABLE_HIP)
+    list(APPEND _periodic_devices hip)
+endif()
+foreach(_device ${_periodic_devices})
+    set(_name gpu)
+    set(_ranks 1 2)
+    if(_device STREQUAL "debug")
+        set(_name debug)
+        set(_ranks 1)
     endif()
-    set(_periodic_suites "*PeriodicBox*:MortarDualBasis.*:PlaneElementMap.*:RigidModeCorrection*:")
-    string(APPEND _periodic_suites "SparseExchange.*:*MortarPairing*:*MortarAssembly*:")
-    string(APPEND _periodic_suites "*PeriodicConstraints*:*PeriodicPatch*")
-    foreach(_np 1 2)
+    foreach(_np ${_ranks})
         if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
-            blt_add_test(NAME          test_periodic_unit_gpu_np${_np}
+            blt_add_test(NAME          test_periodic_unit_${_name}_np${_np}
                          COMMAND       exaconstit_tests --gtest_filter=${_periodic_suites}
-                                       --device ${_periodic_device}
+                                       --device ${_device}
                          NUM_MPI_TASKS ${_np})
         endif()
     endforeach()
-endif()
+endforeach()
 
 # The whole driver with periodic BCs, on 1 and 2 ranks (mechanics, then compare_avg_stress.py):
 #   periodic_voce_ea  125 Voce grains, fully periodic, 5 steps; reference checked against the
@@ -211,12 +233,13 @@ if(Python3_Interpreter_FOUND)
     endif()
     # GPU builds also run a representative set on the device (rtmodel GPU; the same references
     # and checks): condensed FULL + GMRES + AMG, EA + MINRES + Jacobi, PA + CG, the saddle-point
-    # formulation, the trust region, the partial mask with velocity_bcs and the mask change (not
+    # formulation (EA, and FULL with its K_gamma built on hypre's side), condensed block Jacobi,
+    # the trust region, the partial mask with velocity_bcs and the mask change (not
     # AMGF: its SuperLU_DIST subspace solve runs on the host, and it refuses a GPU rtmodel)
     if(ENABLE_CUDA OR ENABLE_HIP)
         set(_pv_gpu_decks periodic_voce_full periodic_voce_ea periodic_voce_pa_cg
-                          periodic_voce_ea_saddle periodic_voce_full_trdog
-                          periodic_partial_full_cg periodic_mask_change)
+                          periodic_voce_ea_saddle periodic_voce_full_saddle periodic_voce_ea_block
+                          periodic_voce_full_trdog periodic_partial_full_cg periodic_mask_change)
         foreach(_deck ${_pv_gpu_decks})
             set(_src_${_deck}_gpu ${_deck})
             if(DEFINED _src_${_deck})
