@@ -3,6 +3,8 @@
 #include "fem_operators/mechanics_operator_ext.hpp"
 #include "utilities/mechanics_log.hpp"
 
+#include "mfem/general/reducers.hpp"
+
 #include <limits>
 
 #include "periodic_bcs/block_vector_utils.hpp"
@@ -72,6 +74,44 @@ double HostFrobeniusNorm(mfem::HypreParMatrix& A) {
     const double norm = A.FNorm();
     A.HypreRead();
     return norm;
+}
+
+/// Adds delta[i] to the diagonal entry of every row i of A's diag block with mask[i] != 0, in
+/// hypre's memory and execution space. Returns the number of such rows on this rank that store no
+/// diagonal entry (left unchanged). One reduction kernel; the row search ends at the diagonal,
+/// which hypre's square products keep first.
+int AddToDiagonalEntries(mfem::HypreParMatrix& A,
+                         const mfem::Vector& mask,
+                         const mfem::Vector& delta,
+                         mfem::Array<int>& work) {
+    A.HypreReadWrite();
+    hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(static_cast<hypre_ParCSRMatrix*>(A));
+    const HYPRE_Int* row_start = hypre_CSRMatrixI(diag);
+    const HYPRE_Int* col = hypre_CSRMatrixJ(diag);
+    double* data = hypre_CSRMatrixData(diag);
+    const bool on_device = mfem::HypreUsingGPU();
+    const auto M = mask.Read(on_device);
+    const auto D = delta.Read(on_device);
+    int missing = 0;
+    mfem::reduce(
+        A.Height(),
+        missing,
+        [=] MFEM_HOST_DEVICE(int i, int& count) {
+            if (M[i] == 0.0) {
+                return;
+            }
+            for (HYPRE_Int k = row_start[i]; k < row_start[i + 1]; k++) {
+                if (col[k] == i) {
+                    data[k] += D[i];
+                    return;
+                }
+            }
+            count += 1;
+        },
+        mfem::SumReducer<int>{},
+        on_device,
+        work);
+    return missing;
 }
 
 } // namespace
@@ -182,6 +222,8 @@ void CondensedSaddlePointSolver::Setup() {
     std::unique_ptr<mfem::HypreParMatrix> C_nm(mfem::ParMult(&C, E_nm.get(), true));
     mfem::Vector d(num_rows);
     {
+        // Host view of C_nm (setup only). HostRead() also tells hypre the matrix lives on the
+        // host; HypreRead() below hands it back (see hypre_matrix_utils.hpp)
         C_nm->HostRead();
         hypre_ParCSRMatrix* h = *C_nm;
         const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(h);
@@ -211,10 +253,7 @@ void CondensedSaddlePointSolver::Setup() {
     ones = 1.0;
     std::unique_ptr<mfem::HypreParMatrix> I_lambda = DiagonalMatrix(
         comm, ones, C.RowPart(), C.GetGlobalNumRows());
-    // InvScaleRows() works on the host and leaves the matrix there; hypre on a GPU would then run
-    // its next products on the host with device vectors: hand it back (also below)
     C_nm->InvScaleRows(d);
-    C_nm->HypreRead();
     std::unique_ptr<mfem::HypreParMatrix> L;
     {
         std::unique_ptr<mfem::HypreParMatrix> L_full(mfem::Add(1.0, *I_lambda, 1.0, *C_nm));
@@ -244,7 +283,6 @@ void CondensedSaddlePointSolver::Setup() {
     m_Cnm_inv_T.reset(series->Transpose());
     m_Cnm_inv_T->InvScaleRows(d);
     *m_Cnm_inv_T *= -1.0;
-    m_Cnm_inv_T->HypreRead();
     m_Cnm_inv.reset(m_Cnm_inv_T->Transpose());
     // keep_mask[s](n, c) = 1 if (n, c) and (n, c + s) are both kept (not non-mortar DOFs); s = 0: 1
     // - mask
@@ -364,40 +402,26 @@ void CondensedSaddlePointSolver::ApplyZt(const mfem::Vector& x, mfem::Vector& y)
 
 void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
     // Pi_nm Delta on the non-mortar rows of the condensed matrix, in place on the diagonal entries
-    // hypre keeps in every row of a square product; a new matrix (a full copy) only if one is
-    // missing
+    // hypre keeps in every row of a square product, without moving the matrix out of hypre's
+    // memory space; a new matrix (a full copy) only if one is missing
     mfem::HypreParMatrix& A = *m_A_full;
-    A.HostReadWrite();
-    hypre_ParCSRMatrix* h = A;
-    hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(h);
-    const HYPRE_Int* I = hypre_CSRMatrixI(diag);
-    const HYPRE_Int* J = hypre_CSRMatrixJ(diag);
-    double* data = hypre_CSRMatrixData(diag);
-    const double* mask = m_nonmortar_mask.HostRead();
-    const double* delta = m_nonmortar_diag.HostRead();
-    int missing = 0;
-    for (int i = 0; i < A.Height(); i++) {
-        if (mask[i] == 0.0) {
-            continue;
-        }
-        bool found = false;
-        for (HYPRE_Int k = I[i]; k < I[i + 1] && !found; k++) {
-            if (J[k] == i) {
-                data[k] += delta[i];
-                found = true;
-            }
-        }
-        missing += !found;
-    }
-    A.HypreRead();
+    int missing = AddToDiagonalEntries(A, m_nonmortar_mask, m_nonmortar_diag, m_count_work);
     MPI_Allreduce(MPI_IN_PLACE, &missing, 1, MPI_INT, MPI_SUM, A.GetComm());
     if (missing == 0) {
         return;
     }
     // Some non-mortar row had no diagonal entry: add the non-mortar block as a matrix. The rows
-    // that did have one already hold Delta, so the block only carries the missing ones.
+    // that did have one already hold Delta, so the block only carries the missing ones. This
+    // path is not expected in practice and runs on the host: HostRead() also tells hypre the
+    // matrix lives there, and HypreRead() hands it back (see hypre_matrix_utils.hpp).
     mfem::Vector missing_delta(m_nonmortar_diag.Size());
     {
+        A.HostRead();
+        const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(static_cast<hypre_ParCSRMatrix*>(A));
+        const HYPRE_Int* I = hypre_CSRMatrixI(diag);
+        const HYPRE_Int* J = hypre_CSRMatrixJ(diag);
+        const double* mask = m_nonmortar_mask.HostRead();
+        const double* delta = m_nonmortar_diag.HostRead();
         double* m_h = missing_delta.HostWrite();
         for (int i = 0; i < A.Height(); i++) {
             m_h[i] = 0.0;
@@ -410,6 +434,7 @@ void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
             }
             m_h[i] = found ? 0.0 : delta[i];
         }
+        A.HypreRead();
     }
     std::unique_ptr<mfem::HypreParMatrix> D = DiagonalMatrix(
         A.GetComm(), missing_delta, A.RowPart(), A.GetGlobalNumRows());

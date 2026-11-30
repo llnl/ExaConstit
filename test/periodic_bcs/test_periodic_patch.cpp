@@ -754,14 +754,16 @@ TEST(PeriodicPatchPreconditioner, DefiningIdentities) {
     std::unique_ptr<mfem::HypreParMatrix> Ct(C_e.Transpose());
     mfem::HypreParMatrix CtD(*Ct);
     CtD.ScaleRows(d);
-    CtD.HypreRead(); // ScaleRows() works on (and leaves the matrix on) the host
     std::unique_ptr<mfem::HypreParMatrix> S(mfem::ParMult(&C_e, &CtD, true));
-    // GetDiag() takes the first entry of each row; a product on a GPU build of hypre does not put
-    // the diagonal first, so move it there (on the host) before
-    S->HostReadWrite();
-    hypre_CSRMatrixReorder(hypre_ParCSRMatrixDiag(static_cast<hypre_ParCSRMatrix*>(*S)));
-    S->HypreRead();
-    S->GetDiag(inv_s);
+    // HypreParMatrix::GetDiag(Vector&) takes the first entry of each row, and a product on a GPU
+    // build of hypre does not put the diagonal first: SparseMatrix::GetDiag() searches each row
+    {
+        mfem::SparseMatrix S_diag;
+        S->HostRead();
+        S->GetDiag(S_diag);
+        S_diag.GetDiag(inv_s);
+        S->HypreRead();
+    }
     {
         double* s_h = inv_s.HostReadWrite();
         for (int i = 0; i < num_l; i++) {
@@ -770,7 +772,6 @@ TEST(PeriodicPatchPreconditioner, DefiningIdentities) {
     }
     mfem::HypreParMatrix CS(C_e);
     CS.ScaleRows(inv_s);
-    CS.HypreRead();
     std::unique_ptr<mfem::HypreParMatrix> CtSC(mfem::ParMult(Ct.get(), &CS, true));
     std::unique_ptr<mfem::HypreParMatrix> K_gamma(mfem::Add(1.0, K_e, gamma, *CtSC));
 

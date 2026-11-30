@@ -225,6 +225,8 @@ private:
     /// Pi_nm Delta: diag(K_e) on the non-mortar DOFs, 0 elsewhere
     mfem::Vector m_nonmortar_diag;
     mfem::Vector m_diag_K;
+    /// Reduction workspace of AddNonmortarDiagonal()
+    mfem::Array<int> m_count_work;
     mutable mfem::Vector m_r_v, m_r_lambda, m_d_v, m_d_lambda, m_d_p, m_work, m_rhs, m_w;
     mutable mfem::Vector m_work_lambda, m_work_lambda2;
 };
