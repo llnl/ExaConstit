@@ -26,6 +26,44 @@ constexpr double NILPOTENT_TOLERANCE = 1.0e-12;
 /// The hierarchy face -> edge -> corner gives L^2 = 0; allow one more level before calling it a bug
 constexpr int MAX_SERIES_LENGTH = 3;
 
+// Kernels of the private members below live here: nvcc does not allow an extended __host__
+// __device__ lambda in a private member function or in a member of a private nested class.
+
+/// y = w x entry-wise
+void MultiplyEntries(const mfem::Vector& w, const mfem::Vector& x, mfem::Vector& y) {
+    const auto X = x.Read();
+    const auto W = w.Read();
+    auto Y = y.Write();
+    mfem::forall(x.Size(), [=] MFEM_HOST_DEVICE(int i) {
+        Y[i] = W[i] * X[i];
+    });
+}
+
+/// y += w x entry-wise
+void AddMultipliedEntries(const mfem::Vector& w, const mfem::Vector& x, mfem::Vector& y) {
+    const auto W = w.Read();
+    const auto X = x.Read();
+    auto Y = y.ReadWrite();
+    mfem::forall(y.Size(), [=] MFEM_HOST_DEVICE(int i) {
+        Y[i] += W[i] * X[i];
+    });
+}
+
+/// out = keep (t + out) + (diagonal ? mask t : 0) entry-wise (CondensedDiagonal())
+void CombineCondensedDiagonal(const mfem::Vector& keep,
+                              const mfem::Vector& mask,
+                              bool diagonal,
+                              const mfem::Vector& t,
+                              mfem::Vector& out) {
+    const auto T = t.Read();
+    const auto K = keep.Read();
+    const auto M = mask.Read();
+    auto O = out.ReadWrite();
+    mfem::forall(t.Size(), [=] MFEM_HOST_DEVICE(int i) {
+        O[i] = K[i] * (T[i] + O[i]) + (diagonal ? M[i] * T[i] : 0.0);
+    });
+}
+
 } // namespace
 
 CondensedSaddlePointSolver::CondensedSaddlePointSolver(
@@ -363,12 +401,7 @@ void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
 
 void CondensedSaddlePointSolver::KeepEntries(const mfem::Vector& x, mfem::Vector& y) const {
     y.SetSize(x.Size());
-    const auto X = x.Read();
-    const auto keep = m_keep_mask[0].Read();
-    auto Y = y.Write();
-    mfem::forall(x.Size(), [=] MFEM_HOST_DEVICE(int i) {
-        Y[i] = keep[i] * X[i];
-    });
+    MultiplyEntries(m_keep_mask[0], x, y);
 }
 
 void CondensedSaddlePointSolver::CondensedDiagonal(int shift,
@@ -378,14 +411,7 @@ void CondensedSaddlePointSolver::CondensedDiagonal(int shift,
     // 0); a non-mortar off the diagonal: 0
     m_nonmortar_selection->Mult(t, m_work_lambda2);
     m_V[shift]->MultTranspose(m_work_lambda2, t_condensed);
-    const auto T = t.Read();
-    const auto keep = m_keep_mask[shift].Read();
-    const auto mask = m_nonmortar_mask.Read();
-    auto out = t_condensed.ReadWrite();
-    const bool diagonal = shift == 0;
-    mfem::forall(t.Size(), [=] MFEM_HOST_DEVICE(int i) {
-        out[i] = keep[i] * (T[i] + out[i]) + (diagonal ? mask[i] * T[i] : 0.0);
-    });
+    CombineCondensedDiagonal(m_keep_mask[shift], m_nonmortar_mask, shift == 0, t, t_condensed);
 }
 
 void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
@@ -483,12 +509,7 @@ void CondensedSaddlePointSolver::CondensedTangent::Mult(const mfem::Vector& x,
     m_owner.ApplyZ(x, m_Zx);
     m_K->Mult(m_Zx, m_KZx);
     m_owner.ApplyZt(m_KZx, y);
-    const auto s = m_owner.m_nonmortar_diag.Read();
-    const auto X = x.Read();
-    auto Y = y.ReadWrite();
-    mfem::forall(y.Size(), [=] MFEM_HOST_DEVICE(int j) {
-        Y[j] += s[j] * X[j];
-    });
+    AddMultipliedEntries(m_owner.m_nonmortar_diag, x, y);
 }
 
 void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) const {
