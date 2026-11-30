@@ -3,11 +3,82 @@
 #include "fem_operators/mechanics_integrators_kernels.hpp"
 #include "utilities/mechanics_log.hpp"
 
+#include "mfem/general/reducers.hpp"
+
 #include <cmath>
 
+#include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
 
 namespace exaconstit::periodic {
+
+namespace {
+
+using ModeValues = RigidModeCorrection::ModeValues;
+
+/// Joins the partial dot products of two threads of a reduction (mfem::reduce)
+struct ModeValuesSum {
+    using value_type = ModeValues;
+    static MFEM_HOST_DEVICE void Join(value_type& a, const value_type& b) {
+        for (int j = 0; j < RigidModeCorrection::MAX_MODES; j++) {
+            a.v[j] += b.v[j];
+        }
+    }
+    static MFEM_HOST_DEVICE void SetInitialValue(value_type& a) {
+        for (int j = 0; j < RigidModeCorrection::MAX_MODES; j++) {
+            a.v[j] = 0.0;
+        }
+    }
+};
+
+/// x_j = (column j of the n x k block basis) . v on this rank: one reduction kernel, one sync
+void LocalModeDots(const mfem::Vector& basis,
+                   int k,
+                   const mfem::Vector& v,
+                   mfem::Array<ModeValues>& work,
+                   double* x) {
+    const int n = v.Size();
+    ModeValues dots;
+    ModeValuesSum::SetInitialValue(dots);
+    if (k > 0 && n > 0) {
+        const bool use_dev = basis.UseDevice() || v.UseDevice();
+        const auto B = mfem::Reshape(basis.Read(use_dev), n, k);
+        const auto V = v.Read(use_dev);
+        mfem::reduce(
+            n,
+            dots,
+            [=] MFEM_HOST_DEVICE(int i, ModeValues& d) {
+                for (int j = 0; j < k; j++) {
+                    d.v[j] += B(i, j) * V[i];
+                }
+            },
+            ModeValuesSum{},
+            use_dev,
+            work);
+    }
+    for (int j = 0; j < k; j++) {
+        x[j] = dots.v[j];
+    }
+}
+
+/// y = x + basis c with the n x k block basis (y may be x): one kernel
+void AddModes(
+    const mfem::Vector& x, const mfem::Vector& basis, int k, const ModeValues& c, mfem::Vector& y) {
+    const int n = x.Size();
+    const auto B = mfem::Reshape(basis.Read(), n, k);
+    const auto X = x.Read();
+    auto Y = y.Write();
+    const ModeValues coef = c;
+    mfem::forall(n, [=] MFEM_HOST_DEVICE(int i) {
+        double sum = X[i];
+        for (int j = 0; j < k; j++) {
+            sum += B(i, j) * coef.v[j];
+        }
+        Y[i] = sum;
+    });
+}
+
+} // namespace
 
 RigidModeCorrection::RigidModeCorrection(MPI_Comm comm, std::vector<mfem::Vector> modes)
     : mfem::Solver(modes.empty() ? 0 : modes[0].Size()), m_comm(comm) {
@@ -19,7 +90,11 @@ RigidModeCorrection::RigidModeCorrection(MPI_Comm comm, std::vector<mfem::Vector
     // conditioning independent of the length unit (rotations scale with the box size). A mode that
     // keeps less than MODE_DROP_TOLERANCE of its norm is zero (the selection removes it) or a
     // combination of the kept ones, and is dropped.
+    const int n = height;
+    m_T.UseDevice(true);
+    m_T.SetSize(n * static_cast<int>(modes.size()));
     double dots[MAX_MODES];
+    ModeValues minus_dots{};
     for (auto& t : modes) {
         double norm2_before = mfem::InnerProduct(t, t);
         MPI_Allreduce(MPI_IN_PLACE, &norm2_before, 1, MPI_DOUBLE, MPI_SUM, m_comm);
@@ -28,9 +103,10 @@ RigidModeCorrection::RigidModeCorrection(MPI_Comm comm, std::vector<mfem::Vector
         }
         for (int pass = 0; pass < 2; pass++) {
             InnerProducts(m_T, t, dots);
-            for (size_t i = 0; i < m_T.size(); i++) {
-                t.Add(-dots[i], m_T[i]);
+            for (int i = 0; i < m_k; i++) {
+                minus_dots.v[i] = -dots[i];
             }
+            AddModes(t, m_T, m_k, minus_dots, t);
         }
         double norm2 = mfem::InnerProduct(t, t);
         MPI_Allreduce(MPI_IN_PLACE, &norm2, 1, MPI_DOUBLE, MPI_SUM, m_comm);
@@ -38,9 +114,12 @@ RigidModeCorrection::RigidModeCorrection(MPI_Comm comm, std::vector<mfem::Vector
             continue;
         }
         t *= 1.0 / std::sqrt(norm2);
-        m_T.push_back(std::move(t));
+        CopyIntoBlock(m_T, m_k * n, t);
+        m_k++;
     }
-    m_AT.resize(m_T.size());
+    // Keep the first k columns (the block is column-major, so they are its first n k entries)
+    m_T.SetSize(n * m_k);
+    m_AT.UseDevice(true);
     m_r1.SetSize(height);
     m_r1.UseDevice(true);
 }
@@ -56,14 +135,11 @@ RigidModeCorrection::ForConstraints(const PeriodicConstraints& constraints,
         comm, RigidBodyModes(coords, select, constraints.VelocityByVDim(), comm));
 }
 
-void RigidModeCorrection::InnerProducts(const std::vector<mfem::Vector>& basis,
+void RigidModeCorrection::InnerProducts(const mfem::Vector& basis,
                                         const mfem::Vector& v,
                                         double* x) const {
-    const int k = static_cast<int>(basis.size());
-    for (int i = 0; i < k; i++) {
-        x[i] = mfem::InnerProduct(basis[i], v);
-    }
-    MPI_Allreduce(MPI_IN_PLACE, x, k, MPI_DOUBLE, MPI_SUM, m_comm);
+    LocalModeDots(basis, m_k, v, m_dot_work, x);
+    MPI_Allreduce(MPI_IN_PLACE, x, m_k, MPI_DOUBLE, MPI_SUM, m_comm);
 }
 
 void RigidModeCorrection::SetOperator(const mfem::Operator& A) {
@@ -71,19 +147,22 @@ void RigidModeCorrection::SetOperator(const mfem::Operator& A) {
     MFEM_VERIFY(m_B != nullptr, "RigidModeCorrection: SetPreconditioner() first");
     MFEM_VERIFY(A.Height() == height, "RigidModeCorrection: size mismatch");
     m_B->SetOperator(A);
-    const int k = NumKeptModes();
-    for (int j = 0; j < k; j++) {
-        m_AT[j].SetSize(height);
-        m_AT[j].UseDevice(true);
-        A.Mult(m_T[j], m_AT[j]);
-    }
-    // E = T^T A T (k x k), symmetric positive definite: T has independent columns, and A is
-    // positive definite on the DOFs T uses (the pins remove the rigid motions, §12.3)
+    const int k = m_k;
+    const int n = height;
+    // A T column by column, and E = T^T A T (k x k) column j = T^T (A T)_j. E is symmetric
+    // positive definite: T has independent columns, and A is positive definite on the DOFs T uses
+    // (the pins remove the rigid motions, §12.3). The columns are copied, not viewed (see
+    // block_vector_utils.hpp); this is setup only.
+    m_AT.SetSize(n * k);
+    mfem::Vector t(n), at(n);
+    t.UseDevice(true);
+    at.UseDevice(true);
     mfem::DenseMatrix E(k);
     for (int j = 0; j < k; j++) {
-        for (int i = 0; i < k; i++) {
-            E(i, j) = mfem::InnerProduct(m_T[i], m_AT[j]);
-        }
+        CopyFromBlock(m_T, j * n, t);
+        A.Mult(t, at);
+        CopyIntoBlock(m_AT, j * n, at);
+        LocalModeDots(m_T, k, at, m_dot_work, &E(0, j));
     }
     MPI_Allreduce(MPI_IN_PLACE, E.GetData(), k * k, MPI_DOUBLE, MPI_SUM, m_comm);
     E.Symmetrize();
@@ -100,23 +179,28 @@ void RigidModeCorrection::SetOperator(const mfem::Operator& A) {
 
 void RigidModeCorrection::Mult(const mfem::Vector& r, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("periodic_rigid_mode_apply");
-    const int k = NumKeptModes();
+    const int k = m_k;
     // The four steps of (14.8a): (1) coef_r = E^-1 T^T r, the rigid part of the error of r;
     // (2) r1 = r - A T coef_r, the residual without it; (3) z = B r1; (4) y = z - T E^-1 (A T)^T z
     // + T coef_r, i.e. the rigid part of z replaced by the exact one
-    double t_r[MAX_MODES], coef_r[MAX_MODES], at_z[MAX_MODES], coef_z[MAX_MODES];
+    double t_r[MAX_MODES], at_z[MAX_MODES];
+    ModeValues coef_r{}, coef_z{}, update{};
     InnerProducts(m_T, r, t_r);
-    m_E_inv.Mult(t_r, coef_r);
-    m_r1 = r;
+    m_E_inv.Mult(t_r, coef_r.v);
     for (int i = 0; i < k; i++) {
-        m_r1.Add(-coef_r[i], m_AT[i]);
+        update.v[i] = -coef_r.v[i];
     }
-    m_B->Mult(m_r1, y);
+    AddModes(r, m_AT, k, update, m_r1);
+    {
+        CALI_CXX_MARK_SCOPE("periodic_rigid_mode_preconditioner");
+        m_B->Mult(m_r1, y);
+    }
     InnerProducts(m_AT, y, at_z);
-    m_E_inv.Mult(at_z, coef_z);
+    m_E_inv.Mult(at_z, coef_z.v);
     for (int i = 0; i < k; i++) {
-        y.Add(coef_r[i] - coef_z[i], m_T[i]);
+        update.v[i] = coef_r.v[i] - coef_z.v[i];
     }
+    AddModes(y, m_T, k, update, y);
 }
 
 std::vector<mfem::Vector> RigidModeCorrection::RigidBodyModes(const mfem::Vector& coords,

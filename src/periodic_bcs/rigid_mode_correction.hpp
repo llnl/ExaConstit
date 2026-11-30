@@ -32,8 +32,10 @@
  * T is orthonormalized once at construction; modes the selection removes (zero columns) or that
  * depend on the others are dropped there, so T^T A T is symmetric positive definite and is
  * inverted by LU. A T is stored once per operator, so an application costs one application of B,
- * vector updates with the 2k stored vectors, and two global reductions of k values (k <= 6); no
- * extra product with A.
+ * two vector updates with the k stored columns of T or A T, and two global reductions of k values
+ * (k <= 6); no extra product with A. T and A T are each one contiguous n x k block (column j is
+ * mode j), so the k dot products of a projection are one reduction kernel with one device sync,
+ * and each update is one kernel.
  */
 
 namespace exaconstit::periodic {
@@ -44,6 +46,10 @@ class RigidModeCorrection : public mfem::Solver {
 public:
     /// Largest number of coarse modes (the rigid body modes of a 3D body)
     static constexpr int MAX_MODES = 6;
+    /// One value per coarse mode (k dot products or k coefficients; entries k and above unused)
+    struct ModeValues {
+        double v[MAX_MODES];
+    };
     /// A mode whose norm after orthogonalization against the kept ones falls below this fraction
     /// of its norm before is dropped (it is zero or depends on the kept modes)
     static constexpr double MODE_DROP_TOLERANCE = 1.0e-8;
@@ -79,7 +85,7 @@ public:
 
     /// Number of coarse modes kept at construction (0 to MAX_MODES)
     int NumKeptModes() const {
-        return static_cast<int>(m_T.size());
+        return m_k;
     }
 
     /**
@@ -98,20 +104,24 @@ public:
                                                     MPI_Comm comm);
 
 private:
-    /// x_i = basis_i . v for every vector of the basis (one global reduction)
-    void
-    InnerProducts(const std::vector<mfem::Vector>& basis, const mfem::Vector& v, double* x) const;
+    /// x_j = (column j of basis) . v for the first NumKeptModes() columns of an n x k block (one
+    /// reduction kernel and one global reduction)
+    void InnerProducts(const mfem::Vector& basis, const mfem::Vector& v, double* x) const;
 
     MPI_Comm m_comm;
     mfem::Solver* m_B = nullptr;
-    /// The kept, orthonormal modes (k velocity-sized vectors)
-    std::vector<mfem::Vector> m_T;
-    /// A T of the current operator (k velocity-sized vectors)
-    std::vector<mfem::Vector> m_AT;
+    /// Number of kept modes k
+    int m_k = 0;
+    /// The kept, orthonormal modes: an n x k block, column j is mode j (mfem::Reshape(…, n, k))
+    mfem::Vector m_T;
+    /// A T of the current operator (n x k block, as m_T)
+    mfem::Vector m_AT;
     /// (T^T A T)^-1 (k x k, host)
     mfem::DenseMatrix m_E_inv;
     /// Work: the residual with its rigid part removed (one velocity-sized vector)
     mutable mfem::Vector m_r1;
+    /// Work: the per-block partial dot products of a device reduction (mfem::reduce)
+    mutable mfem::Array<ModeValues> m_dot_work;
 };
 
 } // namespace exaconstit::periodic

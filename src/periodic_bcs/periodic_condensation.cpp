@@ -346,6 +346,7 @@ void CondensedSaddlePointSolver::ApplyQt(const mfem::Vector& x, mfem::Vector& y)
 
 void CondensedSaddlePointSolver::ApplyZ(const mfem::Vector& x, mfem::Vector& y) const {
     MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
+    CALI_CXX_MARK_SCOPE("periodic_condensation_Z");
     // y = Pi_R x - E_nm (Y x)
     m_Y->Mult(x, m_work_lambda2);
     KeepEntries(x, y);
@@ -354,6 +355,7 @@ void CondensedSaddlePointSolver::ApplyZ(const mfem::Vector& x, mfem::Vector& y) 
 
 void CondensedSaddlePointSolver::ApplyZt(const mfem::Vector& x, mfem::Vector& y) const {
     MFEM_ASSERT(m_built, "CondensedSaddlePointSolver: call Setup() first");
+    CALI_CXX_MARK_SCOPE("periodic_condensation_Zt");
     // y = Pi_R x - Y^T (E_nm^T x)
     m_nonmortar_selection->Mult(x, m_work_lambda2);
     KeepEntries(x, y);
@@ -520,6 +522,7 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
 
 void CondensedSaddlePointSolver::CondensedTangent::Mult(const mfem::Vector& x,
                                                         mfem::Vector& y) const {
+    CALI_CXX_MARK_SCOPE("periodic_condensed_tangent_Mult");
     // y = Z^T K Z x + Pi_nm Delta x
     m_owner.ApplyZ(x, m_Zx);
     m_K->Mult(m_Zx, m_KZx);
