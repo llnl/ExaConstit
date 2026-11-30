@@ -35,9 +35,10 @@ inline const mfem::FiniteElement& LinearFaceElement(mfem::Geometry::Type geom) {
  *   It stops when the physical residual is below NEWTON_TOLERANCE times the size of the point's
  *   coordinates (MFEM: phys_rtol * |pt|_inf), which the shift makes the point's distance from the
  *   element's first vertex, between 0 and the element diameter; near that vertex only the second
- *   test ends Newton: the reference-space Newton step below NEWTON_TOLERANCE. Newton converges quadratically, so the result is usually far more
- *   accurate than that. A tolerance near machine precision is below what round-off allows: the
- *   Newton inverse then reports no convergence.
+ *   test ends Newton: the reference-space Newton step below NEWTON_TOLERANCE. Newton converges
+ *   quadratically, so the result is usually far more accurate than that. A tolerance near
+ *   machine precision is below what round-off allows: the Newton inverse then reports no
+ *   convergence.
  *
  * Points slightly outside the element (round-off of the clipped intersection polygons) are
  * accepted.

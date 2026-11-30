@@ -1,11 +1,11 @@
 #include "periodic_bcs/rigid_mode_correction.hpp"
 
+#include "fem_operators/mechanics_integrators_kernels.hpp"
 #include "utilities/mechanics_log.hpp"
 
-#include "fem_operators/mechanics_integrators_kernels.hpp"
-#include "periodic_bcs/periodic_constraints.hpp"
-
 #include <cmath>
+
+#include "periodic_bcs/periodic_constraints.hpp"
 
 namespace exaconstit::periodic {
 
@@ -45,8 +45,9 @@ RigidModeCorrection::RigidModeCorrection(MPI_Comm comm, std::vector<mfem::Vector
     m_r1.UseDevice(true);
 }
 
-std::unique_ptr<RigidModeCorrection> RigidModeCorrection::ForConstraints(
-    const PeriodicConstraints& constraints, const mfem::Vector& select) {
+std::unique_ptr<RigidModeCorrection>
+RigidModeCorrection::ForConstraints(const PeriodicConstraints& constraints,
+                                    const mfem::Vector& select) {
     const mfem::ParGridFunction& ref_coords = constraints.GetReferenceCoordinates();
     MPI_Comm comm = ref_coords.ParFESpace()->GetComm();
     mfem::Vector coords;

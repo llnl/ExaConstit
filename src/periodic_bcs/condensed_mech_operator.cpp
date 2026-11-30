@@ -107,7 +107,8 @@ void CondensedMechOperator::Jacobian::Apply(const mfem::Vector& x,
                                             mfem::Vector& y,
                                             bool transpose) const {
     CALI_CXX_MARK_SCOPE("periodic_condensed_jacobian_Apply");
-    MFEM_VERIFY(m_saddle != nullptr, "CondensedMechOperator::Jacobian: no saddle-point Jacobian set");
+    MFEM_VERIFY(m_saddle != nullptr,
+                "CondensedMechOperator::Jacobian: no saddle-point Jacobian set");
     const mfem::Operator& K = m_saddle->GetVelocityBlock();
     m_owner.m_condensed.ApplyZ(x, m_zx);
     if (transpose) {

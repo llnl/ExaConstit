@@ -519,9 +519,8 @@ PatchResult RunPatch(mfem::Element::Type type,
             JTy.UseDevice(true);
             J.MultTranspose(y, JTy);
             JTy -= Jy;
-            result.transpose_asymmetry =
-                std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, JTy, JTy) /
-                          mfem::InnerProduct(MPI_COMM_WORLD, Jy, Jy));
+            result.transpose_asymmetry = std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, JTy, JTy) /
+                                                   mfem::InnerProduct(MPI_COMM_WORLD, Jy, Jy));
         }
         ExaTrustRegionSolver tr(MPI_COMM_WORLD);
         if (variant.trust_radius > 0.0) {
@@ -1167,10 +1166,7 @@ TEST(PeriodicCondensation, BlockJacobiBlocksAreExactOnMatchingFaces) {
             ConstrainedMechOperator op(elastic, constraints);
             auto cg = std::make_shared<mfem::CGSolver>(MPI_COMM_WORLD);
             CondensedSaddlePointSolver solver(
-                constraints,
-                cg,
-                nullptr,
-                [&]() -> const mfem::Vector& {
+                constraints, cg, nullptr, [&]() -> const mfem::Vector& {
                     return elastic.NodeBlocks(by_vdim);
                 });
             mfem::Vector x(op.Height());

@@ -524,10 +524,7 @@ void SystemDriver::SetupPeriodic() {
             };
         }
         m_periodic_condensed = std::make_shared<CondensedSaddlePointSolver>(
-            *m_periodic,
-            J_solver,
-            full ? J_prec : nullptr,
-            node_blocks);
+            *m_periodic, J_solver, full ? J_prec : nullptr, node_blocks);
         m_periodic_condensed->SetDeferredGradient(deferred);
         m_periodic_condensed->SetRelTol(linear_solver.rel_tol);
         m_periodic_condensed->SetAbsTol(linear_solver.abs_tol);
@@ -535,8 +532,8 @@ void SystemDriver::SetupPeriodic() {
         if (options.solvers.nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG) {
             // The trust region works on the condensed residual: its merit is a force residual
             // with the constraint eliminated (theory manual §14.9)
-            m_periodic_condensed_residual = std::make_shared<CondensedMechOperator>(*m_periodic_operator,
-                                                                         *m_periodic_condensed);
+            m_periodic_condensed_residual = std::make_shared<CondensedMechOperator>(
+                *m_periodic_operator, *m_periodic_condensed);
             m_periodic_step_solver = std::make_shared<CondensedStepSolver>(*m_periodic_condensed);
             m_periodic_step_solver->SetRelTol(linear_solver.rel_tol);
             m_periodic_step_solver->SetAbsTol(linear_solver.abs_tol);
@@ -745,8 +742,9 @@ void SystemDriver::Solve() {
     TimeStep state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), converged);
     const bool retried = !converged;
     while (!converged && state == TimeStep::RETRIAL) {
-        MFEM_WARNING_0("Solution did not converge: retrying the step with dt scaled down (fixed and "
-                       "custom time steps then finish the step with sub-steps of that size)");
+        MFEM_WARNING_0(
+            "Solution did not converge: retrying the step with dt scaled down (fixed and "
+            "custom time steps then finish the step with sub-steps of that size)");
         if (m_sim_state->GetMPIID() == 0) {
             m_sim_state->PrintRetrialTimeStats();
         }

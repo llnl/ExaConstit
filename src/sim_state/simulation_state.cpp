@@ -1122,10 +1122,10 @@ SimulationState::SimulationState(ExaOptions& options)
                 // receive the converged values and add the increment's share, so they are kept
                 // from step to step like the stress (and so written to restart files).
                 for (const char* energy : {"umat_sse", "umat_spd", "umat_scd"}) {
-                    const auto beg_name = GetQuadratureFunctionMapName(
-                        std::string(energy) + "_beg", region_id);
-                    const auto end_name = GetQuadratureFunctionMapName(
-                        std::string(energy) + "_end", region_id);
+                    const auto beg_name = GetQuadratureFunctionMapName(std::string(energy) + "_beg",
+                                                                       region_id);
+                    const auto end_name = GetQuadratureFunctionMapName(std::string(energy) + "_end",
+                                                                       region_id);
                     m_map_qfs[beg_name] = std::make_shared<mfem::expt::PartialQuadratureFunction>(
                         m_map_qs[qspace_name], 1, 0.0);
                     m_map_qfs[end_name] = std::make_shared<mfem::expt::PartialQuadratureFunction>(

@@ -302,8 +302,8 @@ TEST(RigidModeCorrectionParallel, MatchesTheSerialSolve) {
         serial_iterations = SolveCg(s.A, M, b).iterations;
     }
 
-    mfem::Mesh serial_mesh =
-        mfem::Mesh::MakeCartesian3D(4, 4, 4, mfem::Element::HEXAHEDRON, 1.0, 1.0, 1.0);
+    mfem::Mesh serial_mesh = mfem::Mesh::MakeCartesian3D(
+        4, 4, 4, mfem::Element::HEXAHEDRON, 1.0, 1.0, 1.0);
     mfem::ParMesh mesh(MPI_COMM_WORLD, serial_mesh);
     mfem::H1_FECollection fec(1, 3);
     mfem::ParFiniteElementSpace fes(&mesh, &fec, 3, mfem::Ordering::byNODES);

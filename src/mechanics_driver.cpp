@@ -91,7 +91,6 @@
 #if defined(SNLS_RAJA_PORT_SUITE)
 #include "SNLS_device_forall.h"
 #include "SNLS_memory_manager.h"
-
 #include <umpire/ResourceManager.hpp>
 #include <umpire/strategy/QuickPool.hpp>
 #include <umpire/util/io.hpp>
@@ -232,8 +231,8 @@ int main(int argc, char* argv[]) {
 #if defined(MFEM_USE_UMPIRE)
         {
             auto& rm = umpire::ResourceManager::getInstance();
-            auto host_pool = rm.makeAllocator<umpire::strategy::QuickPool>(
-                "ExaConstit_HOST_pool", rm.getAllocator("HOST"));
+            auto host_pool = rm.makeAllocator<umpire::strategy::QuickPool>("ExaConstit_HOST_pool",
+                                                                           rm.getAllocator("HOST"));
             mfem::MemoryManager::SetUmpireHostAllocatorName("ExaConstit_HOST_pool");
             snls::memoryManager::getInstance().setHostAllocator(host_pool.getId());
 #if defined(__snls_gpu_active__)

@@ -62,8 +62,8 @@ public:
      * @param constraints The periodic constraint (reference coordinates and DOF ordering)
      * @param select      1 on the velocity true DOFs the modes may use, 0 elsewhere
      */
-    static std::unique_ptr<RigidModeCorrection> ForConstraints(
-        const PeriodicConstraints& constraints, const mfem::Vector& select);
+    static std::unique_ptr<RigidModeCorrection>
+    ForConstraints(const PeriodicConstraints& constraints, const mfem::Vector& select);
 
     /// The preconditioner B (not owned); call before SetOperator(). B always starts from zero.
     void SetPreconditioner(mfem::Solver& B) {
@@ -99,9 +99,8 @@ public:
 
 private:
     /// x_i = basis_i . v for every vector of the basis (one global reduction)
-    void InnerProducts(const std::vector<mfem::Vector>& basis,
-                       const mfem::Vector& v,
-                       double* x) const;
+    void
+    InnerProducts(const std::vector<mfem::Vector>& basis, const mfem::Vector& v, double* x) const;
 
     MPI_Comm m_comm;
     mfem::Solver* m_B = nullptr;
