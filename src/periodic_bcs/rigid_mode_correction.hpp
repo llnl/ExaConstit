@@ -46,7 +46,9 @@ class RigidModeCorrection : public mfem::Solver {
 public:
     /// Largest number of coarse modes (the rigid body modes of a 3D body)
     static constexpr int MAX_MODES = 6;
-    /// One value per coarse mode (k dot products or k coefficients; entries k and above unused)
+    /// One value per coarse mode (k dot products or k coefficients; entries k and above unused).
+    /// Public only because the device reduction in the .cpp (an nvcc extended lambda) names it;
+    /// not part of the interface.
     struct ModeValues {
         double v[MAX_MODES];
     };

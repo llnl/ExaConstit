@@ -3,17 +3,8 @@
 #include "utilities/mechanics_log.hpp"
 
 namespace {
-// The kernels of LocalGradient live outside the class: nvcc does not allow an extended
+// The kernel of LocalGradient lives outside the class: nvcc does not allow an extended
 // __host__ __device__ lambda in a member of a private nested class.
-
-/// v[dofs[i]] = value for every listed DOF
-void SetEntries(const mfem::Array<int>& dofs, double value, mfem::Vector& v) {
-    const auto I = dofs.Read();
-    auto V = v.ReadWrite();
-    mfem::forall(dofs.Size(), [=] MFEM_HOST_DEVICE(int i) {
-        V[I[i]] = value;
-    });
-}
 
 /// y[dofs[i]] = x[dofs[i]] for every listed DOF
 void CopyEntries(const mfem::Array<int>& dofs, const mfem::Vector& x, mfem::Vector& y) {
@@ -77,7 +68,7 @@ void ExaParNonlinearForm::LocalGradient::Apply(const mfem::Vector& x,
     const mfem::Array<int>& ess = m_form.GetEssentialTrueDofs();
     // x_e = x with the essential entries zeroed
     m_x_e = x;
-    SetEntries(ess, 0.0, m_x_e);
+    m_x_e.SetSubVector(ess, 0.0);
     P->Mult(m_x_e, m_x_l);
     if (transpose) {
         m_A_l->MultTranspose(m_x_l, m_y_l);
@@ -103,5 +94,5 @@ void ExaParNonlinearForm::LocalGradient::AssembleDiagonal(mfem::Vector& diag) co
     m_A_l->GetDiag(m_y_l);
     diag.SetSize(width);
     P->MultTranspose(m_y_l, diag);
-    SetEntries(m_form.GetEssentialTrueDofs(), 1.0, diag);
+    diag.SetSubVector(m_form.GetEssentialTrueDofs(), 1.0);
 }

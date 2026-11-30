@@ -41,9 +41,9 @@ void LocalModeDots(const mfem::Vector& basis,
     ModeValues dots;
     ModeValuesSum::SetInitialValue(dots);
     if (k > 0 && n > 0) {
-        const bool use_dev = basis.UseDevice() || v.UseDevice();
-        const auto B = mfem::Reshape(basis.Read(use_dev), n, k);
-        const auto V = v.Read(use_dev);
+        const auto B = mfem::Reshape(basis.Read(), n, k);
+        const auto V = v.Read();
+        // Device reduction; without a device, mfem::reduce runs a host loop
         mfem::reduce(
             n,
             dots,
@@ -53,7 +53,7 @@ void LocalModeDots(const mfem::Vector& basis,
                 }
             },
             ModeValuesSum{},
-            use_dev,
+            true,
             work);
     }
     for (int j = 0; j < k; j++) {
