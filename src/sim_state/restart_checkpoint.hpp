@@ -83,6 +83,9 @@ inline constexpr int RESTART_FORMAT_VERSION = 1;
  *   restored mesh or have its own checkpoint data.
  * - Time state, the element grain IDs and the material properties (the properties are only
  *   compared against the restarted run's; that run uses its own).
+ * - Solver vectors: state a solver owns outside SimulationState's fields (the periodic BC
+ *   multipliers), set with SimulationState::SetSolverCheckpointVector() and handed back on a
+ *   restart through SimulationState::GetRestoredSolverCheckpointVector().
  *
  * **Restart requirements.** The restarted run must use the same number of MPI ranks, the
  * same mesh order, and the same material list (names, model types and state-variable
@@ -223,6 +226,7 @@ private:
     void WriteQuadratureSpaces(axom::sidre::Group* root, const SimulationState& sim_state) const;
     void WriteQuadratureFunctions(axom::sidre::Group* root, const SimulationState& sim_state) const;
     void WriteMaterials(axom::sidre::Group* root, const SimulationState& sim_state) const;
+    void WriteSolverVectors(axom::sidre::Group* root, const SimulationState& sim_state) const;
     bool WriteCommitFile(const std::filesystem::path& checkpoint_directory,
                          std::size_t completed_cycles,
                          std::size_t driver_step,
@@ -240,6 +244,7 @@ private:
     void ValidateQuadratureSpaces(axom::sidre::Group* root, const SimulationState& sim_state);
     void BindFieldsAndQuadratureFunctions(axom::sidre::Group* root, SimulationState& sim_state);
     void ApplyPostRestartFixup(SimulationState& sim_state) const;
+    void ReadSolverVectors(axom::sidre::Group* root, SimulationState& sim_state);
 
     // ---------------------------------------------------------------------
     // Failure reporting

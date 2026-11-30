@@ -390,6 +390,17 @@ TEST(restart_simulation_state, checkpoint_and_restart) {
         directory, *run_a.GetRefCoords());
 
     FillEvolvedState(run_a);
+    // Solver state held outside SimulationState (as the periodic BC multipliers are): sizes
+    // differ between ranks and odd ranks have none, as ranks without constraint rows do
+    mfem::Vector solver_values(rank % 2 == 0 ? 7 + rank : 0);
+    mfem::Array<int> solver_keys(solver_values.Size());
+    for (int i = 0; i < solver_values.Size(); ++i) {
+        solver_values[i] = std::sin(1.3 * i + 0.5 * rank);
+        solver_keys[i] = 3 * (solver_values.Size() - i) + rank;
+    }
+    run_a.SetSolverCheckpointVector("test_solver_vector", solver_values, solver_keys);
+    EXPECT_EQ(run_a.GetRestoredSolverCheckpointVector("test_solver_vector"), nullptr)
+        << "a fresh run has no restored solver vectors";
     run_a.WriteCheckpointIfDue(3);
     EXPECT_TRUE(fs::exists(directory / "restart" / "cycle_0000000003" / "commit.json"))
         << "run A should have committed a checkpoint for cycle 3";
@@ -477,6 +488,17 @@ TEST(restart_simulation_state, checkpoint_and_restart) {
     EXPECT_EQ(run_a.IsLastStep(), run_b.IsLastStep()) << "time step tracker (last step)";
     EXPECT_EQ(run_a.IsFinished(), run_b.IsFinished()) << "time step tracker (finished)";
     EXPECT_EQ(run_b.GetRestartDriverStep(), 3u) << "driver step";
+    {
+        const auto* restored = run_b.GetRestoredSolverCheckpointVector("test_solver_vector");
+        ASSERT_NE(restored, nullptr) << "solver vector not restored";
+        EXPECT_TRUE(BitwiseEqual(restored->values, solver_values)) << "solver vector values";
+        ASSERT_EQ(restored->keys.Size(), solver_keys.Size()) << "solver vector key count";
+        for (int i = 0; i < solver_keys.Size(); ++i) {
+            EXPECT_EQ(restored->keys[i], solver_keys[i]) << "solver vector key " << i;
+        }
+        EXPECT_EQ(run_b.GetRestoredSolverCheckpointVector("not_written"), nullptr)
+            << "a name that was never written";
+    }
     // The line the driver logs at the start of the next cycle, including the logging-only
     // previous time step, must read exactly as in the uninterrupted run.
     EXPECT_EQ(CaptureTimeStats(run_a), CaptureTimeStats(run_b)) << "logged time-step change";

@@ -1186,6 +1186,26 @@ void SimulationState::RestoreFromCheckpoint() {
 #endif
 }
 
+void SimulationState::SetSolverCheckpointVector(const std::string& name,
+                                                const mfem::Vector& values,
+                                                const mfem::Array<int>& keys) {
+    MFEM_VERIFY(values.Size() == keys.Size(),
+                "SetSolverCheckpointVector: one key per value is required ('" << name << "')");
+    SolverCheckpointVector& stored = m_solver_checkpoint_vectors[name];
+    stored.values.SetSize(values.Size());
+    if (values.Size() > 0) {
+        const double* source = values.HostRead();
+        std::copy(source, source + values.Size(), stored.values.HostWrite());
+    }
+    stored.keys = keys;
+}
+
+const SimulationState::SolverCheckpointVector*
+SimulationState::GetRestoredSolverCheckpointVector(const std::string& name) const {
+    const auto it = m_restored_solver_checkpoint_vectors.find(name);
+    return it != m_restored_solver_checkpoint_vectors.end() ? &it->second : nullptr;
+}
+
 void SimulationState::WriteCheckpointIfDue(const size_t driver_step) {
 #if defined(EXACONSTIT_USE_AXOM)
     if (m_restart) {

@@ -57,6 +57,9 @@
 //   qfuncs/<name>  each quadrature function: its space, vdim and size, plus either its
 //                  values or `copy_of = <name>` (see WriteQuadratureFunctions())
 //   materials/     name, model type, state-variable count and properties of every region
+//   solver_vectors/<name>  solver state held outside SimulationState (the periodic BC
+//                  multipliers): owned copies of the values and of one int key per value
+//                  (see WriteSolverVectors()); absent in checkpoints of runs without such state
 //
 // Registry names are made into single Sidre path segments with SidreSafeName(), because
 // Sidre uses '/' as its path separator.
@@ -649,6 +652,7 @@ void RestartCheckpoint::WriteCheckpoint(SimulationState& sim_state,
         WriteQuadratureSpaces(root, sim_state);
         WriteQuadratureFunctions(root, sim_state);
         WriteMaterials(root, sim_state);
+        WriteSolverVectors(root, sim_state);
         saved = root->save((checkpoint_directory / RankFileName(m_rank)).string(),
                            RANK_FILE_PROTOCOL);
     }
@@ -1591,6 +1595,8 @@ void RestartCheckpoint::RestoreState(SimulationState& sim_state) {
     // Step 5: time, then the fields derived from the restored state.
     sim_state.m_time_manager.ResumeFromCheckpoint(m_restart_time_state);
     ApplyPostRestartFixup(sim_state);
+    ReadSolverVectors(root, sim_state);
+    AbortIfAnyRankFailed("reading the solver vectors");
 
     // Step 6: nothing restored is owned by Sidre from here on.
     m_read_store.reset();
@@ -1943,6 +1949,81 @@ void RestartCheckpoint::BindFieldsAndQuadratureFunctions(Group* root, Simulation
         if (!registered) {
             MFEM_WARNING_0("The checkpoint quadrature function '"
                            << entry.getName() << "' is not used by this run and is skipped");
+        }
+    }
+}
+
+/**
+ * @brief Write the `solver_vectors/` group: solver state held outside SimulationState
+ *
+ * @param root Root group of the rank file being written
+ * @param sim_state Simulation state being written
+ *
+ * @details One group per vector set with SimulationState::SetSolverCheckpointVector(), holding
+ * owned copies of its values (`values`, double) and keys (`keys`, int). Owned copies, unlike the
+ * external views of the nodal fields, because the restarted run does not know the sizes before
+ * reading: the owner (e.g. SystemDriver for the periodic multipliers) maps the entries back by
+ * their keys once it has rebuilt its own layout. Zero-length vectors (ranks without
+ * constraint rows) are only described. Checkpoints without the group (written before it
+ * existed, or by runs without such state) read as having no solver vectors.
+ */
+void RestartCheckpoint::WriteSolverVectors(Group* root, const SimulationState& sim_state) const {
+    Group* vectors = root->createGroup("solver_vectors");
+    for (const auto& [name, vector] : sim_state.m_solver_checkpoint_vectors) {
+        Group* entry = vectors->createGroup(SidreSafeName(name));
+        entry->createViewString("name", name);
+        const IndexType count = vector.values.Size();
+        CreateOwnedDoubleCopy(
+            entry, "values", count > 0 ? vector.values.HostRead() : nullptr, count);
+        if (count == 0) {
+            entry->createView("keys", axom::sidre::INT_ID, 0);
+        } else {
+            int* keys =
+                entry->createViewAndAllocate("keys", axom::sidre::INT_ID, count)->getData<int*>();
+            std::copy(vector.keys.HostRead(), vector.keys.HostRead() + count, keys);
+        }
+    }
+}
+
+/**
+ * @brief Copy the stored solver vectors out of the checkpoint (restart phase 2)
+ *
+ * @param root Root group of the loaded rank file
+ * @param sim_state Simulation state that receives them
+ *
+ * @details Fills SimulationState's restored solver vectors from the owned arrays written by
+ * WriteSolverVectors(); their owners take them from there after their own setup. A malformed
+ * entry is recorded as a failure.
+ */
+void RestartCheckpoint::ReadSolverVectors(Group* root, SimulationState& sim_state) {
+    sim_state.m_restored_solver_checkpoint_vectors.clear();
+    if (!root->hasGroup("solver_vectors")) {
+        return;
+    }
+    for (Group& entry : root->getGroup("solver_vectors")->groups()) {
+        if (!entry.hasView("name") || !entry.hasView("values") || !entry.hasView("keys")) {
+            RecordFailure("solver_vectors/" + entry.getName() + " is incomplete");
+            continue;
+        }
+        View* values = entry.getView("values");
+        View* keys = entry.getView("keys");
+        const IndexType count = values->getNumElements();
+        if (keys->getNumElements() != count || values->isExternal() || keys->isExternal() ||
+            (count > 0 && (values->getTypeID() != axom::sidre::FLOAT64_ID ||
+                           keys->getTypeID() != axom::sidre::INT_ID))) {
+            RecordFailure("solver_vectors/" + entry.getName() +
+                          " is not a pair of owned double values and int keys of one length");
+            continue;
+        }
+        SimulationState::SolverCheckpointVector& restored =
+            sim_state.m_restored_solver_checkpoint_vectors[entry.getView("name")->getString()];
+        restored.values.SetSize(static_cast<int>(count));
+        restored.keys.SetSize(static_cast<int>(count));
+        if (count > 0) {
+            const double* stored_values = values->getData<double*>();
+            const int* stored_keys = keys->getData<int*>();
+            std::copy(stored_values, stored_values + count, restored.values.HostWrite());
+            std::copy(stored_keys, stored_keys + count, restored.keys.HostWrite());
         }
     }
 }
