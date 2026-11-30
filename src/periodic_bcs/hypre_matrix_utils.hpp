@@ -14,6 +14,11 @@
  * Kernels on a hypre matrix's arrays run in hypre's execution space (`mfem::hypre_forall`): the
  * host for a CPU build of hypre, even in a GPU build of MFEM. Any MFEM vector such a kernel reads
  * must be read on that side too (`Read(mfem::HypreUsingGPU())`).
+ *
+ * The host-side helpers read their input matrices on the host (`HostRead()`), which also tells
+ * hypre the matrix lives there; with hypre on a GPU, its next product would then run on the host
+ * with device vectors. They hand every input back to hypre's memory space (`HypreRead()`) before
+ * they return.
  */
 
 namespace exaconstit::periodic {
@@ -113,6 +118,7 @@ inline std::unique_ptr<mfem::HypreParMatrix> DropEntriesBelow(mfem::HypreParMatr
         }
         I[r + 1] = J.Size();
     }
+    A.HypreRead();
     HYPRE_BigInt row_part[2] = {A.RowPart()[0], A.RowPart()[1]};
     HYPRE_BigInt col_part[2] = {A.ColPart()[0], A.ColPart()[1]};
     return std::make_unique<mfem::HypreParMatrix>(A.GetComm(),
@@ -173,6 +179,7 @@ inline std::unique_ptr<mfem::HypreParMatrix> DropEntriesRelativeToRow(mfem::Hypr
         }
         I[r + 1] = J.Size();
     }
+    A.HypreRead();
     HYPRE_BigInt row_part[2] = {A.RowPart()[0], A.RowPart()[1]};
     HYPRE_BigInt col_part[2] = {A.ColPart()[0], A.ColPart()[1]};
     return std::make_unique<mfem::HypreParMatrix>(A.GetComm(),
@@ -230,6 +237,8 @@ inline std::unique_ptr<mfem::HypreParMatrix> HadamardProduct(mfem::HypreParMatri
         }
         I[r + 1] = J.Size();
     }
+    A.HypreRead();
+    B.HypreRead();
     HYPRE_BigInt row_part[2] = {A.RowPart()[0], A.RowPart()[1]};
     HYPRE_BigInt col_part[2] = {A.ColPart()[0], A.ColPart()[1]};
     return std::make_unique<mfem::HypreParMatrix>(A.GetComm(),

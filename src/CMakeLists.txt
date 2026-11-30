@@ -118,6 +118,7 @@ set(EXACONSTIT_SOURCES
     periodic_bcs/periodic_constraints.cpp
     periodic_bcs/constrained_mech_operator.cpp
     periodic_bcs/saddle_point_preconditioner.cpp
+    periodic_bcs/block_vector_utils.cpp
     periodic_bcs/periodic_warm_start.cpp
     periodic_bcs/periodic_amgf.cpp
     periodic_bcs/periodic_condensation.cpp

@@ -64,6 +64,16 @@ void CombineCondensedDiagonal(const mfem::Vector& keep,
     });
 }
 
+/// The Frobenius norm of A. hypre computes it on the host only (hypre_ParCSRMatrixNormFro), and
+/// HypreParMatrix::FNorm() does not move the data there: with hypre on a GPU it would read device
+/// memory. A is moved to the host for the norm and handed back to hypre's memory space after.
+double HostFrobeniusNorm(mfem::HypreParMatrix& A) {
+    A.HostRead();
+    const double norm = A.FNorm();
+    A.HypreRead();
+    return norm;
+}
+
 } // namespace
 
 CondensedSaddlePointSolver::CondensedSaddlePointSolver(
@@ -193,6 +203,7 @@ void CondensedSaddlePointSolver::Setup() {
                     "Periodic condensation: " << bad
                                               << " constraint rows without a positive diagonal "
                                                  "D_ii on their non-mortar DOF");
+        C_nm->HypreRead();
     }
 
     // L = I + D_nm^{-1} C_nm (C_nm = -D_nm (I - L)), nilpotent once the round-off is dropped
@@ -200,7 +211,10 @@ void CondensedSaddlePointSolver::Setup() {
     ones = 1.0;
     std::unique_ptr<mfem::HypreParMatrix> I_lambda = DiagonalMatrix(
         comm, ones, C.RowPart(), C.GetGlobalNumRows());
+    // InvScaleRows() works on the host and leaves the matrix there; hypre on a GPU would then run
+    // its next products on the host with device vectors: hand it back (also below)
     C_nm->InvScaleRows(d);
+    C_nm->HypreRead();
     std::unique_ptr<mfem::HypreParMatrix> L;
     {
         std::unique_ptr<mfem::HypreParMatrix> L_full(mfem::Add(1.0, *I_lambda, 1.0, *C_nm));
@@ -212,7 +226,7 @@ void CondensedSaddlePointSolver::Setup() {
     std::unique_ptr<mfem::HypreParMatrix> series(mfem::Add(1.0, *I_lambda, 1.0, *L));
     std::unique_ptr<mfem::HypreParMatrix> power(mfem::ParMult(L.get(), L.get(), true));
     m_series_length = 1;
-    while (power->FNorm() > 0.0) {
+    while (HostFrobeniusNorm(*power) > 0.0) {
         m_series_length++;
         MFEM_VERIFY(
             m_series_length <= MAX_SERIES_LENGTH,
@@ -222,7 +236,7 @@ void CondensedSaddlePointSolver::Setup() {
         series.reset(mfem::Add(1.0, *series, 1.0, *power));
         power.reset(mfem::ParMult(L.get(), power.get(), true));
     }
-    if (L->FNorm() == 0.0) {
+    if (HostFrobeniusNorm(*L) == 0.0) {
         m_series_length = 0;
     }
 
@@ -230,6 +244,7 @@ void CondensedSaddlePointSolver::Setup() {
     m_Cnm_inv_T.reset(series->Transpose());
     m_Cnm_inv_T->InvScaleRows(d);
     *m_Cnm_inv_T *= -1.0;
+    m_Cnm_inv_T->HypreRead();
     m_Cnm_inv.reset(m_Cnm_inv_T->Transpose());
     // keep_mask[s](n, c) = 1 if (n, c) and (n, c + s) are both kept (not non-mortar DOFs); s = 0: 1
     // - mask
