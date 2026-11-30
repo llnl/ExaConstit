@@ -135,6 +135,12 @@ exaconstit_add_test_sources(test_time_management.cpp)
 blt_add_test(NAME    test_time_management
              COMMAND exaconstit_tests --gtest_filter=time_management.*)
 
+# ExaTrustRegionSolver with rejected steps, and its exit right after a rejected step (see the
+# comment at the top of test_trust_region.cpp). In exaconstit_tests.
+exaconstit_add_test_sources(test_trust_region.cpp)
+blt_add_test(NAME    test_trust_region
+             COMMAND exaconstit_tests --gtest_filter=trust_region.*)
+
 # SystemsBoomerAMG (src/solvers/systems_amg.hpp) keeps hypre's velocity component map across
 # operator changes (see the comment at the top of test_systems_amg.cpp). In exaconstit_tests.
 exaconstit_add_test_sources(test_systems_amg.cpp)

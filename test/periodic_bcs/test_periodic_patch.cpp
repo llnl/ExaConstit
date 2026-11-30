@@ -217,6 +217,9 @@ struct PatchResult {
     /// Trust region only: ||J y - J^T y|| / ||J y|| of the same condensed Jacobian (> 0, so the
     /// transpose check above is not vacuous)
     double transpose_asymmetry = -1.0;
+    /// Trust region only: ||[v; lambda*] - same||_inf between Recover() at w right after Mult(w)
+    /// and Recover() at w after a Mult() at another point (an exit behind a rejected trial)
+    double recover_after_trial_error = -1.0;
     int nonlinear_iterations = 0;
     /// Rigid body modes of the coarse correction in the solve (§14.8)
     int rigid_modes = -1;
@@ -478,6 +481,20 @@ PatchResult RunPatch(mfem::Element::Type type,
             w.SetSubVector(constraints.GetEssentialTrueDofs(), 0.0);
             reduced->Mult(w, R);
             reduced->Recover(w, x_full);
+            // Recover() after the last evaluation was at another point (as after an exit right
+            // behind a rejected trial step): it must evaluate again at w and give the same
+            // [v; lambda*]
+            {
+                mfem::Vector w_trial(w), R_trial(n), x_again(op.GetBlockOffsets()[2]);
+                w_trial *= 2.0;
+                R_trial.UseDevice(true);
+                x_again.UseDevice(true);
+                reduced->Mult(w_trial, R_trial);
+                reduced->Recover(w, x_again);
+                x_again -= x_full;
+                result.recover_after_trial_error = mfem::GlobalLpNorm(
+                    mfem::infinity(), x_again.Normlinf(), MPI_COMM_WORLD);
+            }
             op.Mult(x_full, r_full);
             const double norm_R = std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, R, R));
             const double norm_full = std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, r_full, r_full));
@@ -1337,6 +1354,8 @@ TEST(PeriodicCondensation, TrustRegionOnTheCondensedResidual) {
     //   feasible point, where the recovered velocity satisfies the constraint exactly;
     // - x . (J y) = y . (J^T x) for the condensed Jacobian with a non-symmetric velocity block
     //   (and J y != J^T y, so the check can fail);
+    // - Recover() gives the same [v; lambda*] when the last residual evaluation was at another
+    //   point, as after the solver stops right behind a rejected trial step;
     // - the same solution and multipliers as Newton, with the constraint holding.
     PeriodicityMask z_only;
     z_only.face_pair = {{{false, false, true}, {false, false, true}, {false, false, true}}};
@@ -1360,7 +1379,8 @@ TEST(PeriodicCondensation, TrustRegionOnTheCondensedResidual) {
             EXPECT_LT(t.merit_identity_error, 1e-10);
             EXPECT_LT(t.recovered_constraint_res, 1e-12);
             EXPECT_LT(t.transpose_error, 1e-10);
-            EXPECT_GT(t.transpose_asymmetry, 1e-3); // the check runs on a non-symmetric J
+            EXPECT_GT(t.transpose_asymmetry, 1e-3);      // the check runs on a non-symmetric J
+            EXPECT_EQ(t.recover_after_trial_error, 0.0); // evaluated again at w: bitwise equal
             EXPECT_LT(t.constraint_res, 1e-9);
             EXPECT_NEAR(t.fluctuation, a.fluctuation, 1e-8 * a.fluctuation);
             EXPECT_NEAR(t.lambda_norm, a.lambda_norm, 1e-7 * a.lambda_norm);
