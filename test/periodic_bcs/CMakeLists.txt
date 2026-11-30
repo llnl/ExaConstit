@@ -182,7 +182,7 @@ if(Python3_Interpreter_FOUND)
                   periodic_mask_change_full_cg periodic_voce_full_trdog periodic_voce_ea_trdog
                   periodic_partial_trdog periodic_voce_pa_trdog periodic_mask_change_trdog)
     if(MFEM_USE_SUPERLU)
-        # AMGF (saddle point) over many Newton iterations (SuperLU refactors, ordering kept)
+        # AMGF (saddle point) over many Newton iterations (SuperLU refactors; orders per step)
         set(_src_periodic_voce_amgf periodic_voce_full)
         set(_edit_periodic_voce_amgf "preconditioner = \"AMG\"" "preconditioner = \"AMGF\""
                                      "[Solvers.Krylov]" "${_saddle}")

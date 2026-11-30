@@ -25,7 +25,8 @@
  * manual §14.3). The subspace is about 6/n of the DOFs of an n^3 hex mesh (45 % at n = 10).
  *
  * A_s is factored by SuperLU_DIST once per Newton iteration (at the first application after
- * SetOperator()), with a minimum degree ordering kept while the pattern does not change
+ * SetOperator()), with a minimum degree ordering computed at the first factorization of each time
+ * step (NewStep()) and kept for the rest of the step while the pattern does not change
  * (MFEM_USE_SUPERLU). The factorization is the part whose time and memory grow fastest with the
  * mesh; GetSubspaceSize() reports the subspace.
  *
@@ -44,7 +45,14 @@ namespace exaconstit::periodic {
  * Column ordering: minimum degree on A^T + A (MMD_AT_PLUS_A), because SuperLU_DIST's METIS
  * ordering needs ParMETIS. Without ParMETIS, SuperLU_DIST also gathers the matrix pattern on every
  * rank to order it, so its memory is not proportional to the rank's boundary. While the matrix
- * keeps its size and nonzeros, the ordering is kept and only the factors are recomputed.
+ * keeps its size and nonzeros, the ordering is kept and only the factors are recomputed, until
+ * NewOrdering() asks for a fresh one.
+ *
+ * Why a fresh ordering per time step: SuperLU_DIST computes the column permutation on Pr A, with
+ * Pr the MC64 row permutation of the current values, and keeps it under SamePattern. Reusing it
+ * for a whole boundary condition segment would make every step's factors depend on the matrix of
+ * the segment's first step, which a restarted run does not have; ordered per step, both runs
+ * order from the same matrix and a restart continues bitwise.
  */
 class SuperLUOnHypre : public mfem::Solver {
 public:
@@ -55,6 +63,11 @@ public:
 
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
 
+    /// The next SetOperator() computes a new column ordering (also for an unchanged pattern)
+    void NewOrdering() {
+        m_new_ordering = true;
+    }
+
 private:
     MPI_Comm m_comm;
     std::unique_ptr<mfem::SuperLURowLocMatrix> m_matrix;
@@ -63,6 +76,8 @@ private:
     long long m_nnz = -1;
     /// SetOperator() was called and the next Mult() factors
     mutable bool m_factor_pending = false;
+    /// NewOrdering() was called: the next SetOperator() orders afresh
+    bool m_new_ordering = false;
 };
 
 #endif
@@ -88,6 +103,15 @@ public:
     void SetOperator(const mfem::Operator& op) override;
 
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
+
+    /**
+     * @brief Start of a time step: the next factorization of the subspace matrix orders afresh
+     *
+     * @details SystemDriver::Solve() calls this before the first attempt of every step, so the
+     * factors of a step depend only on that step's matrices, as in a restarted run (see
+     * SuperLUOnHypre).
+     */
+    void NewStep();
 
     /// Global number of subspace DOFs
     HYPRE_BigInt GetSubspaceSize() const {

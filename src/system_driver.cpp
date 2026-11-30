@@ -696,6 +696,10 @@ void SystemDriver::Solve() {
         m_lambda_start = m_lambda;
         UpdatePeriodicRightHandSide();
     }
+    if (m_periodic_amgf) {
+        // A step's factors depend only on its own matrices, as in a restarted run
+        m_periodic_amgf->NewStep();
+    }
     // One Newton solve. With periodic BCs the unknowns are [v; lambda]; every attempt of the step
     // (also a retried, smaller time step) starts from the multipliers of the start of the step.
     auto run_newton = [&]() {
@@ -840,6 +844,10 @@ void SystemDriver::RestoreSolverState() {
 // be needed.
 void SystemDriver::SolveInit() const {
     m_corrector_step = true;
+    if (m_periodic_amgf) {
+        // As in Solve(): the corrector's factors depend only on this step's matrices
+        m_periodic_amgf->NewStep();
+    }
     if (m_periodic) {
         m_lambda_before_corrector = m_lambda;
     }

@@ -12,15 +12,17 @@ void SuperLUOnHypre::SetOperator(const mfem::Operator& op) {
     CALI_CXX_MARK_SCOPE("periodic_amgf_subspace_setup");
     const auto* A = dynamic_cast<const mfem::HypreParMatrix*>(&op);
     MFEM_VERIFY(A != nullptr, "SuperLUOnHypre: the subspace matrix must be a HypreParMatrix");
-    // Same sparsity as the last matrix (same size, same nonzeros on every rank)? Then SuperLU keeps
-    // its column ordering (minimum degree on the gathered pattern, the serial part) and refactors.
-    // The count is enough: within one constraint the matrix is P^T K_gamma P on a fixed mesh, whose
-    // pattern changes only if an entry vanishes or appears, and that changes the count on some
-    // rank. (Equal counts with a moved entry would need a drop and a new entry in one update.)
+    // Same sparsity as the last matrix (same size, same nonzeros on every rank) and no new ordering
+    // asked for (NewOrdering(), once per time step)? Then SuperLU keeps its column ordering
+    // (minimum degree on the gathered pattern, the serial part) and refactors. The count is enough:
+    // within one constraint the matrix is P^T K_gamma P on a fixed mesh, whose pattern changes only
+    // if an entry vanishes or appears, and that changes the count on some rank. (Equal counts with
+    // a moved entry would need a drop and a new entry in one update.)
     hypre_ParCSRMatrix* h = *const_cast<mfem::HypreParMatrix*>(A);
     const long long nnz = hypre_CSRMatrixNumNonzeros(hypre_ParCSRMatrixDiag(h)) +
                           hypre_CSRMatrixNumNonzeros(hypre_ParCSRMatrixOffd(h));
-    int changed = !m_solver || op.Height() != height || nnz != m_nnz;
+    int changed = !m_solver || m_new_ordering || op.Height() != height || nnz != m_nnz;
+    m_new_ordering = false;
     MPI_Allreduce(MPI_IN_PLACE, &changed, 1, MPI_INT, MPI_MAX, m_comm);
     m_nnz = nnz;
     height = op.Height();
@@ -112,6 +114,10 @@ void PeriodicAMGF::Mult(const mfem::Vector& x, mfem::Vector& y) const {
     m_amgf.Mult(x, y);
 }
 
+void PeriodicAMGF::NewStep() {
+    m_subspace_solver.NewOrdering();
+}
+
 #else
 
 PeriodicAMGF::PeriodicAMGF(PeriodicConstraints& constraints, int, bool, int)
@@ -124,6 +130,8 @@ void PeriodicAMGF::UpdateConstraints() {}
 void PeriodicAMGF::SetOperator(const mfem::Operator&) {}
 
 void PeriodicAMGF::Mult(const mfem::Vector&, mfem::Vector&) const {}
+
+void PeriodicAMGF::NewStep() {}
 
 #endif
 
