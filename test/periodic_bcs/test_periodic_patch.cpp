@@ -756,12 +756,24 @@ TEST(PeriodicPatchPreconditioner, DefiningIdentities) {
     CtD.ScaleRows(d);
     std::unique_ptr<mfem::HypreParMatrix> S(mfem::ParMult(&C_e, &CtD, true));
     // HypreParMatrix::GetDiag(Vector&) takes the first entry of each row, and a product on a GPU
-    // build of hypre does not put the diagonal first: SparseMatrix::GetDiag() searches each row
+    // build of hypre does not put the diagonal first: search each row (on the host; HostRead()
+    // also tells hypre the matrix lives there, HypreRead() hands it back)
     {
-        mfem::SparseMatrix S_diag;
         S->HostRead();
-        S->GetDiag(S_diag);
-        S_diag.GetDiag(inv_s);
+        const hypre_CSRMatrix* S_diag = hypre_ParCSRMatrixDiag(
+            static_cast<hypre_ParCSRMatrix*>(*S));
+        const HYPRE_Int* I = hypre_CSRMatrixI(S_diag);
+        const HYPRE_Int* J = hypre_CSRMatrixJ(S_diag);
+        const double* data = hypre_CSRMatrixData(S_diag);
+        double* s_h = inv_s.HostWrite();
+        for (int i = 0; i < num_l; i++) {
+            s_h[i] = 0.0;
+            for (HYPRE_Int k = I[i]; k < I[i + 1]; k++) {
+                if (J[k] == i) {
+                    s_h[i] = data[k];
+                }
+            }
+        }
         S->HypreRead();
     }
     {
