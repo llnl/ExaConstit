@@ -261,7 +261,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`condensed_mech_operator.hpp/cpp`**: The periodic residual on the constraint manifold, for the TRDOG solver, and its linear solver (theory §14.9)
 - **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
 - **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
-- **`block_vector_utils.hpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why) and small hypre matrix kernels
+- **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why) and small hypre matrix kernels
 
 **Used by**: `SystemDriver` when `[Mesh] periodicity = true`
 
@@ -359,6 +359,20 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **Device Portability**: GPU-aware implementations throughout
 - **Template Usage**: Modern C++17 templates for performance
 - **Namespace Structure**: `exaconstit::` for internal components
+
+### Device Kernels and nvcc
+`mfem::forall`, `mfem::reduce` and RAJA kernels take `__host__ __device__` lambdas, which nvcc
+compiles as extended lambdas. nvcc restricts where they may appear, and some breaches compile but
+fail at run time, so follow these rules in every build, CPU-only ones included:
+- **No device lambda in a private or protected member function, or in any member of a private
+  nested class.** nvcc refuses to compile it. Put the kernel in a file-local helper (an anonymous
+  namespace in the `.cpp`) and call it from the member.
+- **No device lambda in an inline non-template function in a header.** It compiles, but nvcc keeps
+  the lambda's host stub in file-local statics, so the copy the linker keeps from one translation
+  unit can call a null pointer in another (a crash at the first launch). Define such a function in
+  a `.cpp` instead. Templates are not affected.
+- **Types named in a device lambda's parameter list must be public**, e.g. the value type of an
+  `mfem::reduce`, even when they are an implementation detail of a class.
 
 ## Key Components
 
