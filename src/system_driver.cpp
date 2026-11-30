@@ -672,6 +672,11 @@ const mfem::Array<int>& SystemDriver::GetEssTDofList() {
     return mech_operator->GetEssTDofList();
 }
 
+namespace {
+/// Name of the periodic BC multipliers among SimulationState's solver checkpoint vectors
+constexpr const char* PERIODIC_MULTIPLIERS_CHECKPOINT_NAME = "periodic_multipliers";
+} // namespace
+
 // Solve the Newton system
 void SystemDriver::Solve() {
     mfem::Vector zero;
@@ -789,6 +794,45 @@ void SystemDriver::Solve() {
         ess_bdr_func->SetTime(m_sim_state->GetTime());
     }
     MFEM_VERIFY_0(converged, "Newton Solver did not converge.");
+    if (m_periodic && m_sim_state->GetOptions().restart.write) {
+        // The multipliers start the next step's Newton solve; checkpoints keep them
+        // (RestoreSolverState())
+        m_sim_state->SetSolverCheckpointVector(
+            PERIODIC_MULTIPLIERS_CHECKPOINT_NAME, m_lambda, m_periodic->GetRowTrueDofs());
+    }
+}
+
+void SystemDriver::RestoreSolverState() {
+    if (!m_periodic) {
+        return;
+    }
+    const auto* stored = m_sim_state->GetRestoredSolverCheckpointVector(
+        PERIODIC_MULTIPLIERS_CHECKPOINT_NAME);
+    // Same answer on every rank: every rank file of a checkpoint has the same groups
+    MFEM_VERIFY_0(stored != nullptr,
+                  "The checkpoint has no periodic BC multipliers: it was written by a run without "
+                  "periodic BCs, or by a version of ExaConstit that did not save them");
+    const mfem::Array<int>& rows = m_periodic->GetRowTrueDofs();
+    std::map<int, double> by_row;
+    const double* values = stored->values.HostRead();
+    const int* keys = stored->keys.HostRead();
+    for (int i = 0; i < stored->keys.Size(); i++) {
+        by_row[keys[i]] = values[i];
+    }
+    bool rows_match = by_row.size() == static_cast<size_t>(rows.Size());
+    m_lambda.SetSize(rows.Size());
+    double* lambda = m_lambda.HostWrite();
+    for (int r = 0; r < rows.Size() && rows_match; r++) {
+        const auto it = by_row.find(rows[r]);
+        rows_match = it != by_row.end();
+        lambda[r] = rows_match ? it->second : 0.0;
+    }
+    bool all_match = false;
+    MPI_Allreduce(&rows_match, &all_match, 1, MPI_C_BOOL, MPI_LAND, MPI_COMM_WORLD);
+    MFEM_VERIFY_0(all_match,
+                  "The periodic constraint rows of the restart step differ from the checkpoint's: "
+                  "the [[BCs.periodic_bcs]] entries of the completed steps must stay the same");
+    m_lambda_start = m_lambda;
 }
 
 // Solve the Newton system for the 1st time step

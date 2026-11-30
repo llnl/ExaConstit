@@ -848,11 +848,35 @@ if(ENABLE_AXOM)
                          LABELS "restart"
                          PROCESSORS ${_restart_outputs_np})
 
+    # Periodic restart (the periodic case of test_restart_runs.py, part of the default suite):
+    # the constraint multipliers are checkpointed and put back on the constraint rows of the
+    # restart step, also across a periodicity change; restarts and chained runs must equal the
+    # uninterrupted run bitwise, at 1, 2 and 4 ranks
+    foreach(_np 1 2 4)
+        if(_np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+            continue()
+        endif()
+        add_test(NAME test_restart_periodic_np${_np}
+                 COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/test_restart_runs.py
+                         --cases periodic
+                         --np ${_np}
+                         --always-mpiexec
+                         --mpiexec ${_restart_outputs_mpiexec}
+                         --exe $<TARGET_FILE:mechanics>
+                         --compare-tool $<TARGET_FILE:compare_restart_checkpoints>
+                         --workdir ${CMAKE_BINARY_DIR}/test/restart_periodic_np${_np}
+                 WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+        set_tests_properties(test_restart_periodic_np${_np} PROPERTIES
+                             LABELS "restart;periodic"
+                             PROCESSORS ${_np})
+    endforeach()
+
     # Restart tests on real runs (test_restart_runs.py): cyclic loading chained every 1 and 2
-    # cycles, long monotonic tension chained halfway, a run with empty ranks, restarts from past
-    # reference checkpoints, and a negative control. They take 10-15 minutes on 8 ranks, so they
-    # are not part of the default (CI) test suite. Developers working on the restart code must
-    # enable them locally with -DEXACONSTIT_ENABLE_LONG_TESTS=ON and make sure they pass:
+    # cycles, long monotonic tension chained halfway, a run with empty ranks, a periodic run,
+    # restarts from past reference checkpoints, and a negative control. They take 10-15 minutes
+    # on 8 ranks, so they are not part of the default (CI) test suite. Developers working on the
+    # restart code must enable them locally with -DEXACONSTIT_ENABLE_LONG_TESTS=ON and make sure
+    # they pass:
     #     ctest -L long --output-on-failure
     option(EXACONSTIT_ENABLE_LONG_TESTS
            "Register the long-running tests (run-level restart tests); not for CI" OFF)

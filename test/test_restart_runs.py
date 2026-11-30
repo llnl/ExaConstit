@@ -36,6 +36,9 @@ Cases:
                restarted from its halfway checkpoint; the negative control runs here.
   empty_ranks  Short tension run on a 2-element mesh, so with more than 2 ranks every rank but
                two owns no elements. Covers checkpointing and restarting with empty ranks.
+  periodic     Periodic BCs (condensed formulation) on a 6^3 mesh, fully periodic and then
+               periodic in x and y only. Covers the constraint multipliers in the checkpoint
+               and their restoration on the rows of the restart step's BC segment.
   outputs      Short tension run with ParaView and VisIt output, and Conduit output with
                --conduit (not run by default; a short ctest of its own): checkpoints are written
                inside the run's output folder, and a restart (also from an earlier checkpoint)
@@ -43,9 +46,9 @@ Cases:
                an uninterrupted run.
 
 Defaults: 16^3 = 4096 hex elements, 8 MPI ranks, 4 cycles of +/-1% strain (160 steps), 10%
-monotonic strain (100 steps), and a 20-step empty-rank run. Run with --help for the options
-(mesh size, rank count, checkpoint interval and retention, which reference checkpoints to
-restart from).
+monotonic strain (100 steps), a 20-step empty-rank run and a 12-step periodic run. Run with
+--help for the options (mesh size, rank count, checkpoint interval and retention, which reference
+checkpoints to restart from).
 """
 
 import argparse
@@ -78,6 +81,7 @@ class MeshSpec:
     """Auto-generated mesh used by a test case"""
     nxyz: Tuple[int, int, int]
     grain_file: str
+    periodic: bool = False
 
     @property
     def num_elements(self) -> int:
@@ -155,6 +159,49 @@ def bc_block(update_steps: List[int], top_velocities: List[float]) -> str:
 """
 
 
+def periodic_bc_block(change_step: int) -> str:
+    """
+    Build the [BCs] table of the periodic case
+
+    Fully periodic up to change_step - 1, with a macroscopic velocity gradient that mixes
+    tension along z, lateral contraction and xz shear; from change_step on, periodic in x and y
+    only, so the z faces become traction free and the constraint loses its z-face rows (the
+    multipliers of the remaining rows carry over). The velocity_gradient_bcs entries only supply
+    Lbar and the origin: the boundary conditions are purely periodic.
+
+    Args:
+        change_step: Step at which the second entry takes effect (> 1)
+
+    Returns:
+        TOML text of the [BCs] table
+    """
+    rate = TOP_VELOCITY
+    lbar_1 = [[-0.5 * rate, 0.0, 0.3 * rate], [0.0, -0.5 * rate, 0.0], [0.0, 0.0, rate]]
+    lbar_2 = [[-0.5 * rate, 0.2 * rate, 0.0], [0.0, -0.5 * rate, 0.0], [0.0, 0.0, rate]]
+
+    def matrix(lbar: List[List[float]]) -> str:
+        return ("[" + ",\n                             ".join(
+            "[" + ", ".join(repr(v) for v in row) + "]" for row in lbar) + "]")
+
+    return f"""[BCs]
+    [BCs.time_info]
+        cycle_dependent = true
+        cycles = [1, {change_step}]
+    [[BCs.periodic_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = 7
+    [[BCs.periodic_bcs]]
+        essential_ids = [2, 3, 5, 6]
+        essential_comps = 7
+    [[BCs.velocity_gradient_bcs]]
+        velocity_gradient = {matrix(lbar_1)}
+        origin = [0.0, 0.0, 0.0]
+    [[BCs.velocity_gradient_bcs]]
+        velocity_gradient = {matrix(lbar_2)}
+        origin = [0.0, 0.0, 0.0]
+"""
+
+
 def restart_block(restart: Dict[str, object]) -> str:
     """
     Build the [Restart] table
@@ -200,6 +247,7 @@ def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: 
         conduit: With visualize, also write Conduit (Mesh Blueprint, HDF5) files
     """
     viz = "true" if visualize else "false"
+    periodicity = "    periodicity = true\n" if mesh.periodic else ""
     viz_conduit = "true" if visualize and conduit else "false"
     path.write_text(f"""Version = "0.10.0"
 basename = "{basename}"
@@ -266,7 +314,7 @@ grain_file = "{mesh.grain_file}"
     ref_ser = 0
     ref_par = 0
     p_refinement = 1
-    [Mesh.Auto]
+{periodicity}    [Mesh.Auto]
         mxyz = [1.0, 1.0, 1.0]
         nxyz = [{mesh.nxyz[0]}, {mesh.nxyz[1]}, {mesh.nxyz[2]}]
 
@@ -719,13 +767,15 @@ def run_from_reference(h: Harness, ref: str, ref_cycles: List[int], from_cycles:
 
 
 def run_negative_control(h: Harness, ref: str, ref_cycles: List[int], mesh: MeshSpec, bcs: str,
-                         total_steps: int) -> None:
+                         total_steps: int, target: str = "state_variables",
+                         cycle: Optional[int] = None) -> None:
     """
     Restart from a perturbed copy of a reference checkpoint; the result must differ
 
-    The latest reference checkpoint before the end is copied, and every beginning-of-step state
-    variable on rank 0 is scaled by (1 + 1e-12). The end-of-step partners are stored as copies
-    of those values, so they are perturbed consistently. A continuation then restarts from the
+    A reference checkpoint is copied and part of its state on rank 0 is scaled by (1 + 1e-12):
+    every beginning-of-step state variable (target "state_variables"; the end-of-step partners
+    are stored as copies of those values, so they are perturbed consistently), or the periodic
+    BC multipliers (target "periodic_multipliers", an owned solver vector). A continuation then restarts from the
     copy, and its final checkpoint and outputs must differ from the reference. This shows that
     the restored state is what the continuation actually uses, and that the comparisons pick up
     even a tiny difference. Skipped with a warning if h5py is not available.
@@ -737,6 +787,8 @@ def run_negative_control(h: Harness, ref: str, ref_cycles: List[int], mesh: Mesh
         mesh: Mesh of the case
         bcs: [BCs] table
         total_steps: Last step of the run
+        target: What to perturb: "state_variables" or "periodic_multipliers"
+        cycle: Checkpoint to copy (default: the latest one before the end)
     """
     try:
         import h5py
@@ -746,20 +798,30 @@ def run_negative_control(h: Harness, ref: str, ref_cycles: List[int], mesh: Mesh
     candidates = [c for c in ref_cycles if c < total_steps]
     if not candidates:
         return
-    cycle = candidates[-1]  # the latest one keeps this extra run short
+    if cycle is None:
+        cycle = candidates[-1]  # the latest one keeps this extra run short
     name = f"{ref}_perturbed{cycle}"
     source = h.workdir / f"ckpt_{name}_src"
     shutil.copytree(h.checkpoint(checkpoint_root(ref), cycle), source / f"cycle_{cycle:010d}")
     with h5py.File(source / f"cycle_{cycle:010d}" / "rank_000000.hdf5", "r+") as f:
-        paths = [f"sidre/external/qfuncs/{g}/values" for g in f["sidre/external/qfuncs"]
-                 if g.startswith("state_var_beg")]
+        if target == "periodic_multipliers":
+            # Owned view: its data lives in the Sidre buffer the view points at
+            view = "sidre/groups/solver_vectors/groups/periodic_multipliers/views/values"
+            paths = []
+            if view in f:
+                paths = [f"sidre/buffers/buffer_id_{int(f[view + '/buffer_id'][0])}/data"]
+            labels = ["periodic_multipliers"]
+        else:
+            paths = [f"sidre/external/qfuncs/{g}/values" for g in f["sidre/external/qfuncs"]
+                     if g.startswith("state_var_beg")]
+            labels = [p.split("/")[3] for p in paths]
         if not paths:
-            h.check(False, f"{name}: found state_var_beg arrays to perturb")
+            h.check(False, f"{name}: found {target} arrays to perturb on rank 0")
             return
         for path in paths:
             f[path][...] = f[path][...] * (1.0 + 1e-12)
-    print(f"  negative control: perturbed {', '.join(p.split('/')[3] for p in paths)} by 1e-12 "
-          f"(relative) in a copy of {ref} cycle {cycle}")
+    print(f"  negative control: perturbed {', '.join(labels)} by 1e-12 (relative) in a copy of "
+          f"{ref} cycle {cycle}")
     write_toml(h.workdir / f"{name}.toml", name, mesh, h.args.num_grains, bcs,
                time_of(total_steps),
                {"write": True, "interval": 0, "write_final": True, "keep_last": 0,
@@ -885,6 +947,45 @@ def run_empty_ranks(h: Harness, mesh: MeshSpec) -> None:
     run_from_reference(h, ref, ref_cycles, from_cycles, mesh, bcs, total_steps)
 
 
+def run_periodic(h: Harness, mesh: MeshSpec) -> None:
+    """
+    Periodic case: periodic BCs whose constraint rows change mid-run
+
+    The restarted runs must continue with the constraint multipliers of the checkpointed step
+    (saved as a solver vector of the checkpoint), on the constraint rows of the boundary
+    condition segment the checkpoint was written in. The periodicity changes at step
+    change_step (periodic_bc_block()), so the chain's segments and the restarts cover a
+    checkpoint before the change (the next step is the update step) and after it (the update
+    is replayed before the multipliers are put back). The reference checkpoints compared
+    bitwise include the multipliers. A negative control restarts from a copy of the checkpoint
+    before the change with the multipliers on rank 0 perturbed by 1e-12, and must differ.
+
+    Args:
+        h: Test harness
+        mesh: Mesh of the case (periodicity = true)
+    """
+    args = h.args
+    total_steps = args.periodic_steps
+    change_step = total_steps // 2 - 1
+    bcs = periodic_bc_block(change_step)
+    interval = 2
+    print(f"\n== periodic: {total_steps} steps, fully periodic, then x and y only from step "
+          f"{change_step}; reference checkpoints every {interval} steps")
+
+    ref = "periodic_ref"
+    ref_cycles = run_reference(h, ref, mesh, bcs, total_steps, interval)
+    run_chain(h, ref, ref_cycles, "periodic_chain", mesh, bcs,
+              [change_step - 2, change_step + 1, total_steps])
+    restartable = [c for c in ref_cycles if c < total_steps]
+    default_from = [c for c in (change_step - 1, change_step + 1) if c in restartable]
+    from_cycles = parse_cycles(args.periodic_restart_from, restartable, default_from)
+    run_from_reference(h, ref, ref_cycles, from_cycles, mesh, bcs, total_steps)
+    if args.negative_control and change_step - 1 in ref_cycles:
+        # The restored multipliers must be the ones the continuation starts from
+        run_negative_control(h, ref, ref_cycles, mesh, bcs, total_steps,
+                             target="periodic_multipliers", cycle=change_step - 1)
+
+
 def run_outputs(h: Harness, mesh: MeshSpec) -> None:
     """
     Output case: where checkpoints go, and visualization files across restarts
@@ -1002,8 +1103,9 @@ def main() -> int:
                    default=str(SCRIPT_DIR / ".." / "bin" / "compare_restart_checkpoints"))
     p.add_argument("--data-dir", default=None, help="directory with props_cp_voce.txt etc.")
     p.add_argument("--workdir", default=str(Path.cwd() / "restart_runs"))
-    p.add_argument("--cases", default="cyclic,monotonic,empty_ranks",
-                   help="comma-separated cases to run (default cyclic,monotonic,empty_ranks)")
+    p.add_argument("--cases", default="cyclic,monotonic,empty_ranks,periodic",
+                   help="comma-separated cases to run (default cyclic,monotonic,empty_ranks,"
+                        "periodic)")
     p.add_argument("--nxyz", type=int, default=16,
                    help="cyclic/monotonic: elements per cube edge (default 16)")
     p.add_argument("--num-grains", type=int, default=500)
@@ -1031,6 +1133,13 @@ def main() -> int:
                         "(default: the halfway checkpoint)")
     p.add_argument("--empty-ranks-steps", type=int, default=20,
                    help="empty_ranks: steps (default 20)")
+    p.add_argument("--periodic-steps", type=int, default=12,
+                   help="periodic: steps (default 12; the periodicity changes at steps/2 - 1)")
+    p.add_argument("--periodic-nxyz", type=int, default=6,
+                   help="periodic: elements per cube edge (default 6)")
+    p.add_argument("--periodic-restart-from", default=None,
+                   help="periodic: reference cycles to restart from: list, 'all' or 'none' "
+                        "(default: the checkpoints just before and just after the change)")
     p.add_argument("--conduit", action="store_true",
                    help="outputs: also write and check Conduit output (MFEM built with Conduit)")
     p.add_argument("--no-negative-control", dest="negative_control", action="store_false",
@@ -1050,6 +1159,8 @@ def main() -> int:
         "monotonic": (run_monotonic, MeshSpec((args.nxyz,) * 3, "grains.txt")),
         "empty_ranks": (run_empty_ranks, MeshSpec((2, 1, 1), "grains_empty_ranks.txt")),
         "outputs": (run_outputs, MeshSpec((args.nxyz,) * 3, "grains.txt")),
+        "periodic": (run_periodic, MeshSpec((args.periodic_nxyz,) * 3, "grains_periodic.txt",
+                                            periodic=True)),
     }
     requested = [c.strip() for c in args.cases.split(",") if c.strip()]
     unknown = [c for c in requested if c not in cases]

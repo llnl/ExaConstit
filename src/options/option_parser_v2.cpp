@@ -846,11 +846,6 @@ bool ExaOptions::validate_periodic_bcs() const {
                       "z-loading BC (`BCs.expt_mono_def_flag`)");
         return false;
     }
-    if (restart.write || restart.read) {
-        WARNING_0_OPT("Error: restarts are not supported with periodic BCs yet (the Lagrange "
-                      "multipliers are not written to the checkpoint)");
-        return false;
-    }
     const auto& linear = solvers.linear_solver;
     if (linear.periodic_formulation == PeriodicFormulation::NOTYPE) {
         WARNING_0_OPT("Error: `Solvers.Krylov.periodic_formulation` must be \"CONDENSED\" or "

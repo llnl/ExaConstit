@@ -408,6 +408,23 @@ public:
     void UpdateEssBdr();
 
     /**
+     * @brief Restore the solver state that is not part of SimulationState (restart runs)
+     *
+     * @details With periodic BCs, the constraint multipliers of the last converged step are the
+     * start of the next Newton solve (theory manual §14.7), so a restarted run needs them to
+     * continue bitwise. Every converged step hands them to SimulationState (through
+     * SetSolverCheckpointVector(), keyed by the multiplier true DOF of each constraint row) when
+     * checkpoints are written; this maps the restored values back onto the constraint rows.
+     *
+     * Call once on a restart run, after SimulationState::RestoreFromCheckpoint() and after the
+     * boundary conditions were brought to the segment of the restart step (UpdateEssBdr()), so
+     * the rows are those the checkpointed run had. Aborts on every rank if the checkpoint has
+     * no multipliers or their rows differ from this run's (the [[BCs.periodic_bcs]] schedule of
+     * the completed steps changed). Does nothing without periodic BCs. Collective.
+     */
+    void RestoreSolverState();
+
+    /**
      * @brief Update velocity field with current boundary condition values.
      *
      * Applies essential boundary conditions to the velocity field and updates the

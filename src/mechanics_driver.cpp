@@ -400,6 +400,11 @@ int main(int argc, char* argv[]) {
             }
         }
         auto v_sol = sim_state->GetPrimalField();
+        if (sim_state->IsRestartRun()) {
+            // Solver state kept outside SimulationState (the periodic BC multipliers), once the
+            // boundary conditions above are those of the restart step
+            oper.RestoreSolverState();
+        }
         // The schedule step whose boundary condition update was last checked. Update steps
         // (BCs.update_steps) count schedule steps: the sub-steps of a retried fixed / custom step
         // are extra driver iterations of the same schedule step and change no boundary condition.
