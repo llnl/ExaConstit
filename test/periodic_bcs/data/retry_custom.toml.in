@@ -1,11 +1,12 @@
 # Regression deck of retried CUSTOM time steps (test/periodic_bcs/CMakeLists.txt): the
-# periodic_voce_ea RVE (125 Voce grains) with at most 3 Newton iterations, so the long steps of
-# the schedule fail and are retried, then finished in sub-steps of a quarter of their size. The
-# velocity gradient changes at a long step (BCs.update_steps), so the retry also repeats the
-# boundary condition change's corrector at the sub-step size. The same deck with the sub-steps
-# written out in the schedule (and the change moved to the matching cycle) must give the same
-# average stress at every step, with periodic BCs and with the velocity gradient prescribed on
-# every face. Written by CMake: the periodicity, the schedule (dt.txt) and the change cycles.
+# periodic_voce_ea RVE (125 Voce grains) with few Newton iterations allowed, so the long change
+# step of the schedule fails, is retried and is finished in sub-steps of a quarter of its size.
+# The velocity gradient changes at that step (BCs.update_steps), so the retry also repeats the
+# boundary condition change's corrector at the sub-step size, and changes again two schedule
+# steps later, after the sub-steps. The same deck with the sub-steps written out in the schedule
+# (and the changes moved to the matching cycles) must give the same average stress at every
+# step, with periodic BCs and with the velocity gradient prescribed on every face. Written by
+# CMake: the periodicity, the Newton iteration limit, the schedule (dt.txt) and the change cycles.
 Version = "0.9.0"
 basename = "retry_custom"
 
@@ -29,7 +30,8 @@ basename = "retry_custom"
     [BCs.time_info]
         cycle_dependent = true
         cycles = [@_rc_cycles@]
-    # Extension along z, then a symmetric x-z shear from the change cycle
+    # Extension along z, a symmetric x-z shear from the long retried step, and extension again
+    # two schedule steps later (after the retry's sub-steps)
     [[BCs.velocity_gradient_bcs]]
         essential_ids = [1, 2, 3, 4, 5, 6]
         essential_comps = [7, 7, 7, 7, 7, 7]
@@ -43,6 +45,13 @@ basename = "retry_custom"
         velocity_gradient = [[0.0, 0.0, 0.001],
                              [0.0, 0.0, 0.0],
                              [0.001, 0.0, 0.0]]
+        origin = [0.0, 0.0, 0.0]
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = [7, 7, 7, 7, 7, 7]
+        velocity_gradient = [[-0.0005, 0.0, 0.0],
+                             [0.0, -0.0005, 0.0],
+                             [0.0, 0.0, 0.001]]
         origin = [0.0, 0.0, 0.0]
 
 [Model]

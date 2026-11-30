@@ -253,9 +253,9 @@ if(Python3_Interpreter_FOUND)
         endif()
     endforeach()
 
-    # Retried CUSTOM steps (data/retry_custom.toml.in): the schedule
-    #   retried   0.25 0.25 1 1 0.25 0.25, the velocity gradient changing at cycle 4
-    #   substeps  0.25 0.25 1 0.25 0.25 0.25 0.25 0.25 0.25, the change at cycle 4
+    # Retried CUSTOM steps (data/retry_custom.toml.in): the schedules
+    #   retried   0.25 0.25 1 1 0.25 0.25, the velocity gradient changing at cycles 4 and 6
+    #   substeps  0.25 0.25 1 0.25 0.25 0.25 0.25 0.25 0.25, the changes at cycles 4 and 9
     # The long change step fails (Newton iterations limited to what every other step needs: 4
     # periodic, 3 non-periodic), so it is retried from the last converged state at dt / 4, with
     # its boundary values and the change's corrector at that dt, and finished in three more
@@ -263,10 +263,12 @@ if(Python3_Interpreter_FOUND)
     # round-off; identical when measured), with a row per sub-step (9 rows from 6 schedule
     # entries, which the comparison checks, so the retry did happen). A retry that kept the failed
     # attempt's state, the previous step's boundary values or the corrector of the long step, or
-    # moved the change to another step, gives other answers.
+    # a change keyed on driver iterations instead of schedule steps (cycle 6 would then fall on a
+    # sub-step), gives other answers.
     set(_rc_dt_retried "0.25\n0.25\n1.0\n1.0\n0.25\n0.25\n")
     set(_rc_dt_substeps "0.25\n0.25\n1.0\n0.25\n0.25\n0.25\n0.25\n0.25\n0.25\n")
-    set(_rc_cycles "1, 4")
+    set(_rc_cycles_retried "1, 4, 6")
+    set(_rc_cycles_substeps "1, 4, 9")
     file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/retry_custom.toml.in _rc_template)
     foreach(_bc periodic nonperiodic)
         if(_bc STREQUAL "periodic")
@@ -283,6 +285,7 @@ if(Python3_Interpreter_FOUND)
                 file(MAKE_DIRECTORY ${_run_dir})
                 string(REGEX MATCHALL "\n" _rc_lines "${_rc_dt_${_kind}}")
                 list(LENGTH _rc_lines _rc_nsteps)
+                set(_rc_cycles "${_rc_cycles_${_kind}}")
                 string(CONFIGURE "${_rc_template}" _text @ONLY)
                 file(WRITE ${_run_dir}/${_name}.toml "${_text}")
                 file(WRITE ${_run_dir}/dt.txt "${_rc_dt_${_kind}}")
