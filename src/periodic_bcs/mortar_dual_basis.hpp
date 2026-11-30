@@ -3,6 +3,7 @@
 #include "mfem.hpp"
 
 #include <array>
+#include <vector>
 
 /**
  * @file mortar_dual_basis.hpp
@@ -46,8 +47,10 @@
  * - square [0, 1]^2:   vertices (0,0), (1,0), (1,1), (0,1)
  * On [0, 1] the theory's segment duals \f$(1 \mp 3\xi)/2\f$ become \f$2 - 3x\f$ and \f$3x - 1\f$.
  * The multiplier values at a point are \f$M(\xi) = A N(\xi)\f$ with \f$N(\xi)\f$ from MFEM's
- * `FiniteElement::CalcShape`. Only linear elements appear: higher-order fields use linear
- * multipliers on a refined boundary mesh (§9).
+ * `FiniteElement::CalcShape`. The functions above are for linear elements. Higher-order fields
+ * (theory manual §9.7, a proposal) build their multipliers from the linear shape functions of a
+ * refined boundary mesh, made biorthogonal to the order-p shape functions:
+ * BiorthogonalCoefficients() and ModifiedCoefficients() give the general forms.
  */
 
 namespace exaconstit::periodic {
@@ -143,5 +146,51 @@ DualCoefficients ElementDualBasisCoefficients(const mfem::DenseMatrix& mass,
 DualCoefficients ModifiedDualBasisCoefficients(mfem::Geometry::Type geom,
                                                const DualCoefficients& A,
                                                const std::array<bool, MAX_DUAL_NODES>& dropped);
+
+/**
+ * @brief Biorthogonal coefficients of n functions against n others, \f$A = \mathrm{diag}(d)\,
+ *        X^{-1}\f$ (theory manual (7.3) and §9.7)
+ *
+ * With \f$X_{kj} = \int_E \phi_k N_j\f$ (the functions \f$\phi_k\f$ the multipliers are
+ * built from, against the shape functions \f$N_j\f$ of the velocity) the multipliers
+ * \f$M_i = \sum_k A_{ik} \phi_k\f$ satisfy \f$\int_E M_i N_j = \delta_{ij} d_j\f$. At order 1,
+ * \f$\phi = N\f$ and d the lumped mass (ElementDualBasisCoefficients()); at order p >= 2,
+ * \f$\phi\f$ are the linear (LOR) shape functions of the refined element, N the order-p ones.
+ *
+ * @param cross n x n matrix X (need not be symmetric)
+ * @param scale The diagonal d (n entries, all positive)
+ * @return Row-major n x n coefficients
+ */
+std::vector<double> BiorthogonalCoefficients(const mfem::DenseMatrix& cross,
+                                             const mfem::Vector& scale);
+
+/**
+ * @brief The crosspoint modification for n multipliers of one element (general form of
+ *        ModifiedDualBasisCoefficients())
+ *
+ * Only the multipliers of the partition of unity (unity[k]: the constant 1 is the sum of the
+ * unity multipliers, theory manual §9.7) take part: a dropped unity node's multiplier goes to the
+ * kept unity nodes sharing an element edge with it, or to all kept unity nodes if none does, with
+ * equal weights summing to 1. A dropped node outside the partition of unity is removed without
+ * handing anything on. This keeps \f$\sum_{i\ \mathrm{kept,\ unity}} \tilde M_i = 1\f$ whenever a
+ * kept unity node exists, and biorthogonality among the kept nodes. With every node of the unity
+ * it is exactly ModifiedDualBasisCoefficients().
+ *
+ * @param n       Number of multipliers (nodes) of the element
+ * @param edges   Element edges as pairs of local nodes (for p >= 2 the edges of the refined
+ *                elements)
+ * @param A       Unmodified, biorthogonal coefficients (row-major n x n)
+ * @param dropped dropped[k]: local node k has no multiplier on this element
+ * @param unity   unity[k]: local node k's multiplier belongs to the partition of unity
+ * @return Row-major n x n coefficients; rows of dropped nodes are zero
+ */
+std::vector<double> ModifiedCoefficients(int n,
+                                         const std::vector<std::array<int, 2>>& edges,
+                                         const std::vector<double>& A,
+                                         const std::vector<bool>& dropped,
+                                         const std::vector<bool>& unity);
+
+/// Edges (pairs of local vertices) of a linear boundary element, in MFEM vertex order
+std::vector<std::array<int, 2>> LinearElementEdges(mfem::Geometry::Type geom);
 
 } // namespace exaconstit::periodic

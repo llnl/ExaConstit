@@ -658,18 +658,6 @@ TEST_P(PeriodicPatchTest, SolvesTheRve) {
                   << ", ||C u - g||_inf = " << r.constraint_res << "\n";
     }
     EXPECT_LT(r.constraint_res, 1e-9);
-    if (order >= 2 && perturb) {
-        // KNOWN LIMITATION (to be fixed): with order >= 2 the
-        // constraint uses the linear shapes of the refined (LOR) boundary elements for the velocity
-        // too, which differ from the order-p trace between the nodes. On matching faces the two
-        // sides' errors mirror each other and cancel; on non-matching faces they do not, so the
-        // patch test is only approximate. Reported here, checked loosely.
-        if (mfem::Mpi::Root()) {
-            std::cout << "  (order >= 2 on non-matching faces: known LOR limitation, phase 8)\n";
-        }
-        EXPECT_LT(r.average_F_error, 1e-3);
-        return;
-    }
     EXPECT_LT(r.average_F_error, 1e-9);
     if (pattern == Pattern::HOMOGENEOUS) {
         EXPECT_LT(r.fluctuation, 1e-9) << "homogeneous RVE: the affine field is the solution";
@@ -1457,6 +1445,60 @@ TEST(PeriodicCondensation, TrustRegionInAnotherLengthUnit) {
     EXPECT_NEAR(a.fluctuation, n.fluctuation, 1e-8 * n.fluctuation);
     EXPECT_NEAR(a.lambda_norm, n.lambda_norm, 1e-7 * n.lambda_norm);
     EXPECT_LT(a.constraint_res, 1e-9);
+}
+
+TEST_P(PeriodicPatchMeshTest, OrderTwoPatchTestOnNonMatchingFaces) {
+    // Order 2 on non-matching faces (theory manual §9.7): the multipliers are built from the
+    // linear (LOR) shape functions of the refined boundary elements but made biorthogonal to the
+    // order-2 shape functions, and the coupling integrates the order-2 shapes on both sides. A
+    // constant traction is then balanced exactly (the consistent nodal forces int N_j^(2) sigma n,
+    // zero at the tri-6 vertices), so the homogeneous RVE is solved by the affine field and the
+    // average theorem holds to round-off, at every refinement, on the saddle-point and the
+    // condensed formulations. The y = 1 face is perturbed in plane (4^3, 8^3), or the mesh graded
+    // so that every face pair differs.
+    const mfem::Element::Type type = GetParam();
+    struct Case {
+        Pattern pattern;
+        int cells;
+        bool graded;
+        MeshVariant::Solve solve;
+    };
+    const Case cases[] = {
+        {Pattern::HOMOGENEOUS, 4, false, MeshVariant::Solve::AMG},
+        {Pattern::HOMOGENEOUS, 4, false, MeshVariant::Solve::CONDENSED_AMG},
+        {Pattern::HOMOGENEOUS, 8, false, MeshVariant::Solve::AMG},
+        {Pattern::HOMOGENEOUS, 4, true, MeshVariant::Solve::AMG},
+        {Pattern::HOMOGENEOUS, 4, true, MeshVariant::Solve::CONDENSED_JACOBI},
+        {Pattern::STRIP, 4, false, MeshVariant::Solve::AMG},
+        {Pattern::STRIP, 4, false, MeshVariant::Solve::CONDENSED_AMG},
+        {Pattern::CHECKERBOARD, 4, false, MeshVariant::Solve::AMG},
+        {Pattern::CHECKERBOARD, 8, false, MeshVariant::Solve::CONDENSED_AMG},
+        {Pattern::CHECKERBOARD, 4, true, MeshVariant::Solve::CONDENSED_AMG},
+    };
+    const char* names[] = {"homogeneous", "strip", "checkerboard"};
+    for (const Case& c : cases) {
+        MeshVariant variant;
+        variant.cells = c.cells;
+        variant.graded = c.graded;
+        variant.solve = c.solve;
+        // Graded: the faces differ through the grading, no extra perturbation
+        const PatchResult r = RunPatch(
+            type, 2, c.pattern, !c.graded, PeriodicityMask::Full(), nullptr, variant);
+        if (mfem::Mpi::Root()) {
+            std::cout << "  order 2, " << (c.graded ? "graded" : "perturbed") << ", "
+                      << names[static_cast<int>(c.pattern)] << ", " << c.cells << "^3, solve "
+                      << static_cast<int>(c.solve) << ": ||u - u_lin||_inf = " << r.fluctuation
+                      << ", ||<F> - F_bar||_inf = " << r.average_F_error
+                      << ", ||C u - g||_inf = " << r.constraint_res << "\n";
+        }
+        EXPECT_LT(r.constraint_res, 1e-9);
+        EXPECT_LT(r.average_F_error, 1e-9);
+        if (c.pattern == Pattern::HOMOGENEOUS) {
+            EXPECT_LT(r.fluctuation, 1e-9) << "homogeneous RVE: the affine field is the solution";
+        } else {
+            EXPECT_GT(r.fluctuation, 1e-3);
+        }
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Meshes,

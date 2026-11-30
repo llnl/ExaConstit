@@ -26,6 +26,8 @@
  *   nodes, so a LOR vertex index is directly a node index of the multiplier space. Only the LOR
  * mesh topology is used; ownership of shared nodes always comes from the order-p space (the LOR
  * mesh may choose other owners);
+ * - the order-p face elements (parents) with all their nodes, and for each linear face element
+ *   its parent: at p >= 2 the multipliers are defined per parent (theory manual §9.7);
  * - the linear surface elements (the submesh elements for p = 1, the LOR elements for p >= 2) on
  * the box faces, and the segments of their edges that lie on the box edges, each segment kept by
  * one rank only;
@@ -59,6 +61,32 @@ struct SurfaceElement {
     /// multiplier on this element depends on which lower-level constraints are active for each
     /// velocity component; the constraint assembly decides that.
     std::array<bool, 4> on_lower_entity = {false, false, false, false};
+    /// Face elements: index of the order-p element (PeriodicSurface::GetFaceParents()) this linear
+    /// element is part of; -1 for box-edge segments
+    int parent = -1;
+    /// Face elements: position of vertex k in the parent's node list (SurfaceParent::nodes)
+    std::array<int, 4> parent_local = {-1, -1, -1, -1};
+};
+
+/**
+ * @brief One order-p face element of the boundary submesh: the element on which the multipliers of
+ *        its nodes are defined (theory manual `doc/periodic_bcs_theory.md`, §9.7)
+ *
+ * For p = 1 it is the linear face element itself. For p >= 2 it is split into the p^2 linear (LOR)
+ * face elements listed in `sub_elements`, whose vertices are exactly its nodes.
+ */
+struct SurfaceParent {
+    /// mfem::Geometry::TRIANGLE or SQUARE
+    mfem::Geometry::Type geom = mfem::Geometry::INVALID;
+    /// Box face (PeriodicBox::FaceIndex)
+    int entity = -1;
+    /// Surface nodes, in the DOF order of MFEM's order-p H1 element of the geometry
+    /// (PeriodicSurface::GetParentElement())
+    std::vector<int> nodes;
+    /// on_lower_entity[k]: node k lies on a box edge or corner (as SurfaceElement::on_lower_entity)
+    std::vector<bool> on_lower_entity;
+    /// Indices of its linear face elements in PeriodicSurface::GetFaceElements()
+    std::vector<int> sub_elements;
 };
 
 /**
@@ -128,10 +156,57 @@ public:
         return m_edge_segments;
     }
 
+    /// Order of the velocity space (and of the parent face elements)
+    int GetOrder() const {
+        return m_order;
+    }
+
+    /// Order-p face elements on this rank (all six faces); for p = 1 one per linear face element,
+    /// in the same order
+    const std::vector<SurfaceParent>& GetFaceParents() const {
+        return m_face_parents;
+    }
+
+    /// MFEM's order-p H1 element of a face geometry (TRIANGLE or SQUARE): the shape functions of
+    /// the parents, in the order of SurfaceParent::nodes
+    const mfem::FiniteElement& GetParentElement(mfem::Geometry::Type geom) const {
+        return *m_fec->FiniteElementForGeometry(geom);
+    }
+
+    /**
+     * @brief Whether local node k of a parent of geometry geom carries a multiplier of the
+     * partition of unity (theory manual §9.7)
+     *
+     * True when the integral of its order-p shape function over the reference element is positive
+     * (every node for p = 1, every node of quadrilaterals); false when that integral is zero (the
+     * vertices of the order-2 triangle). Orders whose shape functions have negative integrals are
+     * rejected at construction.
+     */
+    bool IsUnityNode(mfem::Geometry::Type geom, int k) const {
+        return m_unity_nodes[geom][k];
+    }
+
+    /// Whether surface node `node` carries a multiplier of the partition of unity in the face
+    /// parents that contain it (IsUnityNode() of its position there; on a mesh mixing triangles and
+    /// quadrilaterals, true if it does in one of them)
+    bool IsUnitySurfaceNode(int node) const {
+        return m_unity_surface_node[node];
+    }
+
 private:
     /// Abort unless vertex v of the linear surface mesh is node v of the order-p space (MFEM's LOR
     /// and submesh numbering, relied on by every element of the surface)
     void CheckVertexNodeNumbering(mfem::ParMesh& linear_mesh, double tol) const;
+
+    /// Build m_face_parents and the parent of every face element (after m_face_elements)
+    void BuildFaceParents(double tol);
+
+    /// Whether every node of an order-p parent sits where the (bi)linear map of its vertices puts
+    /// its reference node (within tol), so that its order-p map is that (bi)linear map
+    bool IsMultilinear(const SurfaceParent& parent, double tol) const;
+
+    /// Shape integrals below this fraction of the reference element's size count as zero
+    static constexpr double ZERO_SHAPE_INTEGRAL = 1.0e-10;
 
     /// Boundary submesh over the six box faces
     std::unique_ptr<mfem::ParSubMesh> m_submesh;
@@ -155,6 +230,14 @@ private:
     std::vector<SurfaceElement> m_face_elements;
     /// Box-edge segments kept by this rank (size: local box-edge segments)
     std::vector<SurfaceElement> m_edge_segments;
+    /// Velocity order p
+    int m_order = 1;
+    /// Order-p face elements on this rank (size: local boundary submesh elements)
+    std::vector<SurfaceParent> m_face_parents;
+    /// Per face geometry, per local node of its order-p element: IsUnityNode()
+    std::array<std::vector<bool>, mfem::Geometry::NumGeom> m_unity_nodes;
+    /// Per surface node: IsUnitySurfaceNode()
+    std::vector<bool> m_unity_surface_node;
 };
 
 } // namespace exaconstit::periodic

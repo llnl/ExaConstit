@@ -49,12 +49,27 @@
  * component at hand. Which nodes are dropped depends on the PeriodicityMask and on the velocity
  * component, so the modification is applied per component at no extra quadrature cost.
  *
+ * **Order p >= 2** (theory manual §9.7, a proposal): the non-mortar element is the order-p face
+ * element (the parent, PeriodicSurface::GetFaceParents()), the velocity shape functions on both
+ * sides are its order-p ones, and the multipliers are built from the linear shape functions
+ * \f$\phi_k\f$ of its refined (LOR) elements: \f$\tilde M = \tilde A \phi\f$ with
+ * \f$A = \mathrm{diag}(d) X^{-1}\f$, \f$X_{kj} = \int_E \phi_k N_j\f$, \f$d_j = \int_E N_j\f$ on
+ * the nodes of the partition of unity and \f$\int_E \phi_j\f$ on the others (the order-2
+ * triangle's vertices, whose shape functions integrate to zero). Then D is diagonal and
+ * \f$D = \tilde A X\f$, \f$A^m = \tilde A B\f$ with \f$B_{kl} = \int \phi_k (N^+_l \circ \Pi)\f$
+ * integrated over the clipped overlaps of the refined elements, one block per mortar parent,
+ * and \f$W = \tilde A \int \phi\f$. A constant traction is then balanced by the consistent
+ * nodal forces \f$\int N^{(p)}_j t\f$ on both sides: the patch test holds on non-matching faces.
+ * At order 1, \f$\phi = N\f$ and every node is in the partition of unity, which is the
+ * construction above. The box-edge segments stay linear at every order.
+ *
  * Quadrature degrees: on a triangle the integrands are products of two linear functions (degree
  * 2). On parallelogram quads, bilinear times bilinear in coordinates that are affine in the
  * physical plane (degree 4). On general quads the reference coordinates are not polynomial in the
  * physical ones. The rules used (degree 6 for D, degree 8 per overlap triangle) are exact for the
  * first two cases and accurate to round-off-level differences on the mildly distorted quads of
- * box faces.
+ * box faces. Order p >= 2: degree max(6, 2p + 2) for X and max(8, 2p + 4) per overlap triangle
+ * (phi_k N_j has degree p + 1 on triangles).
  *
  * Elements whose nodes are all constrained at a lower level (on tet meshes: triangles at a face
  * corner with every vertex on a box edge) would otherwise carry no multiplier, so the multipliers
@@ -76,21 +91,36 @@
 
 namespace exaconstit::periodic {
 
-/// Small dense matrix with MAX_DUAL_NODES rows and columns, row-major
-using Block = std::array<double, MAX_DUAL_NODES * MAX_DUAL_NODES>;
-
-/// Geometric integrals of one non-mortar element: everything the rows need, for every mask
+/**
+ * @brief Geometric integrals of one non-mortar element: everything its rows need, for every mask
+ *
+ * The element is a face parent (PeriodicSurface::GetFaceParents()) or a box-edge segment, with n
+ * nodes. The multipliers are built from functions \f$\phi_k\f$ and tested against the velocity
+ * shape functions \f$N_j\f$ of the element: at order 1 (and on the box-edge segments)
+ * \f$\phi = N\f$, the linear shape functions; at order p >= 2 \f$\phi_k\f$ are the linear shape
+ * functions of the refined (LOR) elements and \f$N_j\f$ the order-p ones (theory manual §9.7).
+ */
 struct ElementIntegrals {
     int num_nodes = 0;
-    Block mass{};                                ///< M^E_kj = int_E N_k N_j
-    std::array<double, MAX_DUAL_NODES> lumped{}; ///< s_j = int_E N_j
-    std::vector<Block> coupling;                 ///< per partner: B_kl = int_overlap N_k N^+_l
-    std::vector<int> partner_nodes;              ///< per partner: its number of nodes
+    /// X_kj = int_E phi_k N_j (n x n, row-major; the mass matrix at order 1)
+    std::vector<double> cross;
+    /// int_E phi_k (n)
+    std::vector<double> phi_integrals;
+    /// int_E N_j (n): the consistent nodal weights of a constant traction
+    std::vector<double> shape_integrals;
+    /// Per mortar partner: B_kl = int_overlap phi_k (N^+_l o Pi) (n x partner nodes, row-major)
+    std::vector<std::vector<double>> coupling;
+    /// Per mortar partner: its number of nodes
+    std::vector<int> partner_nodes;
+    /// Per mortar partner: the index of the partner in the element's MortarPairing partner list
+    /// (order 1, edges), or of its order-p element in MortarPairing::mortar_parents (order p >= 2)
+    std::vector<int> partners;
 };
 
 /// Integrals of every non-mortar element of this rank (index = position in the surface's face
-/// element / edge segment list; entries of mortar-side elements are empty)
+/// parent / edge segment list; entries of mortar-side elements are empty)
 struct SurfaceIntegrals {
+    /// Per face parent (PeriodicSurface::GetFaceParents())
     std::vector<ElementIntegrals> faces;
     std::vector<ElementIntegrals> edges;
 };
@@ -100,7 +130,8 @@ struct SurfaceIntegrals {
  *
  * Done once: the integrals depend only on the reference geometry and the pairing, not on the
  * periodicity mask, so a mask change only re-runs AssembleMortarConstraints(). Memory: about
- * (4 + 16 x partners) doubles per non-mortar element, i.e. proportional to this rank's boundary.
+ * n (n + 2) + n n_m x partners doubles per non-mortar element (n nodes, n_m = n of the partners;
+ * 4 at order 1, 9 for an order-2 quadrilateral), i.e. proportional to this rank's boundary.
  */
 SurfaceIntegrals IntegrateSurface(const PeriodicSurface& surface, const MortarPairing& pairing);
 
@@ -109,8 +140,9 @@ struct AssembledConstraints {
     /// C: rows = multiplier true DOFs (all surface nodes x 3 components), columns = velocity true
     /// DOFs
     std::unique_ptr<mfem::HypreParMatrix> C;
-    /// \f$W_{i,c} = \int \tilde M_i\f$ for every row (multiplier true-DOF vector). By partition of
-    /// unity these are also the row sums of D. Used by the checks and the stress diagnostics.
+    /// \f$W_{i,c} = \int \tilde M_i\f$ for every row (multiplier true-DOF vector). The shape
+    /// functions sum to 1, so these are also the row sums of D. Used by the checks and the stress
+    /// diagnostics.
     mfem::Vector row_integrals;
     /// Number of local element contributions to each row, summed over the ranks (multiplier
     /// true-DOF vector). Rows with zero activity are empty: no multiplier lives there.

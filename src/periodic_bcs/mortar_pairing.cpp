@@ -142,6 +142,61 @@ double RelativeOverlap(const ElementCopy& n, const ElementCopy& m, bool is_edge)
     return PolygonArea(overlap) / ElementArea(n.data.plane_coords, n.num_vertices);
 }
 
+/**
+ * @brief Bring the order-p elements of all face partners to this rank, each once (collective)
+ *
+ * Requests go to the partners' ranks (their parent index), the answers carry the geometry and the
+ * velocity true DOFs of every node. Sets MortarPartner::parent_copy.
+ */
+void FetchMortarParents(const PeriodicSurface& surface, MPI_Comm comm, MortarPairing& pairing) {
+    std::map<std::pair<int, int>, int> copy_of_parent;
+    std::map<int, std::vector<char>> requests;
+    for (auto& list : pairing.face_partners) {
+        for (MortarPartner& partner : list) {
+            const std::pair<int, int> key = {partner.parent_rank, partner.parent_index};
+            auto [it,
+                  inserted] = copy_of_parent.insert({key, static_cast<int>(copy_of_parent.size())});
+            if (inserted) {
+                AppendToMessage(requests[key.first], key.second);
+            }
+            partner.parent_copy = it->second;
+        }
+    }
+    const auto received = SparseExchange(comm, requests);
+    std::map<int, std::vector<char>> answers;
+    const auto& parents = surface.GetFaceParents();
+    for (const auto& [rank, message] : received) {
+        MessageReader reader(message);
+        std::vector<char>& out = answers[rank];
+        while (!reader.AtEnd()) {
+            const int index = reader.Read<int>();
+            const SurfaceParent& parent = parents[index];
+            AppendToMessage(out, index);
+            AppendToMessage(out, static_cast<int>(parent.geom));
+            AppendToMessage(out, static_cast<int>(parent.nodes.size()));
+            for (int node : parent.nodes) {
+                for (int comp = 0; comp < 3; comp++) {
+                    AppendToMessage(out, surface.GetVelocityTrueDof(node, comp));
+                }
+            }
+        }
+    }
+    const auto replies = SparseExchange(comm, answers);
+    pairing.mortar_parents.resize(copy_of_parent.size());
+    for (const auto& [rank, message] : replies) {
+        MessageReader reader(message);
+        while (!reader.AtEnd()) {
+            const int index = reader.Read<int>();
+            MortarParentCopy& copy = pairing.mortar_parents[copy_of_parent.at({rank, index})];
+            copy.geom = static_cast<mfem::Geometry::Type>(reader.Read<int>());
+            copy.velocity_tdofs.resize(reader.Read<int>());
+            for (auto& tdofs : copy.velocity_tdofs) {
+                reader.Read(tdofs.data(), 3);
+            }
+        }
+    }
+}
+
 } // namespace
 
 std::array<double, 2> PlaneCoordinates(const double* X, bool entity_is_edge, int axis) {
@@ -177,6 +232,11 @@ MortarPairing PairMortarElements(const PeriodicBox& box,
                 c.origin_index = i;
                 c.num_vertices = nv;
                 c.data.geom = e.geom;
+                if (!is_edge) {
+                    c.data.parent_rank = my_rank;
+                    c.data.parent_index = e.parent;
+                    c.data.parent_local = e.parent_local;
+                }
                 for (int k = 0; k < nv; k++) {
                     const int node = e.nodes[k];
                     c.data.plane_coords[k] = PlaneCoordinates(
@@ -303,6 +363,9 @@ MortarPairing PairMortarElements(const PeriodicBox& box,
             const auto partner = reader.Read<MortarPartner>();
             (is_edge ? pairing.edge_partners : pairing.face_partners)[index].push_back(partner);
         }
+    }
+    if (surface.GetOrder() > 1) {
+        FetchMortarParents(surface, comm, pairing);
     }
     // Same order whatever the number of ranks: sort partners by their vertex coordinates
     auto by_coords = [](const MortarPartner& a, const MortarPartner& b) {

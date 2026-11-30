@@ -2,6 +2,12 @@
 
 #include "utilities/mechanics_log.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+
+#include "periodic_bcs/plane_element_map.hpp"
+
 namespace exaconstit::periodic {
 
 namespace {
@@ -74,6 +80,7 @@ PeriodicSurface::PeriodicSurface(const PeriodicBox& box,
     CALI_CXX_MARK_SCOPE("periodic_surface_setup");
     mfem::ParMesh& mesh = *velocity_fes.GetParMesh();
     const int order = velocity_fes.GetMaxElementOrder();
+    m_order = order;
     MFEM_VERIFY(velocity_fes.GetVDim() == 3,
                 "Periodic boundary conditions need a 3D velocity space");
 
@@ -156,6 +163,8 @@ PeriodicSurface::PeriodicSurface(const PeriodicBox& box,
         m_face_elements.push_back(element);
     }
 
+    BuildFaceParents(box.GetTolerance());
+
     // Box-edge segments: mesh edges with both ends on the same box edge, kept by the rank that
     // owns the edge (not shared, or owner of its group of sharing ranks).
     std::vector<bool> owned(linear_mesh->GetNEdges(), true);
@@ -185,6 +194,120 @@ PeriodicSurface::PeriodicSurface(const PeriodicBox& box,
         }
         m_edge_segments.push_back(segment);
     }
+}
+
+void PeriodicSurface::BuildFaceParents(double tol) {
+    const int order = m_order;
+    const int num_sub = order * order; // linear elements per parent (LOR: p per direction)
+    MFEM_VERIFY(static_cast<int>(m_face_elements.size()) == m_submesh->GetNE() * num_sub,
+                "Periodic surface: unexpected number of linear face elements per order-"
+                    << order << " element");
+
+    // Which local nodes carry a multiplier of the partition of unity: those whose order-p shape
+    // function has a positive integral over the reference element (theory manual §9.7)
+    for (const mfem::Geometry::Type geom : {mfem::Geometry::TRIANGLE, mfem::Geometry::SQUARE}) {
+        const mfem::FiniteElement& fe = *m_fec->FiniteElementForGeometry(geom);
+        if (order == 1) {
+            m_unity_nodes[geom].assign(fe.GetDof(), true);
+            continue;
+        }
+        const mfem::IntegrationRule& ir = mfem::IntRules.Get(geom, 2 * order);
+        mfem::Vector N(fe.GetDof()), integral(fe.GetDof());
+        integral = 0.0;
+        for (int q = 0; q < ir.GetNPoints(); q++) {
+            fe.CalcShape(ir.IntPoint(q), N);
+            integral.Add(ir.IntPoint(q).weight, N);
+        }
+        const double volume = mfem::Geometry::Volume[geom];
+        m_unity_nodes[geom].resize(fe.GetDof());
+        for (int k = 0; k < fe.GetDof(); k++) {
+            MFEM_VERIFY(integral(k) > -ZERO_SHAPE_INTEGRAL * volume,
+                        "Periodic boundary conditions: the order-"
+                            << order << " " << mfem::Geometry::Name[geom]
+                            << " has a shape function with a negative integral; its multipliers "
+                               "are not supported");
+            m_unity_nodes[geom][k] = integral(k) > ZERO_SHAPE_INTEGRAL * volume;
+        }
+    }
+
+    // The parents and the position of each linear element's vertices in them. For p >= 2 MFEM's
+    // LOR mesh lists the p^2 refined elements of each order-p element one after the other
+    // (Mesh::MakeRefined); checked below through the vertices.
+    m_face_parents.resize(m_submesh->GetNE());
+    m_unity_surface_node.assign(GetNumNodes(), false);
+    mfem::Array<int> dofs;
+    long long num_not_multilinear = 0;
+    for (int e = 0; e < m_submesh->GetNE(); e++) {
+        SurfaceParent& parent = m_face_parents[e];
+        parent.geom = m_submesh->GetElementGeometry(e);
+        if (order == 1) {
+            const SurfaceElement& element = m_face_elements[e];
+            const int nv = mfem::Geometry::NumVerts[element.geom];
+            parent.nodes.assign(element.nodes.begin(), element.nodes.begin() + nv);
+        } else {
+            m_scalar_fes->GetElementDofs(e, dofs);
+            parent.nodes.assign(dofs.begin(), dofs.end());
+        }
+        parent.on_lower_entity.resize(parent.nodes.size());
+        for (size_t k = 0; k < parent.nodes.size(); k++) {
+            parent.on_lower_entity[k] = m_node_location[parent.nodes[k]].NumFaces() >= 2;
+            if (m_unity_nodes[parent.geom][k]) {
+                m_unity_surface_node[parent.nodes[k]] = true;
+            }
+        }
+        for (int j = 0; j < num_sub; j++) {
+            const int sub = e * num_sub + j;
+            SurfaceElement& element = m_face_elements[sub];
+            MFEM_VERIFY(j == 0 || element.entity == parent.entity,
+                        "Periodic surface: an order-" << order
+                                                      << " face element spans two box faces");
+            parent.entity = element.entity;
+            parent.sub_elements.push_back(sub);
+            element.parent = e;
+            for (int k = 0; k < mfem::Geometry::NumVerts[element.geom]; k++) {
+                const auto it = std::find(
+                    parent.nodes.begin(), parent.nodes.end(), element.nodes[k]);
+                MFEM_VERIFY(it != parent.nodes.end(),
+                            "Periodic surface: a refined boundary element is not inside its "
+                            "order-"
+                                << order << " element; the MFEM LOR element order has changed");
+                element.parent_local[k] = static_cast<int>(it - parent.nodes.begin());
+            }
+        }
+        if (order > 1 && !IsMultilinear(parent, tol)) {
+            num_not_multilinear++;
+        }
+    }
+    MPI_Allreduce(
+        MPI_IN_PLACE, &num_not_multilinear, 1, MPI_LONG_LONG, MPI_SUM, m_submesh->GetComm());
+    if (num_not_multilinear > 0 && mfem::Mpi::Root()) {
+        std::cout << "Warning: periodic BCs: " << num_not_multilinear << " order-" << order
+                  << " boundary elements are not the (bi)linear map of their vertices (nodes "
+                     "moved off their straight-sided positions). The periodic constraint "
+                     "evaluates their shape functions as if they were, so the patch test is "
+                     "no longer exact there."
+                  << std::endl;
+    }
+}
+
+bool PeriodicSurface::IsMultilinear(const SurfaceParent& parent, double tol) const {
+    const mfem::FiniteElement& fe = *m_fec->FiniteElementForGeometry(parent.geom);
+    const mfem::FiniteElement& linear = LinearFaceElement(parent.geom);
+    const int nv = mfem::Geometry::NumVerts[parent.geom];
+    mfem::Vector N(nv);
+    for (int k = nv; k < fe.GetDof(); k++) {
+        linear.CalcShape(fe.GetNodes().IntPoint(k), N);
+        for (int d = 0; d < 3; d++) {
+            double x = 0.0;
+            for (int v = 0; v < nv; v++) {
+                x += N(v) * GetNodeCoordinate(parent.nodes[v], d);
+            }
+            if (std::abs(x - GetNodeCoordinate(parent.nodes[k], d)) > tol) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 } // namespace exaconstit::periodic

@@ -16,8 +16,9 @@
  * - D is diagonal on the nodes that carry a multiplier (1 rank; catches a wrong dual basis, which
  *   the identities above would not);
  * - rows: exactly the expected rows carry entries, for full periodicity and two partial masks
- *   (§12), and their multiplier integrals add up to the face areas (partition of unity, also
- *   at tet face corners where a neighbouring multiplier is extended).
+ *   (§12), and the multiplier integrals of the rows of the partition of unity add up to the face
+ *   areas (also at tet face corners where a neighbouring multiplier is extended; at order 2 on
+ *   triangles only the mid-edge rows belong to the partition of unity, theory manual §9.7).
  *
  * In exaconstit_tests (test/exaconstit_tests.hpp):
  *     mpirun -np 3 exaconstit_tests --gtest_filter='*MortarAssembly*'
@@ -208,7 +209,7 @@ void CheckIdentities(AssemblyCase& s, const PeriodicityMask& mask, bool perturb,
     y.HostRead();
     double max_err = 0.0;
     long long num_rows = 0;
-    double face_w[3][3] = {}; // [axis][comp]: sum of W over face rows
+    double face_w[3][3] = {}; // [axis][comp]: sum of W over the face rows of the unity nodes
     for (int t = 0; t < C.Height(); t++) {
         const RowInfo& r = rows[t];
         ASSERT_GE(r.node, 0);
@@ -230,7 +231,8 @@ void CheckIdentities(AssemblyCase& s, const PeriodicityMask& mask, bool perturb,
         expect *= W;
         max_err = std::max(max_err, std::abs(y(t) - expect));
         for (int a = 0; a < 3; a++) {
-            if (off[a] > 0.0 && off[(a + 1) % 3] == 0.0 && off[(a + 2) % 3] == 0.0) {
+            if (off[a] > 0.0 && off[(a + 1) % 3] == 0.0 && off[(a + 2) % 3] == 0.0 &&
+                s.surface->IsUnitySurfaceNode(r.node)) {
                 face_w[a][r.comp] += W;
             }
         }
@@ -247,7 +249,9 @@ void CheckIdentities(AssemblyCase& s, const PeriodicityMask& mask, bool perturb,
                 EXPECT_EQ(face_w[a][c], 0.0);
             } else {
                 // Partition of unity on the whole face, also where elements lost every node's
-                // multiplier and are covered by an extended neighbour (tet face corners)
+                // multiplier and are covered by an extended neighbour (tet face corners). At
+                // order 2 on triangles the vertex multipliers are outside the partition of unity
+                // (their shape functions integrate to zero, theory manual §9.7).
                 EXPECT_NEAR(face_w[a][c], area, 1e-12 * area) << "face " << a << " comp " << c;
             }
         }

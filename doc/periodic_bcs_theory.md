@@ -2035,6 +2035,119 @@ architecturally identical and is deferred only by prioritization, not by any obs
 > Råback & Videman (2022); Acharya & Patel (2019). IGA/spline duals for context:
 > Wunderlich et al. (2019).
 
+## §9.7 PROPOSAL (phase 8, pending user review): multipliers biorthogonal to the order-$p$ traces
+
+> **Status: proposal.** This section is a proposed correction written during phase 8
+> of the implementation; it has not yet been reviewed, and §9.1, §9.2 and §9.6 are left
+> as they were until it is. The code implements it (the "order-$p$ dual" below). It
+> corrects one claim of those sections: that LOR makes the higher-order constraint
+> *exact*.
+
+**What is wrong in §9.1–§9.2.** The coincidence (9.1) makes the *nodal values* of the
+order-$p$ trace and of its LOR interpolant identical, but not the *functions*: the
+trace $u^{(p)}=\sum_j u_jN^{(p)}_j$ and the interpolant $\sum_ju_jN^{\text{LOR}}_j$
+agree only at the nodes. If $D$ and $M$ are built from the LOR shapes (§9.2), the
+constraint tests the interpolant, and the multiplier forces are
+$\int M_i N^{\text{LOR}}_j$, while the stiffness's consistent nodal forces of a
+traction are $\int N^{(p)}_j\,t$. For a constant traction these differ: on a `tri-6`
+of area $A$, $\int N^{(2)}_j=0$ at the vertices and $A/3$ at the mid-edge nodes, while
+$\int N^{\text{LOR}}_j=A/12$ and $A/4$. On matching faces both sides of the constraint
+carry the same mismatch and it cancels; on non-matching faces it does not, and even the
+homogeneous patch test fails (phase 8: $\|u-u_{\text{lin}}\|_\infty=4.6\times10^{-4}$
+on a perturbed $4^3$ hex mesh at $p=2$, growing under refinement). So LOR is exact on
+matching faces only.
+
+**The construction.** Keep the multiplier functions in the LOR space, but make them
+biorthogonal to the *order-$p$* shapes. On each order-$p$ face element $E$ (the
+*parent*, $n$ nodes) let $\phi_k$ be the LOR hat functions restricted to $E$ (one per
+node, piecewise linear on the $p^2$ refined elements) and $N_j$ the order-$p$ shapes.
+With
+$$
+X_{kj}=\int_E\phi_kN_j,\qquad A=\mathrm{diag}(d)\,X^{-1},\qquad
+\psi_i=\sum_kA_{ik}\phi_k ,
+\tag{9.2}
+$$
+the multipliers satisfy $\int_E\psi_iN_j=\delta_{ij}d_j$. The diagonal is
+$$
+d_j=\int_EN_j\ \ \text{if}\ \int_{\hat E}\hat N_j>0\ \ (\text{the unity nodes } U),
+\qquad
+d_j=\int_E\phi_j\ \ \text{if}\ \int_{\hat E}\hat N_j=0 ,
+\tag{9.3}
+$$
+decided once on the reference element $\hat E$: every node of `quad-9` (and of `quad-4`,
+`tri-3`, i.e. $p=1$, where $\phi=N$ and (9.2) is §7's dual) is in $U$; the vertices of
+`tri-6` are not. Orders whose shape functions have negative integrals are rejected.
+The constraint is then
+$$
+D_{ij}=\int_{\Gamma^-}\psi_iN^{(p)}_j=\delta_{ij}\sum_{E\ni i}d^E_i,\qquad
+M_{im}=\int_{\Gamma^-}\psi_i\,(N^{(p)+}_m\circ\Pi),
+$$
+so $D$ stays diagonal and the condensation $v_{\text{nm}}=D^{-1}(Mv_m+g)$ (§14.7)
+is unchanged. $M$ is integrated on the clipped LOR polygons as before (§11.2); only the
+functions integrated change (the order-$p$ shapes of the parents, at the parent
+reference point of each quadrature point).
+
+**Constants and the patch test.** Since $\mathrm{span}\,\psi=\mathrm{span}\,\phi\ni1$,
+write $1=\sum_jc_j\psi_j$ on $E$; testing with $N_k$ gives
+$\int_EN_k=c_kd_k$, so $c_k=1$ on $U$ and $c_k=0$ off $U$ (where $\int_EN_k=0$):
+$$
+\sum_{i\in U}\psi_i=1\quad\text{on every }E .
+\tag{9.4}
+$$
+Consequences: (i) for an affine velocity the jump is constant, so every row gives
+$C v=g$ with $g_i=W_i\,(\bar L\,(\Pi X-X))_c$, $W_i=\int\psi_i$ (§11.2 unchanged);
+(ii) a constant traction $t$ is balanced exactly by $\lambda_i=t$ on $U$, $\lambda_i=0$
+off $U$: the non-mortar forces are $d_j\lambda_j=t\int N^{(p)}_j$ (zero at `tri-6`
+vertices) and the mortar forces $(M^T\lambda)_m=t\int N^{(p)+}_m\circ\Pi$, the
+consistent nodal forces on both sides, so the homogeneous RVE is solved by the affine
+field; (iii) summing the rows of $U$ gives $\int(\text{jump})=0$, hence
+$\langle F\rangle=\bar F$ (§15.1). A partition of unity of *all* $\psi$ would force
+$d_j=\int N_j=0$ at the `tri-6` vertices — the classic obstruction to a `tri-6` dual
+that §8.5 removes by a basis transformation (Popp, Wohlmuth, Gee & Wall 2012). It is
+avoided here by not requiring it.
+
+Why (9.3) and not $d_j=\int_E\phi_j$ everywhere (which also gives a diagonal $D$): (ii)
+needs the same $c_j$ on every element sharing node $j$; with $d_j=\int\phi_j$,
+$c_j=\int_EN_j/\int_E\phi_j$ is a reference ratio on affine elements but varies from
+element to element on non-parallelogram quadrilaterals. With (9.3) every $c_j$ is 0 or
+1 on every element.
+
+**Invertibility of $X$.** On affine triangles $X$ is the reference matrix times the
+area: condition number 11 for `tri-6`. For `quad-9`: 27 on parallelograms, 28–40 on the
+distorted quadrilaterals tried (a skewed quad and a strongly non-convex one), with all
+$\int_EN_j>0$. Not proven for every distortion; the assembly aborts on a non-positive
+$d_j$.
+
+**Crosspoint modification (§10) with $U$.** A dropped node $b\in U$ hands $\psi_b$ to
+the kept $U$-nodes that share a refined-element edge with it (else to all kept
+$U$-nodes of $E$), with equal weights summing to 1; a dropped node $b\notin U$
+($c_b=0$) is removed without handing anything on. This keeps (9.4) over the kept nodes
+and biorthogonality among them (only couplings into the dropped, lower-level columns
+appear, which keep $L$ nilpotent in §14.7). When $E$ has no kept $U$-node, a
+neighbouring $U$-node's multiplier is extended onto $E$ as the constant 1 (§10, as at
+$p=1$). On `quad-9` this reproduces the tensor-product edge modification of §10.3.
+
+**Box edges.** The 1D edge rows stay LOR-linear (§10.1). In the patch test they carry
+no force: the face rows already deliver the consistent forces at every face node,
+including the edge nodes (through the dropped columns, $\sum_i\lambda_i\int\tilde\psi_i
+N_b=t\int N_b$), and affine fields satisfy the edge rows exactly. The edge rows test the
+LOR interpolant of the edge trace, a consistency error of the edge only (open item).
+
+**Assumption.** The order-$p$ shapes are evaluated at the parent reference point
+obtained by mapping the LOR element's reference point through its vertices' parent
+reference nodes. This is exact when the parent's order-$p$ map is the (bi)linear map
+of its vertices (straight-sided faces with nodes at their standard positions, as
+`SetCurvature` produces); setup warns when a parent is not.
+
+**Stability.** The multiplier space per element is the same LOR space as in §9.2, so
+the discussion of §9.3 is unchanged; no inf-sup proof is offered. Related literature:
+dual multipliers for quadratic elements by basis transformation (Popp, Wohlmuth, Gee &
+Wall 2012) and the a priori framework for quadratic elements (Wohlmuth, Popp, Gee &
+Wall 2012). The construction (9.2)–(9.3), LOR-space multipliers made biorthogonal to
+the order-$p$ shapes without a full partition of unity, was not found in the sources
+checked for this proposal (their full texts were not available; only their
+bibliographic records and abstracts were).
+
 ---
 
 # §10. The hierarchical wirebasket structure and Wohlmuth crosspoint modifications

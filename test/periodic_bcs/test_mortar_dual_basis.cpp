@@ -37,7 +37,9 @@ namespace {
 using exaconstit::periodic::DualBasisCoefficients;
 using exaconstit::periodic::DualCoefficients;
 using exaconstit::periodic::ElementDualBasisCoefficients;
+using exaconstit::periodic::LinearElementEdges;
 using exaconstit::periodic::MAX_DUAL_NODES;
+using exaconstit::periodic::ModifiedCoefficients;
 using exaconstit::periodic::ModifiedDualBasisCoefficients;
 using exaconstit::periodic::NumDualNodes;
 
@@ -331,6 +333,56 @@ TEST(MortarDualBasis, ModifiedClosedFormsOfTheTheory) {
             G::SQUARE, DualBasisCoefficients(G::SQUARE), {true, true, false, true});
         for (double c : Row(A, 2, 4)) {
             EXPECT_NEAR(c, 1.0, TOL);
+        }
+    }
+}
+
+TEST(MortarDualBasis, ModifiedCoefficientsKeepThePartitionOfUnity) {
+    // General crosspoint modification (theory manual §9.7) on an order-2-triangle-like element:
+    // 6 nodes, vertices 0-2 outside the partition of unity (unity = false), mid-edge nodes 3-5 in
+    // it, refined-element edges as in the LOR split of a tri-6. Coefficients A arbitrary (the rule
+    // only moves rows). Dropping vertex 0 and mid-edge node 3 (a box edge through 0 and 3):
+    // - vertex 0 hands nothing on; mid-edge node 3 goes to its kept unity neighbours 4 and 5
+    //   (half each);
+    // - so the unity rows still sum to the unmodified unity rows' sum (the constant).
+    const int n = 6;
+    std::vector<double> A(n * n);
+    for (int i = 0; i < n * n; i++) {
+        A[i] = std::sin(1.0 + i); // arbitrary
+    }
+    const std::vector<std::array<int, 2>> edges = {
+        {0, 3}, {0, 5}, {3, 5}, {1, 3}, {1, 4}, {3, 4}, {2, 4}, {2, 5}, {4, 5}};
+    const std::vector<bool> unity = {false, false, false, true, true, true};
+    const std::vector<bool> dropped = {true, false, false, true, false, false};
+    const std::vector<double> M = ModifiedCoefficients(n, edges, A, dropped, unity);
+    for (int j = 0; j < n; j++) {
+        EXPECT_EQ(M[0 * n + j], 0.0);
+        EXPECT_EQ(M[3 * n + j], 0.0);
+        EXPECT_NEAR(M[1 * n + j], A[1 * n + j], TOL); // kept vertices unchanged
+        EXPECT_NEAR(M[2 * n + j], A[2 * n + j], TOL);
+        EXPECT_NEAR(M[4 * n + j], A[4 * n + j] + 0.5 * A[3 * n + j], TOL);
+        EXPECT_NEAR(M[5 * n + j], A[5 * n + j] + 0.5 * A[3 * n + j], TOL);
+        const double unity_sum = A[3 * n + j] + A[4 * n + j] + A[5 * n + j];
+        EXPECT_NEAR(M[4 * n + j] + M[5 * n + j], unity_sum, TOL);
+    }
+    // Every node in the partition of unity: the general rule is the linear one
+    const DualCoefficients A4 = DualBasisCoefficients(mfem::Geometry::SQUARE);
+    const std::array<bool, MAX_DUAL_NODES> dropped4 = {true, true, false, false};
+    const DualCoefficients M4 = ModifiedDualBasisCoefficients(mfem::Geometry::SQUARE, A4, dropped4);
+    std::vector<double> A4v(16);
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            A4v[i * 4 + j] = A4[i * MAX_DUAL_NODES + j];
+        }
+    }
+    const std::vector<double> M4v = ModifiedCoefficients(4,
+                                                         LinearElementEdges(mfem::Geometry::SQUARE),
+                                                         A4v,
+                                                         {true, true, false, false},
+                                                         {true, true, true, true});
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            EXPECT_EQ(M4v[i * 4 + j], M4[i * MAX_DUAL_NODES + j]);
         }
     }
 }
