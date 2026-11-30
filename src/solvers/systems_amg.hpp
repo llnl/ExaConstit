@@ -40,8 +40,7 @@ public:
      * @param strong_threshold    Strength-of-connection threshold (0: the systems default of
      *                            SetSystemsOptions(), 0.5)
      *
-     * Used for periodic RVEs (SystemDriver::SetupPeriodic()): their wrap-around couplings make
-     * the default hierarchy denser than for the same mesh without periodicity.
+     * Used for periodic RVEs (SetPeriodicCoarsening()).
      */
     void SetLeanCoarsening(int aggressive_levels,
                            int max_interp_elements,
@@ -50,6 +49,39 @@ public:
         m_max_interp_elements = max_interp_elements;
         m_strong_threshold = strong_threshold;
         ApplyLeanCoarsening();
+    }
+
+    /// Periodic RVEs: AMG levels with aggressive coarsening, from the finest (hypre on the host)
+    static constexpr int PERIODIC_AGGRESSIVE_LEVELS = 1;
+    /// Periodic RVEs: largest number of interpolation entries per row (hypre on the host)
+    static constexpr int PERIODIC_MAX_INTERP_ELEMENTS = 3;
+    /// Periodic RVEs: strength-of-connection threshold (the systems default is 0.5)
+    static constexpr double PERIODIC_STRONG_THRESHOLD = 0.25;
+
+    /**
+     * @brief The lean coarsening used for periodic RVEs (SystemDriver::SetupPeriodic())
+     *
+     * The wrap-around couplings of a periodic operator make the default hierarchy denser than for
+     * the same mesh without periodicity. With hypre on the host: aggressive coarsening on the
+     * finest level, at most three interpolation entries per row and a strength threshold of 0.25;
+     * the hierarchy is then about as large as the non-periodic one. The threshold and the third
+     * entry per row were measured on hex, tet and Voronoi RVEs with the rigid-mode correction:
+     * about the same iterations, less run time and memory than 0.5 / 2.
+     *
+     * With hypre on a GPU, only the threshold. There MFEM's defaults coarsen with PMIS and turn
+     * aggressive coarsening off on purpose (HypreBoomerAMG::SetDefaultOptions()), and hypre's
+     * device version of the aggressive level's interpolation differs from the host one: the host
+     * settings on top of PMIS gave several times the CG iterations and a longer run than the
+     * threshold alone, which in turn ran a little faster than MFEM's GPU defaults.
+     */
+    void SetPeriodicCoarsening() {
+        if (mfem::HypreUsingGPU()) {
+            SetLeanCoarsening(0, 0, PERIODIC_STRONG_THRESHOLD);
+        } else {
+            SetLeanCoarsening(PERIODIC_AGGRESSIVE_LEVELS,
+                              PERIODIC_MAX_INTERP_ELEMENTS,
+                              PERIODIC_STRONG_THRESHOLD);
+        }
     }
 
 private:

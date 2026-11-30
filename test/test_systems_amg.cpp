@@ -113,6 +113,28 @@ TEST(SystemsAmg, LeanCoarseningSurvivesOperatorChanges) {
     EXPECT_GT(CgIterations(K2, amg), 0);
 }
 
+TEST(SystemsAmg, PeriodicCoarseningPerHypreSpace) {
+    // Periodic RVEs: with hypre on the host, the full lean setting (aggressive coarsening, at most
+    // three interpolation entries per row, threshold 0.25); with hypre on a GPU, the threshold
+    // only, on top of MFEM's GPU defaults (no aggressive coarsening, four entries per row)
+    Elasticity e = MakeElasticity();
+    SystemsBoomerAMG amg(3, true);
+    amg.SetPrintLevel(0);
+    amg.SetPeriodicCoarsening();
+    amg.SetOperator(*e.K);
+    auto* data = static_cast<hypre_ParAMGData*>(static_cast<void*>(static_cast<HYPRE_Solver>(amg)));
+    if (mfem::HypreUsingGPU()) {
+        EXPECT_EQ(hypre_ParAMGDataAggNumLevels(data), 0);
+        EXPECT_EQ(hypre_ParAMGDataPMaxElmts(data), 4);
+    } else {
+        EXPECT_EQ(hypre_ParAMGDataAggNumLevels(data), SystemsBoomerAMG::PERIODIC_AGGRESSIVE_LEVELS);
+        EXPECT_EQ(hypre_ParAMGDataPMaxElmts(data), SystemsBoomerAMG::PERIODIC_MAX_INTERP_ELEMENTS);
+    }
+    EXPECT_DOUBLE_EQ(hypre_ParAMGDataStrongThreshold(data),
+                     SystemsBoomerAMG::PERIODIC_STRONG_THRESHOLD);
+    EXPECT_GT(CgIterations(*e.K, amg), 0);
+}
+
 TEST(SystemsAmg, SameIterationsAsOptionsAfterTheOperator) {
     // The reference is plain HypreBoomerAMG with the systems options set after its operator, the
     // order in which every MFEM version builds the map. (With an MFEM that keeps the map across
