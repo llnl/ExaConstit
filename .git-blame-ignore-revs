@@ -6,3 +6,5 @@ fec3a715e3c8c9e86a92c03f8e6501ad58bbe68f
 fe91fe9292f8df21750692295e70fc8d5a55f987
 # clang-format of all source and test files after the include-group and access-macro fixes
 a0fed02141382a74264016c399c1f84dc0460363
+# clang-format of the files changed by the phase 6e review fixes (periodic BCs)
+3217654109807a8b4924fea7de3b2dc79adb8f7a
