@@ -105,6 +105,27 @@ foreach(_np 1 2 4)
     endif()
 endforeach()
 
+# GPU builds: all the suites above with the device configured (exaconstit_tests --device), on one
+# and two ranks
+if(ENABLE_CUDA OR ENABLE_HIP)
+    if(ENABLE_CUDA)
+        set(_periodic_device cuda)
+    else()
+        set(_periodic_device hip)
+    endif()
+    set(_periodic_suites "*PeriodicBox*:MortarDualBasis.*:PlaneElementMap.*:RigidModeCorrection*:")
+    string(APPEND _periodic_suites "SparseExchange.*:*MortarPairing*:*MortarAssembly*:")
+    string(APPEND _periodic_suites "*PeriodicConstraints*:*PeriodicPatch*")
+    foreach(_np 1 2)
+        if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+            blt_add_test(NAME          test_periodic_unit_gpu_np${_np}
+                         COMMAND       exaconstit_tests --gtest_filter=${_periodic_suites}
+                                       --device ${_periodic_device}
+                         NUM_MPI_TASKS ${_np})
+        endif()
+    endforeach()
+endif()
+
 # The whole driver with periodic BCs, on 1 and 2 ranks (mechanics, then compare_avg_stress.py):
 #   periodic_voce_ea  125 Voce grains, fully periodic, 5 steps; reference checked against the
 #                     mortar_pbcs prototype to its Newton tolerance
