@@ -36,9 +36,18 @@ Cases:
                restarted from its halfway checkpoint; the negative control runs here.
   empty_ranks  Short tension run on a 2-element mesh, so with more than 2 ranks every rank but
                two owns no elements. Covers checkpointing and restarting with empty ranks.
-  periodic     Periodic BCs (condensed formulation) on a 6^3 mesh, fully periodic and then
-               periodic in x and y only. Covers the constraint multipliers in the checkpoint
-               and their restoration on the rows of the restart step's BC segment.
+  periodic     Periodic BCs (condensed formulation unless --periodic-formulation says
+               otherwise) on a 6^3 mesh, fully periodic and then periodic in x and y only.
+               Covers the constraint multipliers in the checkpoint and their restoration on
+               the rows of the restart step's BC segment.
+  periodic_retry
+               Periodic BCs with custom time steps whose long BC change step fails and is
+               finished in sub-steps; restarts from before it and right after its sub-steps
+               (not run by default).
+  periodic_refusals
+               Restarts that must abort with a clear message: periodic BCs from a checkpoint
+               without them, no periodic BCs from a periodic checkpoint, and a changed
+               [[BCs.periodic_bcs]] entry (not run by default).
   outputs      Short tension run with ParaView and VisIt output, and Conduit output with
                --conduit (not run by default; a short ctest of its own): checkpoints are written
                inside the run's output folder, and a restart (also from an earlier checkpoint)
@@ -225,7 +234,11 @@ def restart_block(restart: Dict[str, object]) -> str:
 
 def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: str,
                t_final: float, restart: Dict[str, object], rtmodel: str = "CPU",
-               assembly: str = "FULL", visualize: bool = False, conduit: bool = False) -> None:
+               assembly: str = "FULL", visualize: bool = False, conduit: bool = False,
+               krylov_solver: str = "CG", preconditioner: Optional[str] = None,
+               periodic_formulation: Optional[str] = None, nl_solver: Optional[str] = None,
+               newton_iter: int = 25, custom_dt_file: Optional[str] = None,
+               custom_nsteps: int = 0) -> None:
     """
     Write the options file for one run
 
@@ -245,10 +258,28 @@ def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: 
         assembly: [Solvers] assembly (FULL, PA or EA)
         visualize: Write ParaView and VisIt files at every step
         conduit: With visualize, also write Conduit (Mesh Blueprint, HDF5) files
+        krylov_solver: [Solvers.Krylov] solver
+        preconditioner: [Solvers.Krylov] preconditioner (None: the default)
+        periodic_formulation: [Solvers.Krylov] periodic_formulation (None: the default)
+        nl_solver: [Solvers.NR] nl_solver (None: the default)
+        newton_iter: [Solvers.NR] iter
+        custom_dt_file: If given, [Time.Custom] steps read from this file (t_final unused)
+        custom_nsteps: Number of steps of custom_dt_file
     """
     viz = "true" if visualize else "false"
     periodicity = "    periodicity = true\n" if mesh.periodic else ""
     viz_conduit = "true" if visualize and conduit else "false"
+    krylov_extra = ""
+    if preconditioner:
+        krylov_extra += f'\n        preconditioner = "{preconditioner}"'
+    if periodic_formulation:
+        krylov_extra += f'\n        periodic_formulation = "{periodic_formulation}"'
+    nr_extra = f'\n        nl_solver = "{nl_solver}"' if nl_solver else ""
+    if custom_dt_file:
+        time_block = (f"[Time]\n    [Time.Custom]\n        nsteps = {custom_nsteps}\n"
+                      f'        floc = "{custom_dt_file}"')
+    else:
+        time_block = f"[Time]\n    [Time.Fixed]\n        dt = {DT}\n        t_final = {t_final!r}"
     path.write_text(f"""Version = "0.10.0"
 basename = "{basename}"
 grain_file = "{mesh.grain_file}"
@@ -275,10 +306,7 @@ grain_file = "{mesh.grain_file}"
             shortcut = "evptn_FCC_A"
 
 {bcs}
-[Time]
-    [Time.Fixed]
-        dt = {DT}
-        t_final = {t_final!r}
+{time_block}
 
 [Visualizations]
     steps = 1
@@ -300,14 +328,14 @@ grain_file = "{mesh.grain_file}"
     assembly = "{assembly}"
     rtmodel = "{rtmodel}"
     [Solvers.NR]
-        iter = 25
+        iter = {newton_iter}
         rel_tol = 5e-5
-        abs_tol = 5e-10
+        abs_tol = 5e-10{nr_extra}
     [Solvers.Krylov]
         iter = 1000
         rel_tol = 1e-7
         abs_tol = 1e-27
-        solver = "CG"
+        solver = "{krylov_solver}"{krylov_extra}
 
 [Mesh]
     type = "auto"
@@ -383,7 +411,29 @@ class Harness:
         if not ok:
             self.failures.append(message)
 
-    def run(self, name: str, toml_path: Path) -> None:
+    def toml_options(self, mesh: MeshSpec, **overrides) -> Dict[str, object]:
+        """
+        Solver options of a run: the device and assembly of every run, plus the periodic
+        solver choices (--periodic-*) for a periodic mesh
+
+        Args:
+            mesh: Mesh of the run
+            overrides: write_toml() keywords that replace these
+
+        Returns:
+            Keyword arguments for write_toml()
+        """
+        options: Dict[str, object] = {"rtmodel": self.args.rtmodel,
+                                      "assembly": self.args.assembly}
+        if mesh.periodic:
+            options.update(krylov_solver=self.args.periodic_krylov_solver,
+                           preconditioner=self.args.periodic_preconditioner,
+                           periodic_formulation=self.args.periodic_formulation,
+                           nl_solver=self.args.periodic_nl_solver)
+        options.update(overrides)
+        return options
+
+    def run(self, name: str, toml_path: Path, expect_failure: Optional[str] = None) -> None:
         """
         Run ExaConstit on an options file, logging its output
 
@@ -393,9 +443,11 @@ class Harness:
         Args:
             name: Run name, used for the log file
             toml_path: Options file in the work directory
+            expect_failure: If given, the run must fail (non-zero exit) with a log matching this
+                regular expression; recorded as a check instead of raising
 
         Raises:
-            Failure: If the run exits with a non-zero status
+            Failure: If the run exits with a non-zero status (without expect_failure)
         """
         if self.args.np == 1 and not self.args.always_mpiexec:
             cmd = [str(self.args.exe), "-opt", toml_path.name]
@@ -409,12 +461,19 @@ class Harness:
         elapsed = time.time() - start
         print(f"  ran {name} in {elapsed:.1f} s (log: {log.relative_to(self.workdir.parent)})",
               flush=True)
+        if expect_failure is not None:
+            found = re.search(expect_failure, log.read_text()) is not None
+            self.check(result.returncode != 0 and found,
+                       f"{name}: refused (exit code {result.returncode}) with the message "
+                       f"'{expect_failure}': {'found' if found else 'NOT found'}")
+            return
         if result.returncode != 0:
             tail = log.read_text().splitlines()[-30:]
             raise Failure(f"run {name} failed with exit code {result.returncode}:\n    " +
                           "\n    ".join(tail))
 
-    def verify_restart_log(self, name: str, read_dir: str, cycle: int, end_step: int) -> None:
+    def verify_restart_log(self, name: str, read_dir: str, cycle: int, end_step: int,
+                           driver_steps: Optional[List[int]] = None) -> None:
         """
         Check from a run's log that it really restarted, from the expected checkpoint
 
@@ -428,6 +487,8 @@ class Harness:
                 directory (a full path in the log ending in it also matches)
             cycle: Cycle of the checkpoint it should have restarted from
             end_step: Last step it should have run
+            driver_steps: The driver steps it should have run, if not cycle + 1 .. end_step
+                (sub-steps of a retried step add driver steps)
         """
         text = (self.logdir / f"{name}.log").read_text()
         # The log prints the directory as ExaConstit resolved it: as given for read_directory,
@@ -437,9 +498,10 @@ class Harness:
         restarted = bool(expected.search(text)) and "Restored checkpoint state" in text
         steps = [int(line.split(":")[1]) for line in text.splitlines()
                  if line.startswith("Simulation cycle:")]
-        ran_remaining = steps == list(range(cycle + 1, end_step + 1))
+        expected_steps = driver_steps or list(range(cycle + 1, end_step + 1))
+        ran_remaining = steps == expected_steps
         detail = (f"steps {steps[0]}..{steps[-1]}" if steps else "no steps") + \
-            f" (expected {cycle + 1}..{end_step})"
+            f" (expected {expected_steps[0]}..{expected_steps[-1]})"
         self.check(restarted and ran_remaining,
                    f"{name}: restarted from {read_dir}/cycle_{cycle:010d} and ran only the "
                    f"remaining steps: {'yes' if restarted else 'NO restart message'}, {detail}")
@@ -661,7 +723,7 @@ def parse_cycles(spec: Optional[str], available: List[int], default: List[int]) 
 
 
 def run_reference(h: Harness, name: str, mesh: MeshSpec, bcs: str, total_steps: int,
-                  interval: int) -> List[int]:
+                  interval: int, options: Optional[Dict[str, object]] = None) -> List[int]:
     """
     Run a case's uninterrupted reference job, writing checkpoints along the way
 
@@ -672,6 +734,7 @@ def run_reference(h: Harness, name: str, mesh: MeshSpec, bcs: str, total_steps: 
         bcs: [BCs] table
         total_steps: Number of steps to run
         interval: Checkpoint interval in steps
+        options: write_toml() keywords that replace the defaults (h.toml_options())
 
     Returns:
         Cycles of the complete checkpoints the reference kept
@@ -680,7 +743,7 @@ def run_reference(h: Harness, name: str, mesh: MeshSpec, bcs: str, total_steps: 
                time_of(total_steps),
                {"write": True, "interval": interval, "write_final": True,
                 "keep_last": h.args.keep_last, "directory": f"ckpt_{name}"},
-               rtmodel=h.args.rtmodel, assembly=h.args.assembly)
+               **h.toml_options(mesh, **(options or {})))
     h.run(name, h.workdir / f"{name}.toml")
     ref_cycles = sorted(int(p.name.split("_")[1])
                         for p in (h.workdir / checkpoint_root(name)).glob("cycle_*")
@@ -715,7 +778,7 @@ def run_chain(h: Harness, ref: str, ref_cycles: List[int], name: str, mesh: Mesh
         if i > 0:
             restart["read"] = True
         write_toml(h.workdir / f"{segment}.toml", name, mesh, h.args.num_grains, bcs,
-                   time_of(stop), restart, rtmodel=h.args.rtmodel, assembly=h.args.assembly)
+                   time_of(stop), restart, **h.toml_options(mesh))
         h.run(segment, h.workdir / f"{segment}.toml")
         if i > 0:
             h.verify_restart_log(segment, checkpoint_root(name), stops[i - 1], stop)
@@ -728,7 +791,10 @@ def run_chain(h: Harness, ref: str, ref_cycles: List[int], name: str, mesh: Mesh
 
 
 def run_from_reference(h: Harness, ref: str, ref_cycles: List[int], from_cycles: List[int],
-                       mesh: MeshSpec, bcs: str, total_steps: int) -> None:
+                       mesh: MeshSpec, bcs: str, total_steps: int,
+                       options: Optional[Dict[str, object]] = None,
+                       time_at: Optional[Callable[[int], float]] = None,
+                       driver_steps: Optional[Callable[[int], List[int]]] = None) -> None:
     """
     Restart from past reference checkpoints and compare each continuation with the reference
 
@@ -745,7 +811,12 @@ def run_from_reference(h: Harness, ref: str, ref_cycles: List[int], from_cycles:
         mesh: Mesh of the case
         bcs: [BCs] table
         total_steps: Last step of the run
+        options: write_toml() keywords that replace the defaults (h.toml_options())
+        time_at: Simulation time after a number of completed steps (default time_of())
+        driver_steps: The driver steps a run restarted from a given cycle must run (default:
+            cycle + 1 .. total_steps, which holds without sub-steps)
     """
+    time_at = time_at or time_of
     for cycle in from_cycles:
         if cycle not in ref_cycles:
             h.check(False, f"{ref}: requested restart cycle {cycle} is among the kept "
@@ -757,13 +828,14 @@ def run_from_reference(h: Harness, ref: str, ref_cycles: List[int], from_cycles:
                    {"write": True, "interval": 0, "write_final": True, "keep_last": 0,
                     "read": True, "read_cycle": cycle, "read_directory": checkpoint_root(ref),
                     "directory": f"ckpt_{name}"},
-                   rtmodel=h.args.rtmodel, assembly=h.args.assembly)
+                   **h.toml_options(mesh, **(options or {})))
         h.run(name, h.workdir / f"{name}.toml")
-        h.verify_restart_log(name, checkpoint_root(ref), cycle, total_steps)
+        h.verify_restart_log(name, checkpoint_root(ref), cycle, total_steps,
+                             driver_steps(cycle) if driver_steps else None)
         h.compare_checkpoints(f"{name} final cycle {total_steps}",
                               h.checkpoint(checkpoint_root(ref), total_steps),
                               h.checkpoint(checkpoint_root(name), total_steps))
-        h.compare_outputs(name, ref, name, after_time=time_of(cycle))
+        h.compare_outputs(name, ref, name, after_time=time_at(cycle))
 
 
 def run_negative_control(h: Harness, ref: str, ref_cycles: List[int], mesh: MeshSpec, bcs: str,
@@ -772,11 +844,12 @@ def run_negative_control(h: Harness, ref: str, ref_cycles: List[int], mesh: Mesh
     """
     Restart from a perturbed copy of a reference checkpoint; the result must differ
 
-    A reference checkpoint is copied and part of its state on rank 0 is scaled by (1 + 1e-12):
-    every beginning-of-step state variable (target "state_variables"; the end-of-step partners
-    are stored as copies of those values, so they are perturbed consistently), or the periodic
-    BC multipliers (target "periodic_multipliers", an owned solver vector). A continuation then restarts from the
-    copy, and its final checkpoint and outputs must differ from the reference. This shows that
+    A reference checkpoint is copied and part of its state on one rank is scaled by
+    (1 + 1e-12): every beginning-of-step state variable on rank 0 (target "state_variables";
+    the end-of-step partners are stored as copies of those values, so they are perturbed
+    consistently), or the periodic BC multipliers (target "periodic_multipliers", an owned
+    solver vector) on the first rank that has any. A continuation then restarts from the copy,
+    and its final checkpoint and outputs must differ from the reference. This shows that
     the restored state is what the continuation actually uses, and that the comparisons pick up
     even a tiny difference. Skipped with a warning if h5py is not available.
 
@@ -803,31 +876,43 @@ def run_negative_control(h: Harness, ref: str, ref_cycles: List[int], mesh: Mesh
     name = f"{ref}_perturbed{cycle}"
     source = h.workdir / f"ckpt_{name}_src"
     shutil.copytree(h.checkpoint(checkpoint_root(ref), cycle), source / f"cycle_{cycle:010d}")
-    with h5py.File(source / f"cycle_{cycle:010d}" / "rank_000000.hdf5", "r+") as f:
+    copy = source / f"cycle_{cycle:010d}"
+    rank_files = sorted(copy.glob("rank_*.hdf5"))
+    if target == "periodic_multipliers":
+        # Owned view: its data lives in the Sidre buffer the view points at. A rank without
+        # constraint rows has a zero-length view without a buffer, so take the first rank that
+        # has values.
+        view = "sidre/groups/solver_vectors/groups/periodic_multipliers/views/values"
+        for rank_file in rank_files:
+            with h5py.File(rank_file, "r") as f:
+                if view + "/buffer_id" in f:
+                    break
+        else:
+            h.check(False, f"{name}: found periodic multipliers to perturb on some rank")
+            return
+    else:
+        rank_file = rank_files[0]
+    with h5py.File(rank_file, "r+") as f:
         if target == "periodic_multipliers":
-            # Owned view: its data lives in the Sidre buffer the view points at
-            view = "sidre/groups/solver_vectors/groups/periodic_multipliers/views/values"
-            paths = []
-            if view in f:
-                paths = [f"sidre/buffers/buffer_id_{int(f[view + '/buffer_id'][0])}/data"]
+            paths = [f"sidre/buffers/buffer_id_{int(f[view + '/buffer_id'][0])}/data"]
             labels = ["periodic_multipliers"]
         else:
             paths = [f"sidre/external/qfuncs/{g}/values" for g in f["sidre/external/qfuncs"]
                      if g.startswith("state_var_beg")]
             labels = [p.split("/")[3] for p in paths]
         if not paths:
-            h.check(False, f"{name}: found {target} arrays to perturb on rank 0")
+            h.check(False, f"{name}: found {target} arrays to perturb on {rank_file.name}")
             return
         for path in paths:
             f[path][...] = f[path][...] * (1.0 + 1e-12)
-    print(f"  negative control: perturbed {', '.join(labels)} by 1e-12 (relative) in a copy of "
-          f"{ref} cycle {cycle}")
+    print(f"  negative control: perturbed {', '.join(labels)} by 1e-12 (relative) in "
+          f"{rank_file.name} of a copy of {ref} cycle {cycle}")
     write_toml(h.workdir / f"{name}.toml", name, mesh, h.args.num_grains, bcs,
                time_of(total_steps),
                {"write": True, "interval": 0, "write_final": True, "keep_last": 0,
                 "read": True, "read_cycle": cycle, "read_directory": source.name,
                 "directory": f"ckpt_{name}"},
-               rtmodel=h.args.rtmodel, assembly=h.args.assembly)
+               **h.toml_options(mesh))
     h.run(name, h.workdir / f"{name}.toml")
     h.verify_restart_log(name, source.name, cycle, total_steps)
     h.compare_checkpoints(f"{name} (negative control) final cycle {total_steps}",
@@ -986,6 +1071,104 @@ def run_periodic(h: Harness, mesh: MeshSpec) -> None:
                              target="periodic_multipliers", cycle=change_step - 1)
 
 
+def run_periodic_retry(h: Harness, mesh: MeshSpec) -> None:
+    """
+    Periodic retry case: restarts around a step that failed and was finished in sub-steps
+
+    Custom time steps 0.1, 0.1, 0.1, 0.4, 0.1, 0.1 with the periodic BCs of periodic_bc_block()
+    changing at the long step 4. Newton is allowed few iterations
+    (--periodic-retry-newton-iter), so step 4 fails, is retried from the last converged state
+    at dt / 4 (with this step's boundary values and the change's corrector repeated at that dt)
+    and is finished in sub-steps: 4 driver steps for schedule step 4. Checkpoints fall due every
+    schedule step; the one of step 4 is written after its sub-steps. Restarts from the
+    checkpoint before the failing step (the restarted run fails and retries it the same way)
+    and from the one written right after the sub-steps (it continues with the multipliers of
+    the last sub-step, on the rows of the new segment) must equal the reference bitwise.
+
+    Args:
+        h: Test harness
+        mesh: Mesh of the case (periodicity = true)
+    """
+    dts = [0.1, 0.1, 0.1, 0.4, 0.1, 0.1]
+    retried_step = 4
+    substeps = 4  # dt / 4: the retry that converges and three more sub-steps
+    total_steps = len(dts)
+    bcs = periodic_bc_block(retried_step)
+    dt_file = "periodic_retry_dt.txt"
+    (h.workdir / dt_file).write_text("".join(f"{dt!r}\n" for dt in dts))
+    options = {"custom_dt_file": dt_file, "custom_nsteps": total_steps,
+               "newton_iter": h.args.periodic_retry_newton_iter}
+    print(f"\n== periodic_retry: custom steps {dts}, the BCs change at step {retried_step}, "
+          f"Newton iter = {h.args.periodic_retry_newton_iter}; checkpoints every step")
+
+    def driver_step_after(cycle: int) -> int:
+        """Driver steps run once `cycle` schedule steps are complete"""
+        return cycle + (substeps - 1 if cycle >= retried_step else 0)
+
+    def time_at(cycle: int) -> float:
+        return round(sum(dts[:cycle]), 10)
+
+    ref = "periodic_retry_ref"
+    ref_cycles = run_reference(h, ref, mesh, bcs, total_steps, 1, options)
+    text = (h.logdir / f"{ref}.log").read_text()
+    steps = [int(line.split(":")[1]) for line in text.splitlines()
+             if line.startswith("Simulation cycle:")]
+    retries = text.count("retrying the step")
+    h.check(retries == 1 and steps == list(range(1, driver_step_after(total_steps) + 1)),
+            f"{ref}: step {retried_step} was retried once and finished in {substeps} sub-steps: "
+            f"{retries} retries, {len(steps)} driver steps (expected 1 and "
+            f"{driver_step_after(total_steps)})")
+    restartable = [c for c in (retried_step - 1, retried_step) if c in ref_cycles]
+    run_from_reference(h, ref, ref_cycles, restartable, mesh, bcs, total_steps, options, time_at,
+                       lambda cycle: list(range(driver_step_after(cycle) + 1,
+                                                driver_step_after(total_steps) + 1)))
+
+
+def run_periodic_refusals(h: Harness, mesh: MeshSpec) -> None:
+    """
+    Periodic refusal case: restarts that must abort with a clear message
+
+    Two 2-step references on the same mesh write a checkpoint every step: one with periodic
+    BCs and one without. Then, each of which must fail with its message (on every rank: run at
+    2 ranks or more, where a check made only on rank 0 would let the other ranks crash first):
+    - a periodic run restarted from the checkpoint without periodic BCs (no multipliers);
+    - a run without periodic BCs restarted from the periodic checkpoint;
+    - a periodic run whose [[BCs.periodic_bcs]] entry of the completed steps ties other
+      components (essential_comps = 3 instead of 7) than the checkpointed run's.
+    The reference without periodic BCs has no solver vectors, so its checkpoint has no
+    solver_vectors group, as checkpoints written before the group existed.
+
+    Args:
+        h: Test harness
+        mesh: Mesh of the case (periodicity = true)
+    """
+    plain_mesh = MeshSpec(mesh.nxyz, mesh.grain_file)
+    periodic_bcs = periodic_bc_block(3)
+    plain_bcs = bc_block([1], [TOP_VELOCITY])
+    print("\n== periodic_refusals: restarts across periodic and non-periodic checkpoints, and "
+          "with a changed periodic BC entry")
+    periodic_ref = "refuse_periodic_ref"
+    plain_ref = "refuse_plain_ref"
+    run_reference(h, periodic_ref, mesh, periodic_bcs, 2, 1)
+    run_reference(h, plain_ref, plain_mesh, plain_bcs, 2, 1)
+    changed_bcs = periodic_bcs.replace("essential_comps = 7", "essential_comps = 3", 1)
+    cases = [
+        ("refuse_periodic_from_plain", mesh, periodic_bcs, plain_ref,
+         "has no periodic boundary condition multipliers"),
+        ("refuse_plain_from_periodic", plain_mesh, plain_bcs, periodic_ref,
+         "written by a run with periodic boundary conditions"),
+        ("refuse_changed_periodic_entry", mesh, changed_bcs, periodic_ref,
+         "tie different face nodes or velocity components"),
+    ]
+    for name, run_mesh, bcs, ref, message in cases:
+        write_toml(h.workdir / f"{name}.toml", name, run_mesh, h.args.num_grains, bcs,
+                   time_of(2),
+                   {"write": False, "read": True, "read_cycle": 1,
+                    "read_directory": checkpoint_root(ref), "directory": f"ckpt_{name}"},
+                   **h.toml_options(run_mesh))
+        h.run(name, h.workdir / f"{name}.toml", expect_failure=message)
+
+
 def run_outputs(h: Harness, mesh: MeshSpec) -> None:
     """
     Output case: where checkpoints go, and visualization files across restarts
@@ -1021,7 +1204,7 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
                time_of(total_steps),
                {"write": True, "interval": 1, "write_final": True, "keep_last": 0,
                 "directory": f"ckpt_{ref}"},
-               rtmodel=h.args.rtmodel, assembly=h.args.assembly, visualize=True,
+               **h.toml_options(mesh), visualize=True,
                conduit=conduit)
     h.run(ref, h.workdir / f"{ref}.toml")
     inside = h.workdir / checkpoint_root(ref) / f"cycle_{total_steps:010d}" / "commit.json"
@@ -1052,7 +1235,7 @@ def run_outputs(h: Harness, mesh: MeshSpec) -> None:
         restart = {"write": True, "interval": 1, "write_final": True, "keep_last": 0,
                    "directory": f"ckpt_{chain}", **read}
         write_toml(h.workdir / f"{segment}.toml", chain, mesh, h.args.num_grains, bcs,
-                   time_of(end), restart, rtmodel=h.args.rtmodel, assembly=h.args.assembly,
+                   time_of(end), restart, **h.toml_options(mesh),
                    visualize=True, conduit=conduit)
         h.run(segment, h.workdir / f"{segment}.toml")
         files = h.visualization_files(chain)
@@ -1105,7 +1288,7 @@ def main() -> int:
     p.add_argument("--workdir", default=str(Path.cwd() / "restart_runs"))
     p.add_argument("--cases", default="cyclic,monotonic,empty_ranks,periodic",
                    help="comma-separated cases to run (default cyclic,monotonic,empty_ranks,"
-                        "periodic)")
+                        "periodic; also outputs, periodic_retry and periodic_refusals)")
     p.add_argument("--nxyz", type=int, default=16,
                    help="cyclic/monotonic: elements per cube edge (default 16)")
     p.add_argument("--num-grains", type=int, default=500)
@@ -1140,6 +1323,21 @@ def main() -> int:
     p.add_argument("--periodic-restart-from", default=None,
                    help="periodic: reference cycles to restart from: list, 'all' or 'none' "
                         "(default: the checkpoints just before and just after the change)")
+    p.add_argument("--periodic-formulation", default=None, choices=["CONDENSED", "SADDLE_POINT"],
+                   help="periodic cases: [Solvers.Krylov] periodic_formulation (default: "
+                        "ExaConstit's, CONDENSED)")
+    p.add_argument("--periodic-nl-solver", default=None, choices=["NR", "NRLS", "TRDOG"],
+                   help="periodic cases: [Solvers.NR] nl_solver (default: ExaConstit's, NR)")
+    p.add_argument("--periodic-krylov-solver", default="CG",
+                   choices=["CG", "GMRES", "MINRES", "BICGSTAB"],
+                   help="periodic cases: [Solvers.Krylov] solver (default CG; SADDLE_POINT needs "
+                        "another)")
+    p.add_argument("--periodic-preconditioner", default=None,
+                   help="periodic cases: [Solvers.Krylov] preconditioner (default: ExaConstit's, "
+                        "JACOBI; AMGF needs SADDLE_POINT and FULL)")
+    p.add_argument("--periodic-retry-newton-iter", type=int, default=7,
+                   help="periodic_retry: [Solvers.NR] iter: the long change step needs 8, a "
+                        "quarter of it 7 (default 7, so the step is retried once)")
     p.add_argument("--conduit", action="store_true",
                    help="outputs: also write and check Conduit output (MFEM built with Conduit)")
     p.add_argument("--no-negative-control", dest="negative_control", action="store_false",
@@ -1161,6 +1359,12 @@ def main() -> int:
         "outputs": (run_outputs, MeshSpec((args.nxyz,) * 3, "grains.txt")),
         "periodic": (run_periodic, MeshSpec((args.periodic_nxyz,) * 3, "grains_periodic.txt",
                                             periodic=True)),
+        "periodic_retry": (run_periodic_retry,
+                           MeshSpec((args.periodic_nxyz,) * 3, "grains_periodic.txt",
+                                    periodic=True)),
+        "periodic_refusals": (run_periodic_refusals,
+                              MeshSpec((args.periodic_nxyz,) * 3, "grains_periodic.txt",
+                                       periodic=True)),
     }
     requested = [c.strip() for c in args.cases.split(",") if c.strip()]
     unknown = [c for c in requested if c not in cases]

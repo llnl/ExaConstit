@@ -859,6 +859,7 @@ if(ENABLE_AXOM)
         add_test(NAME test_restart_periodic_np${_np}
                  COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/test_restart_runs.py
                          --cases periodic
+                         --periodic-steps 12
                          --np ${_np}
                          --always-mpiexec
                          --mpiexec ${_restart_outputs_mpiexec}
@@ -870,6 +871,52 @@ if(ENABLE_AXOM)
                              LABELS "restart;periodic"
                              PROCESSORS ${_np})
     endforeach()
+
+    # More periodic restarts at 2 ranks (a check made on rank 0 only cannot show at 1):
+    #   saddle_ea   the periodic case with the saddle-point formulation (the multipliers are
+    #               Newton unknowns), GMRES and element assembly
+    #   trdog_pa    the trust-region dogleg on the condensed residual (the multipliers are
+    #               recovered, and the restored ones feed the warm start at the change) and
+    #               partial assembly
+    #   amgf        the saddle-point formulation with AMGF (MFEM with SuperLU_DIST): the subspace
+    #               ordering is computed afresh every step, so a restart continues bitwise
+    #   retry       a step retried and finished in sub-steps at a boundary condition change;
+    #               restarts from the checkpoints before it and right after its sub-steps
+    #   refusals    restarts that must abort with their message on every rank: periodic BCs from
+    #               a checkpoint without them (it has no solver_vectors group), no periodic BCs
+    #               from a periodic checkpoint, and a changed [[BCs.periodic_bcs]] entry
+    set(_restart_periodic_variants saddle_ea trdog_pa retry refusals)
+    set(_restart_periodic_args_saddle_ea --cases periodic --periodic-steps 12
+                                         --periodic-formulation SADDLE_POINT
+                                         --periodic-krylov-solver GMRES --assembly EA)
+    set(_restart_periodic_args_trdog_pa --cases periodic --periodic-steps 12
+                                        --periodic-nl-solver TRDOG --assembly PA)
+    set(_restart_periodic_args_retry --cases periodic_retry)
+    set(_restart_periodic_args_refusals --cases periodic_refusals)
+    if(MFEM_USE_SUPERLU)
+        list(APPEND _restart_periodic_variants amgf)
+        set(_restart_periodic_args_amgf --cases periodic --periodic-steps 12
+                                        --periodic-formulation SADDLE_POINT
+                                        --periodic-krylov-solver GMRES
+                                        --periodic-preconditioner AMGF --assembly FULL)
+    endif()
+    if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+        foreach(_variant ${_restart_periodic_variants})
+            add_test(NAME test_restart_periodic_${_variant}_np2
+                     COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/test_restart_runs.py
+                             ${_restart_periodic_args_${_variant}}
+                             --np 2
+                             --always-mpiexec
+                             --mpiexec ${_restart_outputs_mpiexec}
+                             --exe $<TARGET_FILE:mechanics>
+                             --compare-tool $<TARGET_FILE:compare_restart_checkpoints>
+                             --workdir ${CMAKE_BINARY_DIR}/test/restart_periodic_${_variant}_np2
+                     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+            set_tests_properties(test_restart_periodic_${_variant}_np2 PROPERTIES
+                                 LABELS "restart;periodic"
+                                 PROCESSORS 2)
+        endforeach()
+    endif()
 
     # Restart tests on real runs (test_restart_runs.py): cyclic loading chained every 1 and 2
     # cycles, long monotonic tension chained halfway, a run with empty ranks, a periodic run,
