@@ -211,6 +211,12 @@ The restart tests are built when ExaConstit is configured with Axom and tests ar
 - `test_restart_periodic_refusals_np2`: restarts that must abort with their message: periodic
   BCs from a checkpoint without them, no periodic BCs from a periodic checkpoint, and a
   `[[BCs.periodic_bcs]]` entry of the completed steps that changed.
+- GPU builds: `test_restart_periodic_{gpu_full,gpu_ea,gpu_saddle_ea}_np2`, the periodic case on
+  the device with full assembly and AMG, element assembly, and the saddle-point formulation;
+  restarts must equal the uninterrupted GPU run bitwise. Full assembly on a GPU is reproducible
+  because MFEM's device sparse assembly gives every entry a fixed place in its row (the
+  ExaConstit MFEM fork) and ExaConstit makes BoomerAMG draw its coarsening random numbers from
+  hypre's host generator, which is seeded afresh in every setup (`mechanics_driver.cpp`).
 
 No test uses more MPI ranks than the machine has cores: rank counts above
 `EXACONSTIT_TEST_MAX_MPI_TASKS` (default: the physical core count detected at configure time,
@@ -257,4 +263,5 @@ that GPU runs restart bitwise identically. Run only the GPU tests with `ctest -L
   are rejected.
 - **GPU testing so far is CUDA only.** The restored data is written on the host and marked
   valid there, so it is copied to the device on first use. `test_restart_runs_gpu` passes
-  bitwise with PA and EA on an NVIDIA GPU (CUDA); it has not been run on an AMD GPU (HIP) yet.
+  bitwise with PA and EA on an NVIDIA GPU (CUDA), and `test_restart_periodic_gpu_full_np2` with
+  full assembly; they have not been run on an AMD GPU (HIP) yet.

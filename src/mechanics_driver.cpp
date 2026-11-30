@@ -266,6 +266,17 @@ int main(int argc, char* argv[]) {
 #endif
         }
         device.Configure(device_config.c_str());
+#if defined(HYPRE_USING_GPU)
+        // BoomerAMG's coarsening (PMIS) on the GPU draws its random numbers from one cuRAND /
+        // rocRAND sequence that continues through the whole run, so a restart (which starts the
+        // sequence again) builds other AMG hierarchies than the uninterrupted run. hypre's host
+        // generator is seeded afresh in every setup, as on the CPU: the run is reproducible
+        // across a restart, at the cost of one host-to-device copy of the random numbers per
+        // AMG level and setup.
+        if (mfem::HypreUsingGPU()) {
+            HYPRE_SetUseGpuRand(0);
+        }
+#endif
 
         // Print device configuration for verification and debugging
         if (myid == 0) {

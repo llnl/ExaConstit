@@ -901,14 +901,16 @@ if(ENABLE_AXOM)
                                         --periodic-preconditioner AMGF --assembly FULL)
     endif()
     # GPU builds: the periodic case on the device (restored values are written on the host and
-    # must reach the device); restarts must equal the uninterrupted GPU run bitwise. Both use EA:
-    # with FULL assembly on a GPU two uninterrupted runs already differ in the last bits (MFEM's
-    # device assembly fills each row of the sparse matrix in atomic order), so a bitwise check
-    # cannot be made there
+    # must reach the device); restarts must equal the uninterrupted GPU run bitwise. MFEM's
+    # device full assembly gives every entry a fixed place in its sparse row (the ExaConstit MFEM
+    # fork), so FULL assembly is reproducible on the device too
+    #   gpu_full      condensed formulation, CG, AMG, full assembly
     #   gpu_ea        condensed formulation, CG, Jacobi
     #   gpu_saddle_ea saddle-point formulation (the multipliers restored), GMRES, Jacobi
     if(ENABLE_CUDA OR ENABLE_HIP)
-        list(APPEND _restart_periodic_variants gpu_ea gpu_saddle_ea)
+        list(APPEND _restart_periodic_variants gpu_full gpu_ea gpu_saddle_ea)
+        set(_restart_periodic_args_gpu_full --cases periodic --periodic-steps 12 --rtmodel GPU
+                                            --assembly FULL)
         set(_restart_periodic_args_gpu_ea --cases periodic --periodic-steps 12 --rtmodel GPU
                                           --assembly EA)
         set(_restart_periodic_args_gpu_saddle_ea --cases periodic --periodic-steps 12
