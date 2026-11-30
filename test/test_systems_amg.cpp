@@ -95,19 +95,21 @@ TEST(SystemsAmg, KeepsComponentMapAcrossOperators) {
 }
 
 TEST(SystemsAmg, LeanCoarseningSurvivesOperatorChanges) {
-    // The periodic setting (aggressive coarsening on the finest level, at most two interpolation
-    // entries per row) must still be in hypre after two operators: SetSystemsOptions(), which
-    // SetOperator() re-applies, resets the aggressive coarsening
+    // The periodic setting (aggressive coarsening on the finest level, at most three interpolation
+    // entries per row, strength threshold 0.25) must still be in hypre after two operators:
+    // SetSystemsOptions(), which SetOperator() re-applies, resets the aggressive coarsening and
+    // the threshold (to 0.5)
     Elasticity e = MakeElasticity();
     SystemsBoomerAMG amg(3, true);
     amg.SetPrintLevel(0);
-    amg.SetLeanCoarsening(1, 2);
+    amg.SetLeanCoarsening(1, 3, 0.25);
     mfem::HypreParMatrix K2(*e.K);
     amg.SetOperator(*e.K);
     amg.SetOperator(K2);
     auto* data = static_cast<hypre_ParAMGData*>(static_cast<void*>(static_cast<HYPRE_Solver>(amg)));
     EXPECT_EQ(hypre_ParAMGDataAggNumLevels(data), 1);
-    EXPECT_EQ(hypre_ParAMGDataPMaxElmts(data), 2);
+    EXPECT_EQ(hypre_ParAMGDataPMaxElmts(data), 3);
+    EXPECT_DOUBLE_EQ(hypre_ParAMGDataStrongThreshold(data), 0.25);
     EXPECT_GT(CgIterations(K2, amg), 0);
 }
 

@@ -470,7 +470,9 @@ namespace {
 /// Periodic RVEs: AMG levels with aggressive coarsening, from the finest (SetupPeriodic())
 constexpr int PERIODIC_AMG_AGGRESSIVE_LEVELS = 1;
 /// Periodic RVEs: largest number of AMG interpolation entries per row (SetupPeriodic())
-constexpr int PERIODIC_AMG_MAX_INTERP_ELEMENTS = 2;
+constexpr int PERIODIC_AMG_MAX_INTERP_ELEMENTS = 3;
+/// Periodic RVEs: AMG strength-of-connection threshold (SetupPeriodic(); systems default 0.5)
+constexpr double PERIODIC_AMG_STRONG_THRESHOLD = 0.25;
 } // namespace
 
 void SystemDriver::SetupPeriodic() {
@@ -495,12 +497,16 @@ void SystemDriver::SetupPeriodic() {
         J_prec = m_periodic_amgf;
     }
     const auto& linear_solver = options.solvers.linear_solver;
-    // Periodic RVEs: AMG with aggressive coarsening on the finest level and at most two
-    // interpolation entries per row. The wrap-around couplings of a periodic operator make the
-    // default hierarchy denser than for the same mesh without periodicity; with these settings the
-    // hierarchy is about as large as the non-periodic one (more but cheaper iterations).
+    // Periodic RVEs: AMG with aggressive coarsening on the finest level, at most three
+    // interpolation entries per row and a strength threshold of 0.25. The wrap-around couplings of
+    // a periodic operator make the default hierarchy denser than for the same mesh without
+    // periodicity; with these settings the hierarchy is about as large as the non-periodic one.
+    // The threshold and the third entry per row were measured on hex, tet and Voronoi RVEs with
+    // the rigid-mode correction: about the same iterations, less run time and memory than 0.5 / 2.
     if (auto* amg = dynamic_cast<SystemsBoomerAMG*>(J_prec.get())) {
-        amg->SetLeanCoarsening(PERIODIC_AMG_AGGRESSIVE_LEVELS, PERIODIC_AMG_MAX_INTERP_ELEMENTS);
+        amg->SetLeanCoarsening(PERIODIC_AMG_AGGRESSIVE_LEVELS,
+                               PERIODIC_AMG_MAX_INTERP_ELEMENTS,
+                               PERIODIC_AMG_STRONG_THRESHOLD);
     }
     // Full assembly: keep the tangent local and assemble only the matrix the periodic solver
     // preconditions with (the condensed matrix or K_gamma), not K as well
