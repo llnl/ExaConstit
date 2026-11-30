@@ -56,6 +56,9 @@ PinnedCube MakeCube(double unit, mfem::Ordering::Type ordering) {
     s.mesh->SetNodalFESpace(s.fes.get());
     s.mesh->GetNodes(X);
     s.coords = X;
+    // The host loops below (and in the tests) read and write vectors with operator(); with a
+    // device (e.g. `--device debug`) every such loop first makes its vectors valid on the host
+    X.HostRead();
     mfem::Array<int> ess;
     const int nv = s.fes->GetNDofs();
     for (int v = 0; v < nv; v++) {
@@ -73,6 +76,9 @@ PinnedCube MakeCube(double unit, mfem::Ordering::Type ordering) {
         }
     }
     s.A = s.form->SpMat();
+    s.A.HostReadWriteI();
+    s.A.HostReadWriteJ();
+    s.A.HostReadWriteData();
     for (int e : ess) {
         s.A.EliminateRowCol(e, mfem::Operator::DIAG_ONE);
     }
@@ -92,8 +98,11 @@ public:
     void SetOperator(const mfem::Operator&) override {}
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override {
         y.SetSize(x.Size());
+        const double* X = x.HostRead();
+        const double* D = m_d.HostRead();
+        double* Y = y.HostWrite();
         for (int i = 0; i < x.Size(); i++) {
-            y(i) = x(i) / m_d(i);
+            Y[i] = X[i] / D[i];
         }
     }
 
@@ -125,6 +134,7 @@ CgResult SolveCg(const mfem::SparseMatrix& A, mfem::Solver& prec, const mfem::Ve
 /// A smooth body-force-like right-hand side (zero on the pinned DOFs)
 mfem::Vector RightHandSide(const PinnedCube& s) {
     mfem::Vector b(s.A.Height());
+    s.select.HostRead();
     for (int i = 0; i < b.Size(); i++) {
         b(i) = s.select(i) * std::sin(1.0 + 0.37 * i);
     }
@@ -210,6 +220,7 @@ TEST(RigidModeCorrection, LengthUnitAndOrderingDoNotMatter) {
 TEST(RigidModeCorrection, DropsModesTheSelectionRemoves) {
     PinnedCube s = MakeCube(1.0, mfem::Ordering::byNODES);
     const int n = s.A.Height(), nv = n / 3;
+    s.select.HostReadWrite();
     for (int i = 0; i < 2 * nv; i++) {
         s.select(i) = 0.0; // byNODES: x then y then z components
     }
@@ -272,8 +283,11 @@ public:
     void SetOperator(const mfem::Operator&) override {}
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override {
         y.SetSize(x.Size());
+        const double* X = x.HostRead();
+        const double* D = m_d.HostRead();
+        double* Y = y.HostWrite();
         for (int i = 0; i < x.Size(); i++) {
-            y(i) = x(i) / m_d(i);
+            Y[i] = X[i] / D[i];
         }
     }
 
@@ -288,6 +302,8 @@ TEST(RigidModeCorrectionParallel, MatchesTheSerialSolve) {
         PinnedCube s = MakeCube(1.0, mfem::Ordering::byNODES);
         const int n = s.A.Height(), nv = n / 3;
         mfem::Vector b(n);
+        s.coords.HostRead();
+        s.select.HostRead();
         for (int v = 0; v < nv; v++) {
             const double p[3] = {s.coords(v), s.coords(nv + v), s.coords(2 * nv + v)};
             for (int c = 0; c < 3; c++) {
@@ -315,6 +331,7 @@ TEST(RigidModeCorrectionParallel, MatchesTheSerialSolve) {
     const int n = fes.GetTrueVSize(), nv = n / 3;
     mfem::Array<int> ess;
     mfem::Vector select(n), b(n);
+    coords.HostRead();
     for (int v = 0; v < nv; v++) {
         const double p[3] = {coords(v), coords(nv + v), coords(2 * nv + v)};
         for (int c = 0; c < 3; c++) {
@@ -351,6 +368,7 @@ TEST(RigidModeCorrectionParallel, MatchesTheSerialSolve) {
 
     // Symmetry and exactness, with global inner products
     mfem::Vector x(n), y(n), Mx(n), My(n);
+    coords.HostRead();
     for (int v = 0; v < nv; v++) {
         const double p[3] = {coords(v), coords(nv + v), coords(2 * nv + v)};
         for (int c = 0; c < 3; c++) {
