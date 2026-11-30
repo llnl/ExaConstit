@@ -227,9 +227,34 @@ if(Python3_Interpreter_FOUND)
     set(_p2 "p_refinement = 1" "p_refinement = 2")
     set(_bbar "rtmodel = \"CPU\"" "rtmodel = \"CPU\"\n    integ_model = \"BBAR\"")
     set(_tet_saddle "[Solvers.Krylov]" "${_saddle}" "solver = \"CG\"" "solver = \"GMRES\"")
+    # The hex p = 2 B-bar decks use Newton with the line search (NRLS). Their first step goes
+    # from the elastic warm start to a strain of 1e-3, about five times past the Voce material's
+    # initial strength, and B-bar frees Q2's plastic flow from the point-wise volume constraint:
+    # the Newton steps are about twice as long as without B-bar, and NR's fixed full / half
+    # steps walk away from the solution (with periodic or affine Dirichlet BCs alike), while the
+    # tangent matches the residual (finite differences). The line search converges the step.
+    set(_nrls "        iter = 25\n" "        iter = 25\n        nl_solver = \"NRLS\"\n")
     set(_src_periodic_voce_ea_p2 periodic_voce_ea)
     set(_edit_periodic_voce_ea_p2 "solver = \"MINRES\"" "solver = \"CG\"" ${_p2})
     set(_ref_periodic_voce_ea_p2 periodic_voce_ea_p2)
+    set(_src_periodic_voce_ea_p2_bbar periodic_voce_ea)
+    set(_edit_periodic_voce_ea_p2_bbar "solver = \"MINRES\"" "solver = \"CG\"" ${_p2} ${_bbar}
+                                       ${_nrls})
+    set(_ref_periodic_voce_ea_p2_bbar periodic_voce_ea_p2_bbar)
+    set(_src_periodic_voce_full_p2_bbar periodic_voce_full)
+    set(_edit_periodic_voce_full_p2_bbar "solver = \"GMRES\"" "solver = \"CG\"" ${_p2} ${_bbar}
+                                         ${_nrls})
+    set(_ref_periodic_voce_full_p2_bbar periodic_voce_ea_p2_bbar)
+    # ... and both on the saddle-point formulation (the same Newton steps, the same reference;
+    # MINRES and GMRES as in their source decks, CG cannot solve the indefinite system)
+    set(_src_periodic_voce_ea_p2_bbar_saddle periodic_voce_ea)
+    set(_edit_periodic_voce_ea_p2_bbar_saddle ${_p2} ${_bbar} ${_nrls}
+                                              "[Solvers.Krylov]" "${_saddle}")
+    set(_ref_periodic_voce_ea_p2_bbar_saddle periodic_voce_ea_p2_bbar)
+    set(_src_periodic_voce_full_p2_bbar_saddle periodic_voce_full)
+    set(_edit_periodic_voce_full_p2_bbar_saddle ${_p2} ${_bbar} ${_nrls}
+                                                "[Solvers.Krylov]" "${_saddle}")
+    set(_ref_periodic_voce_full_p2_bbar_saddle periodic_voce_ea_p2_bbar)
     set(_src_periodic_tet_p2_bbar periodic_tet_p2)
     set(_edit_periodic_tet_p2_bbar ${_bbar})
     set(_ref_periodic_tet_p2_bbar periodic_tet_p2_bbar)
@@ -247,8 +272,10 @@ if(Python3_Interpreter_FOUND)
                   periodic_mask_change_saddle periodic_partial_full_cg
                   periodic_mask_change_full_cg periodic_voce_full_trdog periodic_voce_ea_trdog
                   periodic_partial_trdog periodic_voce_pa_trdog periodic_mask_change_trdog
-                  periodic_voce_ea_p2 periodic_tet_p2 periodic_tet_p2_bbar
-                  periodic_tet_p2_saddle periodic_tet_p2_bbar_saddle)
+                  periodic_voce_ea_p2 periodic_voce_ea_p2_bbar periodic_voce_full_p2_bbar
+                  periodic_voce_ea_p2_bbar_saddle periodic_voce_full_p2_bbar_saddle
+                  periodic_tet_p2 periodic_tet_p2_bbar periodic_tet_p2_saddle
+                  periodic_tet_p2_bbar_saddle)
     if(MFEM_USE_SUPERLU)
         # AMGF (saddle point) over many Newton iterations (SuperLU refactors; orders per step)
         set(_src_periodic_voce_amgf periodic_voce_full)
@@ -327,11 +354,20 @@ if(Python3_Interpreter_FOUND)
             if(_src STREQUAL "periodic_retry")
                 set(_dt auto) # each accepted step's dt from the time column
             endif()
+            # The average F is weighted by the current volume, so it equals (I + dt Lbar)^n only
+            # up to the covariance of F with det F over the RVE. B-bar constrains the dilatation
+            # per element only, and at p = 2 det F scatters inside the elements enough for that
+            # term to reach a few 1e-6 (hex 5^3: 2.1e-6 after 5 steps; the reference-volume
+            # average matches to 1e-12)
+            set(_avg_f_tol 1e-6)
+            if(_deck MATCHES "_p2_bbar")
+                set(_avg_f_tol 1e-5)
+            endif()
             blt_add_test(NAME    test_${_deck}_average_F_np${_np}
                          COMMAND ${Python3_EXECUTABLE}
                                  ${CMAKE_CURRENT_SOURCE_DIR}/check_average_deformation.py
                                  ${_run_dir}/results ${_dt} "-0.0005 0 0 0 -0.0005 0 0 0 0.001"
-                                 ${_columns} 1e-6)
+                                 ${_columns} ${_avg_f_tol})
             set_tests_properties(test_${_deck}_average_F_np${_np} PROPERTIES
                                  FIXTURES_REQUIRED ${_deck}_np${_np})
         endforeach()
