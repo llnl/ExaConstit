@@ -1,0 +1,87 @@
+# Regression deck of the periodic boundary conditions at order 2 on non-matching faces
+# (test/periodic_bcs/CMakeLists.txt): the unstructured tet cube periodic_tet_nonmatching.msh
+# (gmsh, periodic_tet_nonmatching.geo; 1103 tets, every pair of opposite faces meshed
+# differently), p = 2, so the constraint is built on the LOR boundary with multipliers biorthogonal
+# to the order-2 shapes (theory manual §9.7) and the clipped non-matching coupling (§11.3).
+# 20 Voronoi grains of FCC Voce (periodic_tet_p2_micro.toml), fully periodic, driven by the
+# isochoric velocity gradient of the other regression decks (extension along z at 1e-3 / s;
+# velocity_gradient_bcs only supplies Lbar and the origin), 5 steps of dt = 1 into the
+# elastic-plastic transition. Full assembly, CG and AMG on the condensed system. The average
+# stress is compared between 1 and 2 ranks and against periodic_tet_p2_avg_stress.txt (made with
+# this code at 1 rank, after 1 and 2 ranks agreed).
+Version = "0.10.0"
+basename = "periodic_tet_p2"
+
+[[Materials]]
+    name = "polycrystal"
+    mech_type = "exacmech"
+    temperature = 298.0
+    [Materials.Properties]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/props_cp_voce.txt"
+        num_props = 17
+    [Materials.State_Vars]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/state_cp_voce.txt"
+        num_vars = 24
+    [Materials.Grain]
+        ori_state_var_loc = 9
+        ori_stride = 4
+    [Materials.Model]
+        crystal_plasticity = true
+        [Materials.Model.ExaCMech]
+            shortcut = "evptn_FCC_A"
+
+[BCs]
+    [BCs.time_info]
+        cycle_dependent = true
+        cycles = [1]
+    [[BCs.periodic_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = [7, 7, 7, 7, 7, 7]
+    [[BCs.velocity_gradient_bcs]]
+        velocity_gradient = [[-0.0005, 0.0, 0.0],
+                             [0.0, -0.0005, 0.0],
+                             [0.0, 0.0, 0.001]]
+        origin = [0.0, 0.0, 0.0]
+
+[Time]
+    [Time.Fixed]
+        dt = 1.0
+        t_final = 5.0
+
+[Visualizations]
+    steps = 1
+    visit = false
+    conduit = false
+    paraview = false
+    adios2 = false
+
+[Solvers]
+    assembly = "FULL"
+    rtmodel = "CPU"
+    [Solvers.NR]
+        iter = 25
+        rel_tol = 5e-5
+        abs_tol = 5e-10
+    [Solvers.Krylov]
+        iter = 2000
+        rel_tol = 1e-10
+        abs_tol = 1e-27
+        solver = "CG"
+        preconditioner = "AMG"
+
+[Mesh]
+    type = "file"
+    floc = "@CMAKE_CURRENT_SOURCE_DIR@/data/periodic_tet_nonmatching.msh"
+    ref_ser = 0
+    ref_par = 0
+    p_refinement = 2
+    periodicity = true
+    [Mesh.Microstructure]
+        file = "@CMAKE_CURRENT_SOURCE_DIR@/data/periodic_tet_p2_micro.toml"
+
+[PostProcessing]
+    [PostProcessing.volume_averages]
+        enabled = true
+        stress = true
+        def_grad = true
+        output_directory = "./results"

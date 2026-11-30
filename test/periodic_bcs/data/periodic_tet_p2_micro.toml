@@ -1,0 +1,14 @@
+# 20 Voronoi grains (not periodic), random orientations, for periodic_tet_p2.toml.in
+[Seeds]
+    num_seeds = 20
+    rng_seed = 0
+    placement = "rejection"
+[Tessellation]
+    metric = "voronoi"
+    sampling = "centroid"
+    periodic = [false, false, false]
+[Orientations]
+    source = "random"
+[Output]
+    mesh_format = "parallel"
+    compression = 0

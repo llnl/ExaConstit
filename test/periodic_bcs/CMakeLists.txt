@@ -155,11 +155,15 @@ endforeach()
 #   periodic_partial  the same box periodic in x and y, BCs.velocity_bcs on the z faces
 #   periodic_mask_change fully periodic for 2 steps, then x and y only (constraint rebuilt mid-run)
 #   periodic_retry    automatic time stepping with failing steps retried at a smaller dt
+#   periodic_tet_p2   order 2 on an unstructured tet cube whose opposite faces do not match (LOR
+#                     boundary, multipliers biorthogonal to the order-2 shapes, clipped coupling;
+#                     theory manual §9.7 and §11.3), fully periodic
 #   Derived decks, against the same references (the same Newton steps): every deck above runs the
 #   default condensed formulation (theory manual §14.7); *_saddle the saddle-point one; *_cg CG,
 #   *_block CG with node-block Jacobi, *_pa_cg partial assembly; periodic_voce_amgf AMGF on the
 #   saddle-point formulation (MFEM with SuperLU_DIST only); *_trdog the trust-region dogleg on the
-#   condensed residual (§14.9)
+#   condensed residual (§14.9); *_p2 order 2 (LOR boundary, §9.7) and *_bbar the B-bar
+#   integrator, against their own references (data/<deck>_avg_stress.txt)
 # Also, per deck, the average deformation gradient of the periodic columns against
 # (I + dt Lbar)^n, exact for any material (check_average_deformation.py)
 # The average stress must match between the rank counts and the stored reference
@@ -216,6 +220,25 @@ if(Python3_Interpreter_FOUND)
                                      "assembly = \"EA\"" "assembly = \"PA\"" ${_trdog})
     set(_src_periodic_mask_change_trdog periodic_mask_change)
     set(_edit_periodic_mask_change_trdog "solver = \"MINRES\"" "solver = \"CG\"" ${_trdog})
+    # Order 2 (LOR boundary with multipliers biorthogonal to the order-2 shapes, theory manual
+    # §9.7) and the B-bar integrator with periodic BCs, each with its own reference: matching hex
+    # faces (5^3, from periodic_voce_ea) and the non-matching tet cube (periodic_tet_p2), the
+    # latter also on the saddle-point formulation (GMRES + AMG) against the same references
+    set(_p2 "p_refinement = 1" "p_refinement = 2")
+    set(_bbar "rtmodel = \"CPU\"" "rtmodel = \"CPU\"\n    integ_model = \"BBAR\"")
+    set(_tet_saddle "[Solvers.Krylov]" "${_saddle}" "solver = \"CG\"" "solver = \"GMRES\"")
+    set(_src_periodic_voce_ea_p2 periodic_voce_ea)
+    set(_edit_periodic_voce_ea_p2 "solver = \"MINRES\"" "solver = \"CG\"" ${_p2})
+    set(_ref_periodic_voce_ea_p2 periodic_voce_ea_p2)
+    set(_src_periodic_tet_p2_bbar periodic_tet_p2)
+    set(_edit_periodic_tet_p2_bbar ${_bbar})
+    set(_ref_periodic_tet_p2_bbar periodic_tet_p2_bbar)
+    set(_src_periodic_tet_p2_saddle periodic_tet_p2)
+    set(_edit_periodic_tet_p2_saddle ${_tet_saddle})
+    set(_ref_periodic_tet_p2_saddle periodic_tet_p2)
+    set(_src_periodic_tet_p2_bbar_saddle periodic_tet_p2)
+    set(_edit_periodic_tet_p2_bbar_saddle ${_bbar} ${_tet_saddle})
+    set(_ref_periodic_tet_p2_bbar_saddle periodic_tet_p2_bbar)
     set(_src_periodic_mask_change_saddle periodic_mask_change)
     set(_edit_periodic_mask_change_saddle "[Solvers.Krylov]" "${_saddle}")
     set(_pv_decks periodic_voce_ea periodic_voce_full periodic_partial periodic_mask_change
@@ -223,7 +246,9 @@ if(Python3_Interpreter_FOUND)
                   periodic_voce_pa_cg periodic_voce_full_saddle periodic_voce_full_cg
                   periodic_mask_change_saddle periodic_partial_full_cg
                   periodic_mask_change_full_cg periodic_voce_full_trdog periodic_voce_ea_trdog
-                  periodic_partial_trdog periodic_voce_pa_trdog periodic_mask_change_trdog)
+                  periodic_partial_trdog periodic_voce_pa_trdog periodic_mask_change_trdog
+                  periodic_voce_ea_p2 periodic_tet_p2 periodic_tet_p2_bbar
+                  periodic_tet_p2_saddle periodic_tet_p2_bbar_saddle)
     if(MFEM_USE_SUPERLU)
         # AMGF (saddle point) over many Newton iterations (SuperLU refactors; orders per step)
         set(_src_periodic_voce_amgf periodic_voce_full)
@@ -253,6 +278,11 @@ if(Python3_Interpreter_FOUND)
         set(_src ${_deck})
         if(DEFINED _src_${_deck})
             set(_src ${_src_${_deck}})
+        endif()
+        # The reference stress: the source deck's unless the deck has its own
+        set(_ref ${_src})
+        if(DEFINED _ref_${_deck})
+            set(_ref ${_ref_${_deck}})
         endif()
         foreach(_np ${_pv_rank_counts})
             set(_run_dir ${CMAKE_CURRENT_BINARY_DIR}/${_deck}/np${_np})
@@ -285,7 +315,7 @@ if(Python3_Interpreter_FOUND)
             endif()
             blt_add_test(NAME    test_${_deck}_reference_np${_np}
                          COMMAND ${_pv_compare} ${_run_dir}/results
-                                 ${CMAKE_CURRENT_SOURCE_DIR}/data/${_src}_avg_stress.txt ${_ref_tol})
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/data/${_ref}_avg_stress.txt ${_ref_tol})
             set_tests_properties(test_${_deck}_reference_np${_np} PROPERTIES
                                  FIXTURES_REQUIRED ${_deck}_np${_np})
             # x and y are periodic in every deck, z only in the fully periodic ones
