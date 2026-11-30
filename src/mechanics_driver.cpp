@@ -370,41 +370,11 @@ int main(int argc, char* argv[]) {
             // Post-processing output written after the checkpoint is dropped (HDF5 output)
             post_process.ContinueAfterRestart(sim_state->GetTrueCycleTime());
 
-            // Bring the boundary conditions to the segment that was active after step ti.
-            //
-            // SystemDriver's constructor set up the boundary conditions of step 1. In an
-            // uninterrupted run, each later update step s calls GetUpdateStep(s), which makes s
-            // BCManager's current step, and then UpdateEssBdr() rebuilds the boundary data and
-            // essential DOFs for it (followed by UpdateVelocity() and SolveInit()).
-            // GetUpdateStep(s) has no other side effects and only changes the current step when
-            // s is an update step, so replaying it for the completed schedule steps s = 1..n
-            // leaves BCManager on the last update step <= n, and UpdateEssBdr() then rebuilds that
-            // segment's boundary data. The update steps count schedule steps (completed cycles),
-            // not driver iterations: a retried fixed / custom step adds driver iterations for its
-            // sub-steps.
-            //
-            // UpdateVelocity() and SolveInit() are not repeated. UpdateVelocity() is called by
-            // the loop before every Solve(). SolveInit() was the corrector applied at the start of
-            // that segment, and its effect is already part of the restored velocity. If ti + 1
-            // is itself an update step, the loop below handles it exactly as an uninterrupted
-            // run would.
-            int last_bc_update_step = 0;
-            const int completed_steps = static_cast<int>(sim_state->GetSimulationCycle());
-            for (int step = 1; step <= completed_steps; ++step) {
-                if (BCManager::GetInstance().GetUpdateStep(step)) {
-                    last_bc_update_step = step;
-                }
-            }
-            if (last_bc_update_step > 0) {
-                oper.UpdateEssBdr();
-            }
+            // Boundary conditions of the restart step's segment, then the solver state kept
+            // outside SimulationState (the periodic BC multipliers) on them
+            oper.ResumeFromCheckpoint();
         }
         auto v_sol = sim_state->GetPrimalField();
-        if (sim_state->IsRestartRun()) {
-            // Solver state kept outside SimulationState (the periodic BC multipliers), once the
-            // boundary conditions above are those of the restart step
-            oper.RestoreSolverState();
-        }
         // The schedule step whose boundary condition update was last checked. Update steps
         // (BCs.update_steps) count schedule steps: the sub-steps of a retried fixed / custom step
         // are extra driver iterations of the same schedule step and change no boundary condition.

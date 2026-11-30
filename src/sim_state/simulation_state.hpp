@@ -1426,7 +1426,9 @@ public:
      *
      * @details For solution data a solver owns outside the fields and quadrature functions
      * SimulationState checkpoints itself. The owner sets it after every converged step; every
-     * checkpoint written afterwards stores the latest copy. Not collective.
+     * checkpoint written afterwards stores the latest copy. Not collective (no communication),
+     * but every rank must set the vector, with zero entries if it has none: the restarted run's
+     * owner relies on every rank file holding the same names.
      */
     void SetSolverCheckpointVector(const std::string& name,
                                    const mfem::Vector& values,

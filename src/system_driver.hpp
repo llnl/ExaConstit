@@ -169,6 +169,37 @@ private:
     /// Hand PeriodicRightHandSide() to the constrained operator (fixed for the step's Newton)
     void UpdatePeriodicRightHandSide() const;
 
+    /**
+     * @brief Restore the solver state that is not part of SimulationState (restart runs)
+     *
+     * @details With periodic BCs, the constraint multipliers of the last converged step are the
+     * start of the next Newton solve (theory manual §14.7, carry-over) and of the warm start of
+     * the next boundary condition change (§13.4), so a restarted run needs them to continue
+     * bitwise. Every converged step hands them to SimulationState (through
+     * SetSolverCheckpointVector(), keyed by the rank-local multiplier true DOF of each
+     * constraint row) when checkpoints are written; this puts the restored values back onto
+     * the constraint rows. The rows of a restart that ties the same DOFs are those of the
+     * checkpoint, in the same order (same rank count, mesh and periodicity), so the keys are
+     * checked and the values copied in order.
+     *
+     * Called by ResumeFromCheckpoint() once the boundary conditions are those of the restart
+     * step. Aborts on every rank if the checkpoint has no multipliers, if its rows differ from
+     * this run's, or if it has multipliers but this run has no periodic BCs. Collective.
+     *
+     * What else carries periodic state from one step to the next, and why it needs no
+     * checkpoint:
+     * - F_bar: recomputed every step from the time-start coordinates (restored);
+     * - the constraint C, its mask, the pinned corners and the essential DOFs: rebuilt by the
+     *   boundary condition replay of ResumeFromCheckpoint();
+     * - the condensation, AMG, rigid-mode correction and the saddle-point augmentation: rebuilt
+     *   from the operator in every SetOperator();
+     * - the AMGF subspace factorization: refactored at every Newton iteration, with a column
+     *   ordering computed afresh at each step's first factorization (PeriodicAMGF::NewStep());
+     * - the trust-region radius: reset in every TrustRegionSolver::Mult().
+     * State added later that does carry over must be handed to the checkpoint here too.
+     */
+    void RestoreSolverState();
+
 public:
     /**
      * @brief Construct SystemDriver with simulation state and initialize all components.
@@ -283,6 +314,10 @@ public:
      * @note Throws MFEM_VERIFY error if Newton solver fails to converge
      * @note Updates boundary condition time if solver converges successfully
      * @note Critical function called once per time step in main simulation loop
+     *
+     * With periodic BCs and [Restart] write, the converged multipliers are handed to the
+     * checkpoint store at the end (a copy): m_lambda must not change between here and the
+     * checkpoint the driver writes after UpdateModel().
      *
      * @throws MFEM_VERIFY if Newton solver does not converge within iteration limits
      *
@@ -408,21 +443,27 @@ public:
     void UpdateEssBdr();
 
     /**
-     * @brief Restore the solver state that is not part of SimulationState (restart runs)
+     * @brief Bring the solver to the state of the checkpointed step (restart runs)
      *
-     * @details With periodic BCs, the constraint multipliers of the last converged step are the
-     * start of the next Newton solve (theory manual §14.7), so a restarted run needs them to
-     * continue bitwise. Every converged step hands them to SimulationState (through
-     * SetSolverCheckpointVector(), keyed by the multiplier true DOF of each constraint row) when
-     * checkpoints are written; this maps the restored values back onto the constraint rows.
-     *
-     * Call once on a restart run, after SimulationState::RestoreFromCheckpoint() and after the
-     * boundary conditions were brought to the segment of the restart step (UpdateEssBdr()), so
-     * the rows are those the checkpointed run had. Aborts on every rank if the checkpoint has
-     * no multipliers or their rows differ from this run's (the [[BCs.periodic_bcs]] schedule of
-     * the completed steps changed). Does nothing without periodic BCs. Collective.
+     * @details Call once on a restart run, after SimulationState::RestoreFromCheckpoint() and
+     * before the time loop. In order:
+     * 1. Boundary conditions. The constructor set up those of step 1. In an uninterrupted run,
+     *    each later update step s calls BCManager::GetUpdateStep(s), which makes s the current
+     *    step, and then UpdateEssBdr() rebuilds the boundary data and essential DOFs for it.
+     *    GetUpdateStep(s) has no other side effects and only changes the current step when s is
+     *    an update step, so replaying it for the completed schedule steps s = 1..n leaves
+     *    BCManager on the last update step <= n, and UpdateEssBdr() then rebuilds that
+     *    segment. The update steps count schedule steps (completed cycles), not driver
+     *    iterations: a retried fixed / custom step adds driver iterations for its sub-steps.
+     *    UpdateVelocity() and SolveInit() are not repeated: the driver loop calls
+     *    UpdateVelocity() before every Solve(), and the corrector SolveInit() applied at the
+     *    start of the segment is already part of the restored velocity. If step n + 1 is
+     *    itself an update step, the driver loop handles it as an uninterrupted run would.
+     * 2. Solver state kept outside SimulationState (RestoreSolverState()), once the boundary
+     *    conditions are those of the restart step.
+     * Collective.
      */
-    void RestoreSolverState();
+    void ResumeFromCheckpoint();
 
     /**
      * @brief Update velocity field with current boundary condition values.

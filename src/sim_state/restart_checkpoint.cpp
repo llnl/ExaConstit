@@ -59,7 +59,8 @@
 //   materials/     name, model type, state-variable count and properties of every region
 //   solver_vectors/<name>  solver state held outside SimulationState (the periodic BC
 //                  multipliers): owned copies of the values and of one int key per value
-//                  (see WriteSolverVectors()); absent in checkpoints of runs without such state
+//                  (see WriteSolverVectors()); absent in checkpoints of runs without such
+//                  state and in those written before the group existed
 //
 // Registry names are made into single Sidre path segments with SidreSafeName(), because
 // Sidre uses '/' as its path separator.
@@ -1554,7 +1555,8 @@ void RestartCheckpoint::VerifyRestoredDofLayout(const SimulationState& sim_state
  *    one, so on a GPU run the next device access copies the restored values over. The queued
  *    `copy_of` functions are then filled from their restored partners.
  * 5. Resume time (TimeManagement::ResumeFromCheckpoint()) and recompute the fields derived
- *    from the restored state (ApplyPostRestartFixup()).
+ *    from the restored state (ApplyPostRestartFixup()), then copy the solver vectors out of
+ *    the store (ReadSolverVectors()); their owners take them after their own setup.
  * 6. Release the checkpoint. From here on nothing restored is owned by Sidre.
  *
  * Collective, including on ranks with no elements: they bind nothing (every array of theirs
@@ -1964,10 +1966,15 @@ void RestartCheckpoint::BindFieldsAndQuadratureFunctions(Group* root, Simulation
  * external views of the nodal fields, because the restarted run does not know the sizes before
  * reading: the owner (e.g. SystemDriver for the periodic multipliers) maps the entries back by
  * their keys once it has rebuilt its own layout. Zero-length vectors (ranks without
- * constraint rows) are only described. Checkpoints without the group (written before it
- * existed, or by runs without such state) read as having no solver vectors.
+ * constraint rows) are only described. The group is written only when there are vectors (the
+ * same names on every rank, see SimulationState::SetSolverCheckpointVector()); checkpoints
+ * without it (runs without such state, or written before it existed) read as having no solver
+ * vectors.
  */
 void RestartCheckpoint::WriteSolverVectors(Group* root, const SimulationState& sim_state) const {
+    if (sim_state.m_solver_checkpoint_vectors.empty()) {
+        return;
+    }
     Group* vectors = root->createGroup("solver_vectors");
     for (const auto& [name, vector] : sim_state.m_solver_checkpoint_vectors) {
         Group* entry = vectors->createGroup(SidreSafeName(name));

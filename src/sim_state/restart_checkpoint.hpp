@@ -28,8 +28,10 @@ namespace exaconstit {
  * @brief Version of the checkpoint rank-file layout written by RestartCheckpoint
  *
  * Stored in `restart_info/format_version` of every rank file and in `commit.json`. Bump it
- * whenever the layout changes, so older checkpoints are rejected with a clear message instead
- * of being misread. The mesh subtree has its own version (MESH_CHECKPOINT_FORMAT_VERSION).
+ * when a change makes old checkpoints unreadable or misread, so they are rejected with a clear
+ * message instead. An optional new group that older checkpoints simply lack (e.g.
+ * `solver_vectors/`) does not need a bump; its reader must treat absence as "no data". The mesh
+ * subtree has its own version (MESH_CHECKPOINT_FORMAT_VERSION).
  */
 inline constexpr int RESTART_FORMAT_VERSION = 1;
 

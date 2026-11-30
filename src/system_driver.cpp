@@ -14,6 +14,7 @@
 #include "ECMech_const.h"
 #include "RAJA/RAJA.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -473,6 +474,8 @@ constexpr int PERIODIC_AMG_AGGRESSIVE_LEVELS = 1;
 constexpr int PERIODIC_AMG_MAX_INTERP_ELEMENTS = 3;
 /// Periodic RVEs: AMG strength-of-connection threshold (SetupPeriodic(); systems default 0.5)
 constexpr double PERIODIC_AMG_STRONG_THRESHOLD = 0.25;
+/// Name of the periodic BC multipliers among SimulationState's solver checkpoint vectors
+constexpr const char* PERIODIC_MULTIPLIERS_CHECKPOINT_NAME = "periodic_multipliers";
 } // namespace
 
 void SystemDriver::SetupPeriodic() {
@@ -672,11 +675,6 @@ const mfem::Array<int>& SystemDriver::GetEssTDofList() {
     return mech_operator->GetEssTDofList();
 }
 
-namespace {
-/// Name of the periodic BC multipliers among SimulationState's solver checkpoint vectors
-constexpr const char* PERIODIC_MULTIPLIERS_CHECKPOINT_NAME = "periodic_multipliers";
-} // namespace
-
 // Solve the Newton system
 void SystemDriver::Solve() {
     mfem::Vector zero;
@@ -800,42 +798,70 @@ void SystemDriver::Solve() {
     MFEM_VERIFY_0(converged, "Newton Solver did not converge.");
     if (m_periodic && m_sim_state->GetOptions().restart.write) {
         // The multipliers start the next step's Newton solve; checkpoints keep them
-        // (RestoreSolverState())
+        // (RestoreSolverState()). A copy: m_lambda must not change before the checkpoint.
         m_sim_state->SetSolverCheckpointVector(
             PERIODIC_MULTIPLIERS_CHECKPOINT_NAME, m_lambda, m_periodic->GetRowTrueDofs());
     }
 }
 
-void SystemDriver::RestoreSolverState() {
-    if (!m_periodic) {
-        return;
+void SystemDriver::ResumeFromCheckpoint() {
+    CALI_CXX_MARK_SCOPE("system_driver_resume_from_checkpoint");
+    // Boundary conditions of the segment active after the last completed schedule step (see
+    // the header for why replaying GetUpdateStep() is enough)
+    bool bcs_updated = false;
+    const int completed_steps = static_cast<int>(m_sim_state->GetSimulationCycle());
+    for (int step = 1; step <= completed_steps; ++step) {
+        if (BCManager::GetInstance().GetUpdateStep(step)) {
+            bcs_updated = true;
+        }
     }
+    if (bcs_updated) {
+        UpdateEssBdr();
+    }
+    // Then the solver state, on the constraint rows of that segment
+    RestoreSolverState();
+}
+
+void SystemDriver::RestoreSolverState() {
+    CALI_CXX_MARK_SCOPE("system_driver_periodic_restore");
     const auto* stored = m_sim_state->GetRestoredSolverCheckpointVector(
         PERIODIC_MULTIPLIERS_CHECKPOINT_NAME);
-    // Same answer on every rank: every rank file of a checkpoint has the same groups
-    MFEM_VERIFY_0(stored != nullptr,
-                  "The checkpoint has no periodic BC multipliers: it was written by a run without "
-                  "periodic BCs, or by a version of ExaConstit that did not save them");
-    const mfem::Array<int>& rows = m_periodic->GetRowTrueDofs();
-    std::map<int, double> by_row;
-    const double* values = stored->values.HostRead();
-    const int* keys = stored->keys.HostRead();
-    for (int i = 0; i < stored->keys.Size(); i++) {
-        by_row[keys[i]] = values[i];
+    // The same on every rank: every rank stores the vector (SetSolverCheckpointVector()), so
+    // every rank file of a checkpoint holds the same names. MFEM_VERIFY on every rank, so no
+    // rank goes on after a failed check.
+    if (!m_periodic) {
+        MFEM_VERIFY(stored == nullptr,
+                    "The checkpoint was written by a run with periodic boundary conditions "
+                    "([Mesh] periodicity = true), and this run has none: restart with the "
+                    "periodicity and the [[BCs.periodic_bcs]] entries of the checkpointed run");
+        return;
     }
-    bool rows_match = by_row.size() == static_cast<size_t>(rows.Size());
-    m_lambda.SetSize(rows.Size());
-    double* lambda = m_lambda.HostWrite();
+    MFEM_VERIFY(stored != nullptr,
+                "The checkpoint has no periodic boundary condition multipliers: it was written "
+                "by a run without periodic boundary conditions, or by a version of ExaConstit "
+                "that did not save them. A run with periodic boundary conditions can restart only "
+                "from a checkpoint of a run with periodic boundary conditions.");
+    // The keys are validation, not a remapping: a restart that ties the same DOFs has the rows
+    // of the checkpoint in the same order (same rank count, mesh and periodicity mask, and
+    // PeriodicConstraints::Assemble() is deterministic)
+    const mfem::Array<int>& rows = m_periodic->GetRowTrueDofs();
+    bool rows_match = stored->keys.Size() == rows.Size();
+    const int* keys = stored->keys.HostRead();
     for (int r = 0; r < rows.Size() && rows_match; r++) {
-        const auto it = by_row.find(rows[r]);
-        rows_match = it != by_row.end();
-        lambda[r] = rows_match ? it->second : 0.0;
+        rows_match = keys[r] == rows[r];
     }
     bool all_match = false;
     MPI_Allreduce(&rows_match, &all_match, 1, MPI_C_BOOL, MPI_LAND, MPI_COMM_WORLD);
-    MFEM_VERIFY_0(all_match,
-                  "The periodic constraint rows of the restart step differ from the checkpoint's: "
-                  "the [[BCs.periodic_bcs]] entries of the completed steps must stay the same");
+    MFEM_VERIFY(all_match,
+                "The periodic boundary conditions at the restart step tie different face nodes "
+                "or velocity components than in the checkpointed run. [[BCs.periodic_bcs]], "
+                "velocity_bcs on non-periodic faces, the steps at which they change "
+                "(update_steps / time_info) and Mesh.periodic_tolerance must stay as they were up "
+                "to the restart step.");
+    // Written on the host; the next device read copies the values over
+    m_lambda.SetSize(rows.Size());
+    const double* values = stored->values.HostRead();
+    std::copy(values, values + rows.Size(), m_lambda.HostWrite());
     m_lambda_start = m_lambda;
 }
 
