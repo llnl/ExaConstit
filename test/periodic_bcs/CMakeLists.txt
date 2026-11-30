@@ -286,16 +286,22 @@ if(Python3_Interpreter_FOUND)
     # GPU builds also run a representative set on the device (rtmodel GPU; the same references
     # and checks): condensed FULL + GMRES + AMG, EA + MINRES + Jacobi, PA + CG, the saddle-point
     # formulation (EA, and FULL with its K_gamma built on hypre's side), condensed block Jacobi,
-    # the trust region, the partial mask with velocity_bcs and the mask change (not
-    # AMGF: its SuperLU_DIST subspace solve runs on the host, and it refuses a GPU rtmodel)
+    # the trust region, the partial mask with velocity_bcs, the mask change, and order 2 on the
+    # non-matching tet cube with and without B-bar (not AMGF: its SuperLU_DIST subspace solve
+    # runs on the host, and it refuses a GPU rtmodel)
     if(ENABLE_CUDA OR ENABLE_HIP)
         set(_pv_gpu_decks periodic_voce_full periodic_voce_ea periodic_voce_pa_cg
                           periodic_voce_ea_saddle periodic_voce_full_saddle periodic_voce_ea_block
-                          periodic_voce_full_trdog periodic_partial_full_cg periodic_mask_change)
+                          periodic_voce_full_trdog periodic_partial_full_cg periodic_mask_change
+                          periodic_tet_p2 periodic_tet_p2_bbar)
         foreach(_deck ${_pv_gpu_decks})
             set(_src_${_deck}_gpu ${_deck})
             if(DEFINED _src_${_deck})
                 set(_src_${_deck}_gpu ${_src_${_deck}})
+            endif()
+            # A derived deck's own reference (otherwise the source deck's, below)
+            if(DEFINED _ref_${_deck})
+                set(_ref_${_deck}_gpu ${_ref_${_deck}})
             endif()
             set(_edit_${_deck}_gpu ${_edit_${_deck}} "rtmodel = \"CPU\"" "rtmodel = \"GPU\"")
             list(APPEND _pv_decks ${_deck}_gpu)
@@ -356,11 +362,13 @@ if(Python3_Interpreter_FOUND)
             endif()
             # The average F is weighted by the current volume, so it equals (I + dt Lbar)^n only
             # up to the covariance of F with det F over the RVE. B-bar constrains the dilatation
-            # per element only, and at p = 2 det F scatters inside the elements enough for that
-            # term to reach a few 1e-6 (hex 5^3: 2.1e-6 after 5 steps; the reference-volume
-            # average matches to 1e-12)
+            # per element only, and at p = 2 on the hex decks det F scatters inside the elements
+            # enough for that term to reach a few 1e-6 (hex 5^3: 2.1e-6 after 5 steps; the
+            # reference-volume average matches to 1e-12). The tet B-bar decks stay at 1e-6
+            # (5.0e-7): a looser check would have passed the old non-matching order-2 coupling
+            # (4.5e-6 there).
             set(_avg_f_tol 1e-6)
-            if(_deck MATCHES "_p2_bbar")
+            if(_deck MATCHES "^periodic_voce_.*_p2_bbar")
                 set(_avg_f_tol 1e-5)
             endif()
             blt_add_test(NAME    test_${_deck}_average_F_np${_np}

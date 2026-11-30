@@ -35,6 +35,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "periodic_bcs/block_vector_utils.hpp"
 #include "periodic_bcs/condensed_mech_operator.hpp"
@@ -188,6 +189,8 @@ struct MeshVariant {
     bool augmented = false;
     /// Elements per box edge
     int cells = 4;
+    /// Homogeneous RVE: the macroscopic F (row-major, 9 entries) in place of the default one
+    std::vector<double> F_bar;
     /// More than one rank: rank 1 gets only the elements without a boundary vertex (its local
     /// AMGF subspace is empty), rank 0 the rest
     bool interior_rank = false;
@@ -335,6 +338,9 @@ PatchResult RunPatch(mfem::Element::Type type,
     if (pattern == Pattern::HOMOGENEOUS) {
         const double mild[3][3] = {{1.05, 0.02, 0.01}, {0.01, 0.97, 0.02}, {0.02, 0.01, 1.03}};
         std::copy(&mild[0][0], &mild[0][0] + 9, &F[0][0]);
+        if (!variant.F_bar.empty()) {
+            std::copy(variant.F_bar.begin(), variant.F_bar.end(), &F[0][0]);
+        }
     }
     mfem::DenseMatrix F_minus_I(3);
     for (int i = 0; i < 3; i++) {
@@ -1447,45 +1453,69 @@ TEST(PeriodicCondensation, TrustRegionInAnotherLengthUnit) {
     EXPECT_LT(a.constraint_res, 1e-9);
 }
 
-TEST_P(PeriodicPatchMeshTest, OrderTwoPatchTestOnNonMatchingFaces) {
-    // Order 2 on non-matching faces (theory manual §9.7): the multipliers are built from the
+TEST_P(PeriodicPatchMeshTest, HigherOrderPatchTestOnNonMatchingFaces) {
+    // Order p >= 2 on non-matching faces (theory manual §9.7): the multipliers are built from the
     // linear (LOR) shape functions of the refined boundary elements but made biorthogonal to the
-    // order-2 shape functions, and the coupling integrates the order-2 shapes on both sides. A
-    // constant traction is then balanced exactly (the consistent nodal forces int N_j^(2) sigma n,
+    // order-p shape functions, and the coupling integrates the order-p shapes on both sides. A
+    // constant traction is then balanced exactly (the consistent nodal forces int N_j^(p) sigma n,
     // zero at the tri-6 vertices), so the homogeneous RVE is solved by the affine field and the
     // average theorem holds to round-off, at every refinement, on the saddle-point and the
     // condensed formulations. The y = 1 face is perturbed in plane (4^3, 8^3), or the mesh graded
-    // so that every face pair differs.
+    // so that every face pair differs. Also on the xy mask (z faces free, F_bar with the z
+    // tractions zero, so the affine field is still the solution) and at order 3.
     const mfem::Element::Type type = GetParam();
+    using Solve = MeshVariant::Solve;
     struct Case {
         Pattern pattern;
         int cells;
         bool graded;
-        MeshVariant::Solve solve;
+        Solve solve;
+        int order = 2;
+        bool xy_mask = false;
     };
     const Case cases[] = {
-        {Pattern::HOMOGENEOUS, 4, false, MeshVariant::Solve::AMG},
-        {Pattern::HOMOGENEOUS, 4, false, MeshVariant::Solve::CONDENSED_AMG},
-        {Pattern::HOMOGENEOUS, 8, false, MeshVariant::Solve::AMG},
-        {Pattern::HOMOGENEOUS, 4, true, MeshVariant::Solve::AMG},
-        {Pattern::HOMOGENEOUS, 4, true, MeshVariant::Solve::CONDENSED_JACOBI},
-        {Pattern::STRIP, 4, false, MeshVariant::Solve::AMG},
-        {Pattern::STRIP, 4, false, MeshVariant::Solve::CONDENSED_AMG},
-        {Pattern::CHECKERBOARD, 4, false, MeshVariant::Solve::AMG},
-        {Pattern::CHECKERBOARD, 8, false, MeshVariant::Solve::CONDENSED_AMG},
-        {Pattern::CHECKERBOARD, 4, true, MeshVariant::Solve::CONDENSED_AMG},
+        {Pattern::HOMOGENEOUS, 4, false, Solve::AMG},
+        {Pattern::HOMOGENEOUS, 4, false, Solve::CONDENSED_AMG},
+        {Pattern::HOMOGENEOUS, 8, false, Solve::AMG},
+        {Pattern::HOMOGENEOUS, 4, true, Solve::AMG},
+        {Pattern::HOMOGENEOUS, 4, true, Solve::CONDENSED_JACOBI},
+        {Pattern::HOMOGENEOUS, 4, false, Solve::AMG, 2, true},
+        {Pattern::HOMOGENEOUS, 4, true, Solve::CONDENSED_AMG, 2, true},
+        {Pattern::HOMOGENEOUS, 4, false, Solve::AMG, 3},
+        {Pattern::HOMOGENEOUS, 4, true, Solve::CONDENSED_AMG, 3},
+        {Pattern::STRIP, 4, false, Solve::AMG},
+        {Pattern::STRIP, 4, false, Solve::CONDENSED_AMG},
+        {Pattern::CHECKERBOARD, 4, false, Solve::AMG},
+        {Pattern::CHECKERBOARD, 8, false, Solve::CONDENSED_AMG},
+        {Pattern::CHECKERBOARD, 4, true, Solve::CONDENSED_AMG},
     };
+    // xy mask: x and y face pairs tie x and y, the z faces are free. With sigma_xz = sigma_yz =
+    // sigma_zz = 0 (eps_zz = -nu / (1 - nu) (eps_xx + eps_yy), nu = 0.3, no z shear) the affine
+    // field satisfies the free faces too.
+    PeriodicityMask xy;
+    xy.face_pair = {{{true, true, false}, {true, true, false}, {false, false, false}}};
+    const double eps_zz = -0.3 / 0.7 * (0.05 - 0.03);
+    const std::vector<double> F_xy = {1.05, 0.02, 0.0, 0.01, 0.97, 0.0, 0.0, 0.0, 1.0 + eps_zz};
     const char* names[] = {"homogeneous", "strip", "checkerboard"};
     for (const Case& c : cases) {
         MeshVariant variant;
         variant.cells = c.cells;
         variant.graded = c.graded;
         variant.solve = c.solve;
+        if (c.xy_mask) {
+            variant.F_bar = F_xy;
+        }
         // Graded: the faces differ through the grading, no extra perturbation
-        const PatchResult r = RunPatch(
-            type, 2, c.pattern, !c.graded, PeriodicityMask::Full(), nullptr, variant);
+        const PatchResult r = RunPatch(type,
+                                       c.order,
+                                       c.pattern,
+                                       !c.graded,
+                                       c.xy_mask ? xy : PeriodicityMask::Full(),
+                                       nullptr,
+                                       variant);
         if (mfem::Mpi::Root()) {
-            std::cout << "  order 2, " << (c.graded ? "graded" : "perturbed") << ", "
+            std::cout << "  order " << c.order << ", " << (c.graded ? "graded" : "perturbed")
+                      << (c.xy_mask ? ", xy mask" : "") << ", "
                       << names[static_cast<int>(c.pattern)] << ", " << c.cells << "^3, solve "
                       << static_cast<int>(c.solve) << ": ||u - u_lin||_inf = " << r.fluctuation
                       << ", ||<F> - F_bar||_inf = " << r.average_F_error
@@ -1498,6 +1528,39 @@ TEST_P(PeriodicPatchMeshTest, OrderTwoPatchTestOnNonMatchingFaces) {
         } else {
             EXPECT_GT(r.fluctuation, 1e-3);
         }
+    }
+}
+
+TEST_P(PeriodicPatchMeshTest, OrderTwoStripIsTheLaminate) {
+    // The strip (x < 1/2 soft, E = 70e3 / 350e3, nu = 0.3, F_bar = diag(1.2, 0.95, 0.95)) is a
+    // laminate with its interface on element faces: the exact solution is u_lin + w(x) e_x with w
+    // periodic and piecewise linear, eps_xx = 0.2 + w'. Equal strains along the interface and a
+    // continuous sigma_xx give 0.7 eps_1 - 0.03 = 5 (0.7 eps_2 - 0.03) with (eps_1 + eps_2) / 2 =
+    // 0.2, so eps_1 = 1.28 / 4.2 and ||w||_inf = w(1/2) = (eps_1 - 0.2) / 2 = 11/210. The order-2
+    // space holds it exactly, so on matching faces the solution is exact (saddle point and
+    // condensed). On the perturbed non-matching faces the interface is no longer planar near
+    // y = 1 and the dual multipliers do not reproduce a traction that jumps across an element
+    // edge, so the answer is not the laminate: 0.17 % below it on hexes, 0.22 % on tets at 4^3
+    // (the order-1 non-matching hex value of the old prototype is 1 % below it).
+    const mfem::Element::Type type = GetParam();
+    const double laminate = 11.0 / 210.0;
+    for (const auto solve : {MeshVariant::Solve::AMG, MeshVariant::Solve::CONDENSED_AMG}) {
+        MeshVariant variant;
+        variant.solve = solve;
+        const PatchResult matching = RunPatch(
+            type, 2, Pattern::STRIP, false, PeriodicityMask::Full(), nullptr, variant);
+        const PatchResult perturbed = RunPatch(
+            type, 2, Pattern::STRIP, true, PeriodicityMask::Full(), nullptr, variant);
+        if (mfem::Mpi::Root()) {
+            const auto precision = std::cout.precision(15);
+            std::cout << "  order-2 strip, solve " << static_cast<int>(solve) << ": matching "
+                      << matching.fluctuation << ", non-matching " << perturbed.fluctuation
+                      << ", laminate " << laminate << "\n";
+            std::cout.precision(precision);
+        }
+        EXPECT_NEAR(matching.fluctuation, laminate, 1e-9 * laminate);
+        EXPECT_NEAR(perturbed.fluctuation, laminate, 5e-3 * laminate);
+        EXPECT_LT(perturbed.average_F_error, 1e-9);
     }
 }
 
