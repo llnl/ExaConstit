@@ -186,6 +186,18 @@ public:
         return m_num_elements_without_multiplier;
     }
 
+    /// Order-p boundary elements, over all ranks, that are not straight-sided: the patch test is
+    /// not exact on them (PeriodicSurface::GetNumNonMultilinearParents(); reported at setup)
+    long long NumNonMultilinearElements() const {
+        return m_surface->GetNumNonMultilinearParents();
+    }
+
+    /// Box faces meshed with both triangles and quadrilaterals at order p >= 2: the patch test is
+    /// not exact on them (PeriodicSurface::GetNumMixedFaces(); reported at setup)
+    int NumMixedFaces() const {
+        return m_surface->GetNumMixedFaces();
+    }
+
     /// Extra corner pins that block rigid rotations nothing else holds (0 to 3; partial masks)
     int NumRotationPins() const {
         return m_num_rotation_pins;
@@ -213,9 +225,8 @@ private:
     MPI_Comm m_comm;
     std::unique_ptr<PeriodicBox> m_box;
     std::unique_ptr<PeriodicSurface> m_surface;
-    /// Mortar partners; kept so that a mask change does not repeat the rendezvous
-    MortarPairing m_pairing;
-    /// Geometric integrals of the non-mortar elements; kept so that a mask change only recombines
+    /// Geometric integrals of the non-mortar elements, with the mortar DOFs they couple to; kept
+    /// so that a mask change only recombines (no new rendezvous)
     std::unique_ptr<SurfaceIntegrals> m_integrals;
     /// Constraint rows with the corner columns removed
     std::unique_ptr<mfem::HypreParMatrix> m_C_e;

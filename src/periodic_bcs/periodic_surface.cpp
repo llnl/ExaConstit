@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 
 #include "periodic_bcs/plane_element_map.hpp"
 
@@ -83,6 +82,13 @@ PeriodicSurface::PeriodicSurface(const PeriodicBox& box,
     m_order = order;
     MFEM_VERIFY(velocity_fes.GetVDim() == 3,
                 "Periodic boundary conditions need a 3D velocity space");
+    // The surface nodes are the velocity nodes, and at order p >= 2 the LOR vertices: both need a
+    // nodal basis on MFEM's default Gauss-Lobatto points (also the multiplier space's below)
+    const auto* velocity_fec = dynamic_cast<const mfem::H1_FECollection*>(velocity_fes.FEColl());
+    MFEM_VERIFY(velocity_fec != nullptr &&
+                    velocity_fec->GetBasisType() == mfem::BasisType::GaussLobatto,
+                "Periodic boundary conditions need an H1 velocity space with the Gauss-Lobatto "
+                "nodal basis");
 
     // Boundary submesh over every boundary attribute in use (PeriodicBox has checked that each lies
     // on a box face). A ParMesh's bdr_attributes is the same global list on every rank.
@@ -234,9 +240,10 @@ void PeriodicSurface::BuildFaceParents(double tol) {
     // LOR mesh lists the p^2 refined elements of each order-p element one after the other
     // (Mesh::MakeRefined); checked below through the vertices.
     m_face_parents.resize(m_submesh->GetNE());
-    m_unity_surface_node.assign(GetNumNodes(), false);
     mfem::Array<int> dofs;
-    long long num_not_multilinear = 0;
+    // counts[0]: non-multilinear parents; counts[1 + 2 face], counts[2 + 2 face]: triangles and
+    // quadrilaterals on each box face
+    long long counts[13] = {};
     for (int e = 0; e < m_submesh->GetNE(); e++) {
         SurfaceParent& parent = m_face_parents[e];
         parent.geom = m_submesh->GetElementGeometry(e);
@@ -251,9 +258,6 @@ void PeriodicSurface::BuildFaceParents(double tol) {
         parent.on_lower_entity.resize(parent.nodes.size());
         for (size_t k = 0; k < parent.nodes.size(); k++) {
             parent.on_lower_entity[k] = m_node_location[parent.nodes[k]].NumFaces() >= 2;
-            if (m_unity_nodes[parent.geom][k]) {
-                m_unity_surface_node[parent.nodes[k]] = true;
-            }
         }
         for (int j = 0; j < num_sub; j++) {
             const int sub = e * num_sub + j;
@@ -275,18 +279,14 @@ void PeriodicSurface::BuildFaceParents(double tol) {
             }
         }
         if (order > 1 && !IsMultilinear(parent, tol)) {
-            num_not_multilinear++;
+            counts[0]++;
         }
+        counts[(parent.geom == mfem::Geometry::TRIANGLE ? 1 : 2) + 2 * parent.entity]++;
     }
-    MPI_Allreduce(
-        MPI_IN_PLACE, &num_not_multilinear, 1, MPI_LONG_LONG, MPI_SUM, m_submesh->GetComm());
-    if (num_not_multilinear > 0 && mfem::Mpi::Root()) {
-        std::cout << "Warning: periodic BCs: " << num_not_multilinear << " order-" << order
-                  << " boundary elements are not the (bi)linear map of their vertices (nodes "
-                     "moved off their straight-sided positions). The periodic constraint "
-                     "evaluates their shape functions as if they were, so the patch test is "
-                     "no longer exact there."
-                  << std::endl;
+    MPI_Allreduce(MPI_IN_PLACE, counts, 13, MPI_LONG_LONG, MPI_SUM, m_submesh->GetComm());
+    m_num_non_multilinear_parents = counts[0];
+    for (int f = 0; f < 6 && order > 1; f++) {
+        m_num_mixed_faces += counts[1 + 2 * f] > 0 && counts[2 + 2 * f] > 0;
     }
 }
 

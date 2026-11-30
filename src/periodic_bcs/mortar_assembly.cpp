@@ -19,7 +19,8 @@ namespace exaconstit::periodic {
 
 namespace {
 
-/// Quadrature degree of the element mass matrices (whole non-mortar element)
+/// Quadrature degree of X, the phi and the shape integrals over the whole non-mortar element (the
+/// element mass matrices at order 1)
 constexpr int MASS_QUADRATURE_ORDER = 6;
 /// Quadrature degree of the shape coupling B on each overlap triangle or interval
 constexpr int OVERLAP_QUADRATURE_ORDER = 8;
@@ -61,14 +62,16 @@ struct HostCandidate {
  * whichever rank owns it.
  */
 struct PendingExtension {
-    int element;               ///< Index in the face or edge-segment list
-    bool is_face;              ///< Face element (true) or box-edge segment (false)
-    int entity;                ///< Box face or edge of the element
-    int component;             ///< Velocity component c
-    double centroid[3];        ///< Centroid of the element's vertices
-    std::vector<int> vertices; ///< Vertex surface nodes (3 or 4 for a face, 2 for a segment)
+    int element;        ///< Index in the face or edge-segment list
+    bool is_face;       ///< Face element (true) or box-edge segment (false)
+    int entity;         ///< Box face or edge of the element
+    int component;      ///< Velocity component c
+    double centroid[3]; ///< Centroid of the element's vertices
+    /// Surface nodes of the element (all n nodes of a face parent, 2 for a segment), so that
+    /// ResolveHosts() finds every rank sharing one of them
+    std::vector<int> nodes;
     HostCandidate best;        ///< Best candidate so far (this rank's, then the merged one)
-    double row_integral = 0.0; ///< int_E 1 (the element's lumped masses summed)
+    double row_integral = 0.0; ///< int_E 1 = sum_j int_E N_j (the shape integrals)
     /// The extension row: the element's own (lower-level) columns, then the summed mortar columns
     /// (element nodes + sum of the partners' nodes entries)
     std::vector<std::pair<HYPRE_BigInt, double>> columns;
@@ -77,10 +80,12 @@ struct PendingExtension {
 /// Empty integrals of an element with n nodes
 ElementIntegrals MakeIntegrals(int n) {
     ElementIntegrals I;
-    I.num_nodes = n;
-    I.cross.assign(static_cast<size_t>(n) * n, 0.0);
-    I.phi_integrals.assign(n, 0.0);
-    I.shape_integrals.assign(n, 0.0);
+    I.cross.SetSize(n);
+    I.cross = 0.0;
+    I.phi_integrals.SetSize(n);
+    I.phi_integrals = 0.0;
+    I.shape_integrals.SetSize(n);
+    I.shape_integrals = 0.0;
     return I;
 }
 
@@ -111,68 +116,15 @@ void ForEachOverlapPoint(const std::vector<std::array<double, 2>>& overlap,
     }
 }
 
-/// Order 1: M^E, s and B of one non-mortar face element (phi = N, so X = M^E and both integral
-/// vectors are the lumped mass s)
-ElementIntegrals IntegrateFace(const PeriodicSurface& surface,
-                               const SurfaceElement& e,
-                               const std::vector<MortarPartner>& partners) {
-    const int axis = e.entity / 2;
-    const int nv = mfem::Geometry::NumVerts[e.geom];
-    std::array<std::array<double, 2>, 4> pts{};
-    for (int k = 0; k < nv; k++) {
-        pts[k] = PlaneCoordinates(surface.GetNodeCoordinates(e.nodes[k]), false, axis);
-    }
-    PlaneElementMap nonmortar(e.geom, pts);
-    ElementIntegrals I = MakeIntegrals(nv);
-    mfem::Vector N(nv);
-
-    const mfem::IntegrationRule& ir = mfem::IntRules.Get(e.geom, MASS_QUADRATURE_ORDER);
-    for (int q = 0; q < ir.GetNPoints(); q++) {
-        const mfem::IntegrationPoint& ip = ir.IntPoint(q);
-        nonmortar.Transformation().SetIntPoint(&ip);
-        // |det J|: projected into the face plane an element may be clockwise
-        const double w = ip.weight * std::abs(nonmortar.Transformation().Weight());
-        nonmortar.Element().CalcShape(ip, N);
-        for (int k = 0; k < nv; k++) {
-            I.phi_integrals[k] += w * N(k);
-            for (int j = 0; j < nv; j++) {
-                I.cross[k * nv + j] += w * N(k) * N(j);
-            }
-        }
-    }
-    I.shape_integrals = I.phi_integrals;
-
-    const mfem::IntegrationRule& tri_rule = mfem::IntRules.Get(mfem::Geometry::TRIANGLE,
-                                                               OVERLAP_QUADRATURE_ORDER);
-    for (size_t p = 0; p < partners.size(); p++) {
-        const MortarPartner& partner = partners[p];
-        const int nvm = mfem::Geometry::NumVerts[partner.geom];
-        PlaneElementMap mortar(partner.geom, partner.plane_coords);
-        mfem::Vector Nm(nvm);
-        std::vector<double> B(static_cast<size_t>(nv) * nvm, 0.0);
-        const auto overlap = OverlapPolygon(pts, nv, partner.plane_coords, nvm);
-        ForEachOverlapPoint(overlap, tri_rule, [&](double x, double y, double w) {
-            nonmortar.Element().CalcShape(nonmortar.ReferencePoint(x, y), N);
-            mortar.Element().CalcShape(mortar.ReferencePoint(x, y), Nm);
-            for (int k = 0; k < nv; k++) {
-                for (int l = 0; l < nvm; l++) {
-                    B[k * nvm + l] += w * N(k) * Nm(l);
-                }
-            }
-        });
-        I.coupling.push_back(std::move(B));
-        I.partner_nodes.push_back(nvm);
-        I.partners.push_back(static_cast<int>(p));
-    }
-    return I;
-}
-
 /**
  * @brief Reference point in the order-p parent of a point of one of its linear (LOR) elements
  *
  * The parent's reference coordinates are the (bi)linear interpolation of its reference nodes at
- * the linear element's vertices: exact when the parent's order-p map is the (bi)linear map of its
- * vertices (straight-sided elements, PeriodicSurface::IsMultilinear()).
+ * the linear element's vertices: a point of a refined sub-element is located inside the order-p
+ * element by interpolating the reference positions of the sub-element's corners. On straight
+ * sides that is exact, because the sub-element's own (bi)linear map is the parent's map restricted
+ * to it (PeriodicSurface::IsMultilinear(); on quads, a bilinear map composed with the axis-aligned
+ * scaling of a reference sub-square is bilinear, and fixed by its four corners).
  *
  * @param N_linear     Linear shape functions of the linear element at the point
  * @param parent_local Position of each vertex of the linear element in the parent's nodes
@@ -193,14 +145,35 @@ mfem::IntegrationPoint ParentPoint(const mfem::Vector& N_linear,
 }
 
 /**
- * @brief Order p >= 2: X, the phi and shape integrals and B of one non-mortar face parent
- *        (theory manual §9.7)
+ * @brief Order-p shape functions N of a parent at a point of one of its linear elements, from the
+ *        linear element's shape functions phi there
  *
- * phi_k are the linear shape functions of the parent's refined (LOR) elements, N_j the parent's
- * order-p shape functions, N^+_l those of the mortar partners' order-p elements. X and the
- * integrals are summed over the refined elements; B over the clipped overlaps of each refined
- * element with the refined mortar elements it touches, one block per mortar parent. The order-p
- * shapes are evaluated at the point's parent reference coordinates (ParentPoint()).
+ * At order 1 the linear element is its own parent and N = phi (in the parent's node order); at
+ * order p >= 2 the order-p shapes at the parent reference point (ParentPoint()).
+ */
+void ParentShapes(const mfem::Vector& phi,
+                  const std::array<int, 4>& parent_local,
+                  const mfem::FiniteElement& parent_fe,
+                  int order,
+                  mfem::Vector& N) {
+    if (order == 1) {
+        for (int k = 0; k < phi.Size(); k++) {
+            N(parent_local[k]) = phi(k);
+        }
+    } else {
+        parent_fe.CalcShape(ParentPoint(phi, parent_local, parent_fe), N);
+    }
+}
+
+/**
+ * @brief X, the phi and shape integrals and B of one non-mortar face parent (theory manual §7,
+ *        §9.7)
+ *
+ * phi_k are the linear shape functions of the parent's linear elements (the parent itself at order
+ * 1, its refined LOR elements at order p >= 2), N_j the parent's order-p shape functions, N^+_l
+ * those of the mortar partners' order-p elements. X and the integrals are summed over the linear
+ * elements; B over the clipped overlaps of each linear element with the linear mortar elements it
+ * touches, one block per mortar parent (ParentShapes()).
  */
 ElementIntegrals IntegrateParent(const PeriodicSurface& surface,
                                  const SurfaceParent& parent,
@@ -212,7 +185,8 @@ ElementIntegrals IntegrateParent(const PeriodicSurface& surface,
     const mfem::FiniteElement& parent_fe = surface.GetParentElement(parent.geom);
     ElementIntegrals I = MakeIntegrals(n);
     mfem::Vector N(n);
-    // phi_k N_j: degree p + 1 on triangles, p + 1 per direction (and a bilinear Jacobian) on quads
+    // phi_k N_j: degree p + 1 on triangles, p + 1 per direction (and a bilinear Jacobian) on quads.
+    // At order 1 the rules are those of the linear elements (degrees 6 and 8).
     const int mass_order = std::max(MASS_QUADRATURE_ORDER, 2 * order + 2);
     const int overlap_order = std::max(OVERLAP_QUADRATURE_ORDER, 2 * order + 4);
     const mfem::IntegrationRule& tri_rule = mfem::IntRules.Get(mfem::Geometry::TRIANGLE,
@@ -235,16 +209,16 @@ ElementIntegrals IntegrateParent(const PeriodicSurface& surface,
             nonmortar.Transformation().SetIntPoint(&ip);
             const double w = ip.weight * std::abs(nonmortar.Transformation().Weight());
             nonmortar.Element().CalcShape(ip, phi);
-            parent_fe.CalcShape(ParentPoint(phi, e.parent_local, parent_fe), N);
+            ParentShapes(phi, e.parent_local, parent_fe, order, N);
             for (int k = 0; k < nv; k++) {
                 const int kk = e.parent_local[k];
-                I.phi_integrals[kk] += w * phi(k);
+                I.phi_integrals(kk) += w * phi(k);
                 for (int j = 0; j < n; j++) {
-                    I.cross[kk * n + j] += w * phi(k) * N(j);
+                    I.cross(kk, j) += w * phi(k) * N(j);
                 }
             }
             for (int j = 0; j < n; j++) {
-                I.shape_integrals[j] += w * N(j);
+                I.shape_integrals(j) += w * N(j);
             }
         }
 
@@ -255,11 +229,11 @@ ElementIntegrals IntegrateParent(const PeriodicSurface& surface,
             const auto [it, inserted] = block_of_copy.insert(
                 {partner.parent_copy, static_cast<int>(I.coupling.size())});
             if (inserted) {
-                I.coupling.emplace_back(static_cast<size_t>(n) * nm, 0.0);
-                I.partner_nodes.push_back(nm);
-                I.partners.push_back(partner.parent_copy);
+                I.coupling.emplace_back(n, nm);
+                I.coupling.back() = 0.0;
+                I.mortar_tdofs.push_back(mortar_parent.velocity_tdofs);
             }
-            std::vector<double>& B = I.coupling[it->second];
+            mfem::DenseMatrix& B = I.coupling[it->second];
             const int nvm = mfem::Geometry::NumVerts[partner.geom];
             PlaneElementMap mortar(partner.geom, partner.plane_coords);
             mfem::Vector phi_m(nvm), Nm(nm);
@@ -267,11 +241,11 @@ ElementIntegrals IntegrateParent(const PeriodicSurface& surface,
             ForEachOverlapPoint(overlap, tri_rule, [&](double x, double y, double w) {
                 nonmortar.Element().CalcShape(nonmortar.ReferencePoint(x, y), phi);
                 mortar.Element().CalcShape(mortar.ReferencePoint(x, y), phi_m);
-                mortar_fe.CalcShape(ParentPoint(phi_m, partner.parent_local, mortar_fe), Nm);
+                ParentShapes(phi_m, partner.parent_local, mortar_fe, order, Nm);
                 for (int k = 0; k < nv; k++) {
                     const int kk = e.parent_local[k];
                     for (int l = 0; l < nm; l++) {
-                        B[kk * nm + l] += w * phi(k) * Nm(l);
+                        B(kk, l) += w * phi(k) * Nm(l);
                     }
                 }
             });
@@ -302,9 +276,9 @@ ElementIntegrals IntegrateSegment(const PeriodicSurface& surface,
         shapes(ip.x, N);
         const double w = ip.weight * std::abs(a1 - a0);
         for (int k = 0; k < 2; k++) {
-            I.phi_integrals[k] += w * N[k];
+            I.phi_integrals(k) += w * N[k];
             for (int j = 0; j < 2; j++) {
-                I.cross[k * 2 + j] += w * N[k] * N[j];
+                I.cross(k, j) += w * N[k] * N[j];
             }
         }
     }
@@ -312,13 +286,13 @@ ElementIntegrals IntegrateSegment(const PeriodicSurface& surface,
 
     const mfem::IntegrationRule& seg_rule = mfem::IntRules.Get(mfem::Geometry::SEGMENT,
                                                                OVERLAP_QUADRATURE_ORDER);
-    for (size_t p = 0; p < partners.size(); p++) {
-        const MortarPartner& partner = partners[p];
+    for (const MortarPartner& partner : partners) {
         const double b0 = partner.plane_coords[0][0];
         const double b1 = partner.plane_coords[1][0];
         const double lo = std::max(std::min(a0, a1), std::min(b0, b1));
         const double hi = std::min(std::max(a0, a1), std::max(b0, b1));
-        std::vector<double> B(4, 0.0);
+        mfem::DenseMatrix B(2);
+        B = 0.0;
         for (int q = 0; q < seg_rule.GetNPoints() && hi > lo; q++) {
             const mfem::IntegrationPoint& ip = seg_rule.IntPoint(q);
             const double x = lo + ip.x * (hi - lo);
@@ -327,13 +301,12 @@ ElementIntegrals IntegrateSegment(const PeriodicSurface& surface,
             shapes((x - b0) / (b1 - b0), Nm);
             for (int k = 0; k < 2; k++) {
                 for (int l = 0; l < 2; l++) {
-                    B[k * 2 + l] += w * N[k] * Nm[l];
+                    B(k, l) += w * N[k] * Nm[l];
                 }
             }
         }
         I.coupling.push_back(std::move(B));
-        I.partner_nodes.push_back(2);
-        I.partners.push_back(static_cast<int>(p));
+        I.mortar_tdofs.push_back({partner.velocity_tdofs[0], partner.velocity_tdofs[1]});
     }
     return I;
 }
@@ -496,18 +469,28 @@ void ScoreHostCandidates(const EmitContext& ctx,
 /**
  * @brief Constraint rows of one non-mortar element, for every tied component
  *
- * The multipliers are \f$\tilde M = \tilde A \phi\f$ with \f$A = \mathrm{diag}(d) X^{-1}\f$ and
- * \f$d_j = \int_E N_j\f$ on the unity nodes, \f$\int_E \phi_j\f$ on the others (theory manual
- * §9.7), after the crosspoint modification for the component at hand.
+ * The multipliers are \f$\tilde M = \tilde A \phi\f$ with \f$A = \mathrm{diag}(d) X^{-1}\f$
+ * (theory manual (9.7a)), after the crosspoint modification for the component at hand. d_j is the
+ * consistent load share of node j under a uniform traction, \f$\int_E N_j\f$, where that is
+ * positive (the unity nodes, (9.7b)). A 6-node triangle's corners get no share of a uniform
+ * pressure (\f$\int_E N_j = 0\f$; the mid-sides get a third each, d/A = 1/12 at the corners
+ * with the choice below and 1/3 at the mid-sides); there d_j is the LOR hat's integral
+ * \f$\int_E \phi_j\f$. Any positive value keeps D diagonal; this one keeps the rows well scaled.
+ * So each multiplier tests exactly one node's velocity (D diagonal, the condensation still solves
+ * node by node), and the unity multipliers sum to 1, so a uniform traction is carried by the
+ * consistent nodal loads on both sides of a non-matching interface.
  *
- * @param partner_tdofs    Per mortar partner block of I: the velocity true DOFs of its nodes
+ * Emitted per kept row i: \f$W_i = (\tilde A \int\phi)_i\f$, \f$D_{ij} = (\tilde A X)_{ij}\f$ for
+ * j = i and for the dropped nodes j only, and \f$A^m_{il} = (\tilde A B)_{il}\f$ for every mortar
+ * node l. For kept j != i, \f$D_{ij} = 0\f$ is an identity (biorthogonality among the kept nodes,
+ * ModifiedCoefficients()), so those entries are not stored: computed, they are round-off.
+ *
  * @param tied             tied[c]: this element's face pair or edge group ties component c
  * @param elements         The face or edge row elements the element belongs to
  * @param elements_of_node ElementsOfNode() of that list
  */
 void EmitRows(EmitContext& ctx,
               const RowElement& e,
-              const std::vector<const std::array<HYPRE_BigInt, 3>*>& partner_tdofs,
               const ElementIntegrals& I,
               const std::array<bool, 3>& tied,
               const std::vector<RowElement>& elements,
@@ -515,16 +498,13 @@ void EmitRows(EmitContext& ctx,
               int element_index,
               bool is_face) {
     const PeriodicSurface& surface = ctx.surface;
-    const int n = I.num_nodes;
-    mfem::DenseMatrix cross(n);
+    const int n = I.cross.Height();
     mfem::Vector scale(n);
     for (int k = 0; k < n; k++) {
-        scale(k) = e.unity[k] ? I.shape_integrals[k] : I.phi_integrals[k];
-        for (int j = 0; j < n; j++) {
-            cross(k, j) = I.cross[k * n + j];
-        }
+        // d_k: the consistent load share int N_k where it is positive, else int phi_k (above)
+        scale(k) = e.unity[k] ? I.shape_integrals(k) : I.phi_integrals(k);
     }
-    const std::vector<double> A0 = BiorthogonalCoefficients(cross, scale);
+    const mfem::DenseMatrix A0 = BiorthogonalCoefficients(I.cross, scale);
     const int key = 2 * element_index + (is_face ? 0 : 1);
 
     for (int c = 0; c < 3; c++) {
@@ -537,20 +517,23 @@ void EmitRows(EmitContext& ctx,
             dropped[k] = NodeDropped(surface, e, k, c, ctx.mask, ctx.constrained_elsewhere);
             any_kept_unity = any_kept_unity || (!dropped[k] && e.unity[k]);
         }
-        const std::vector<double> A = ModifiedCoefficients(n, e.edges, A0, dropped, e.unity);
+        const mfem::DenseMatrix A = ModifiedCoefficients(e.edges, A0, dropped, e.unity);
         if (!any_kept_unity) {
             // No kept node of the partition of unity (at order 1: every node is constrained at a
             // lower level): extend the multiplier of a kept unity node of a neighbouring element
             // (the host) onto this element as the constant 1, so the multipliers still sum to 1
             // here. Its row gets int_E 1 N_j in the element's own columns and int 1 N^+_l =
-            // sum_k B_kl (the phi sum to 1) in the mortar columns.
+            // sum_k B_kl (the phi sum to 1) in the mortar columns. At order 2 on tets this
+            // hardly happens from the box hierarchy alone: a face triangle cannot have all three
+            // mid-edge nodes on box edges, so a kept unity node remains. It takes ordinary
+            // essential BCs (constrained_elsewhere), or a partial mask with them.
             PendingExtension pe;
             pe.element = element_index;
             pe.is_face = is_face;
             pe.entity = e.entity;
             pe.component = c;
             const int nv = mfem::Geometry::NumVerts[e.geom];
-            pe.vertices = e.nodes;
+            pe.nodes = e.nodes;
             for (int d = 0; d < 3; d++) {
                 pe.centroid[d] = 0.0;
                 for (int k = 0; k < nv; k++) {
@@ -558,33 +541,34 @@ void EmitRows(EmitContext& ctx,
                 }
             }
             for (int j = 0; j < n; j++) {
-                pe.row_integral += I.shape_integrals[j];
+                pe.row_integral += I.shape_integrals(j);
                 pe.columns.push_back(
-                    {surface.GetVelocityTrueDof(e.nodes[j], c), -I.shape_integrals[j]});
+                    {surface.GetVelocityTrueDof(e.nodes[j], c), -I.shape_integrals(j)});
             }
             for (size_t p = 0; p < I.coupling.size(); p++) {
-                for (int l = 0; l < I.partner_nodes[p]; l++) {
+                const mfem::DenseMatrix& B = I.coupling[p];
+                for (int l = 0; l < B.Width(); l++) {
                     double column = 0.0;
                     for (int k = 0; k < n; k++) {
-                        column += I.coupling[p][k * I.partner_nodes[p] + l];
+                        column += B(k, l);
                     }
-                    pe.columns.push_back({partner_tdofs[p][l][c], column});
+                    pe.columns.push_back({I.mortar_tdofs[p][l][c], column});
                 }
             }
             ScoreHostCandidates(ctx,
                                 elements,
                                 elements_of_node,
-                                pe.vertices,
+                                pe.nodes,
                                 element_index,
                                 e.entity,
                                 c,
                                 pe.centroid,
                                 pe.best);
-            const bool shared = std::any_of(pe.vertices.begin(), pe.vertices.end(), [&](int v) {
+            const bool shared = std::any_of(pe.nodes.begin(), pe.nodes.end(), [&](int v) {
                 return ctx.shared_node[v];
             });
             if (shared || !pe.best.found) {
-                // A closer candidate may be on a rank sharing a vertex (ResolveHosts)
+                // A closer candidate may be on a rank sharing a node (ResolveHosts)
                 ctx.pending.push_back(std::move(pe));
             } else {
                 ctx.extended.insert(key);
@@ -602,25 +586,28 @@ void EmitRows(EmitContext& ctx,
             }
             const int row = surface.GetMultiplierVDof(e.nodes[i], c);
             ctx.row_activity_l(row) += 1.0;
-            // W_i = (A s_phi)_i, D_ij = (A X)_ij, A^m_il = (A B)_il
+            // W_i = (A s_phi)_i, D_ij = (A X)_ij (j = i or dropped), A^m_il = (A B)_il
             for (int k = 0; k < n; k++) {
-                ctx.row_integrals_l(row) += A[i * n + k] * I.phi_integrals[k];
+                ctx.row_integrals_l(row) += A(i, k) * I.phi_integrals(k);
             }
             for (int j = 0; j < n; j++) {
+                if (j != i && !dropped[j]) {
+                    continue; // D_ij = 0 between kept nodes (biorthogonality)
+                }
                 double D_ij = 0.0;
                 for (int k = 0; k < n; k++) {
-                    D_ij += A[i * n + k] * I.cross[k * n + j];
+                    D_ij += A(i, k) * I.cross(k, j);
                 }
                 ctx.entries.push_back({row, surface.GetVelocityTrueDof(e.nodes[j], c), -D_ij});
             }
             for (size_t p = 0; p < I.coupling.size(); p++) {
-                const int nm = I.partner_nodes[p];
-                for (int l = 0; l < nm; l++) {
+                const mfem::DenseMatrix& B = I.coupling[p];
+                for (int l = 0; l < B.Width(); l++) {
                     double Am_il = 0.0;
                     for (int k = 0; k < n; k++) {
-                        Am_il += A[i * n + k] * I.coupling[p][k * nm + l];
+                        Am_il += A(i, k) * B(k, l);
                     }
-                    ctx.entries.push_back({row, partner_tdofs[p][l][c], Am_il});
+                    ctx.entries.push_back({row, I.mortar_tdofs[p][l][c], Am_il});
                 }
             }
         }
@@ -655,10 +642,10 @@ std::map<int, std::vector<int>> RanksOfSharedLDofs(mfem::ParFiniteElementSpace& 
 /**
  * @brief Choose the hosts of the pending extensions across ranks (collective)
  *
- * Each pending element asks the ranks that share one of its vertices, sending its centroid and
- * the global multiplier true DOFs (component 0) of its shared vertices, an exact key for the
+ * Each pending element asks the ranks that share one of its nodes, sending its centroid and
+ * the global multiplier true DOFs (component 0) of its shared nodes, an exact key for the
  * node on every rank. Each rank answers with its best candidate under the same rule
- * (ScoreHostCandidates() from its copies of those vertices), and the asking rank keeps the best of
+ * (ScoreHostCandidates() from its copies of those nodes), and the asking rank keeps the best of
  * its own candidate and the answers. The pending list is updated in place (PendingExtension::best).
  *
  * @return Whether any rank had a pending extension (the caller's collective branch)
@@ -682,13 +669,13 @@ bool ResolveHosts(const EmitContext& ctx,
         return mfes.GetGlobalTDofNumber(surface.GetMultiplierVDof(node, 0));
     };
 
-    // Requests: id, kind, entity, component, centroid, number of shared vertices, their keys
+    // Requests: id, kind, entity, component, centroid, number of shared nodes, their keys
     std::map<int, std::vector<char>> requests;
     for (size_t id = 0; id < pending.size(); id++) {
         const PendingExtension& pe = pending[id];
         std::set<int> destinations;
         std::vector<HYPRE_BigInt> shared_keys;
-        for (int node : pe.vertices) {
+        for (int node : pe.nodes) {
             const auto it = ranks_of_ldof.find(surface.GetMultiplierVDof(node, 0));
             if (it != ranks_of_ldof.end()) {
                 destinations.insert(it->second.begin(), it->second.end());
@@ -786,13 +773,7 @@ SurfaceIntegrals IntegrateSurface(const PeriodicSurface& surface, const MortarPa
         if (parents[i].entity % 2 != 0) {
             continue; // mortar (maximum) face
         }
-        if (surface.GetOrder() == 1) {
-            // The parent is the linear face element i itself
-            integrals.faces[i] = IntegrateFace(
-                surface, surface.GetFaceElements()[i], pairing.face_partners[i]);
-        } else {
-            integrals.faces[i] = IntegrateParent(surface, parents[i], pairing);
-        }
+        integrals.faces[i] = IntegrateParent(surface, parents[i], pairing);
     }
     const auto& segments = surface.GetEdgeSegments();
     integrals.edges.resize(segments.size());
@@ -806,7 +787,6 @@ SurfaceIntegrals IntegrateSurface(const PeriodicSurface& surface, const MortarPa
 
 AssembledConstraints
 AssembleMortarConstraints(PeriodicSurface& surface,
-                          const MortarPairing& pairing,
                           const SurfaceIntegrals& integrals,
                           mfem::ParFiniteElementSpace& velocity_fes,
                           const PeriodicityMask& mask,
@@ -839,7 +819,6 @@ AssembleMortarConstraints(PeriodicSurface& surface,
                     row_activity_l,
                     pending,
                     extended};
-    std::vector<const std::array<HYPRE_BigInt, 3>*> partner_tdofs;
     for (size_t i = 0; i < faces.size(); i++) {
         const RowElement& e = faces[i];
         const int axis = e.entity / 2;
@@ -847,15 +826,8 @@ AssembleMortarConstraints(PeriodicSurface& surface,
             !(mask.face_pair[axis][0] || mask.face_pair[axis][1] || mask.face_pair[axis][2])) {
             continue; // mortar side, or a face pair that ties nothing
         }
-        partner_tdofs.clear();
-        for (int p : integrals.faces[i].partners) {
-            partner_tdofs.push_back(surface.GetOrder() == 1
-                                        ? pairing.face_partners[i][p].velocity_tdofs.data()
-                                        : pairing.mortar_parents[p].velocity_tdofs.data());
-        }
         EmitRows(ctx,
                  e,
-                 partner_tdofs,
                  integrals.faces[i],
                  mask.face_pair[axis],
                  faces,
@@ -871,13 +843,8 @@ AssembleMortarConstraints(PeriodicSurface& surface,
         if (s.entity % 4 == 0 || !(tied[0] || tied[1] || tied[2])) {
             continue; // reference edge, or an edge group that ties nothing
         }
-        partner_tdofs.clear();
-        for (int p : integrals.edges[i].partners) {
-            partner_tdofs.push_back(pairing.edge_partners[i][p].velocity_tdofs.data());
-        }
         EmitRows(ctx,
                  s,
-                 partner_tdofs,
                  integrals.edges[i],
                  tied,
                  segments,

@@ -53,8 +53,9 @@ PeriodicConstraints::PeriodicConstraints(mfem::ParFiniteElementSpace& velocity_f
     MPI_Comm_dup(velocity_fes.GetComm(), &m_comm);
     m_box = std::make_unique<PeriodicBox>(ref_coords, relative_tolerance);
     m_surface = std::make_unique<PeriodicSurface>(*m_box, velocity_fes, ref_coords);
-    m_pairing = PairMortarElements(*m_box, *m_surface, m_comm);
-    m_integrals = std::make_unique<SurfaceIntegrals>(IntegrateSurface(*m_surface, m_pairing));
+    // The pairing is needed only to integrate: the integrals hold the mortar DOFs they couple to
+    const MortarPairing pairing = PairMortarElements(*m_box, *m_surface, m_comm);
+    m_integrals = std::make_unique<SurfaceIntegrals>(IntegrateSurface(*m_surface, pairing));
     Assemble();
 }
 
@@ -104,7 +105,7 @@ void PeriodicConstraints::Assemble() {
         }
     }
     AssembledConstraints ac = AssembleMortarConstraints(
-        *m_surface, m_pairing, *m_integrals, m_velocity_fes, m_mask, constrained_elsewhere);
+        *m_surface, *m_integrals, m_velocity_fes, m_mask, constrained_elsewhere);
     mfem::ParFiniteElementSpace& mfes = m_surface->GetMultiplierSpace();
 
     // Keep the non-empty rows. Velocity component of each multiplier true DOF from the L-DOF maps.

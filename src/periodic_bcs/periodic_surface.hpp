@@ -174,8 +174,8 @@ public:
     }
 
     /**
-     * @brief Whether local node k of a parent of geometry geom carries a multiplier of the
-     * partition of unity (theory manual §9.7)
+     * @brief Whether local node k of a parent of geometry geom receives a share of a uniform
+     *        traction, and so carries a multiplier of the partition of unity (theory manual §9.7)
      *
      * True when the integral of its order-p shape function over the reference element is positive
      * (every node for p = 1, every node of quadrilaterals); false when that integral is zero (the
@@ -186,11 +186,18 @@ public:
         return m_unity_nodes[geom][k];
     }
 
-    /// Whether surface node `node` carries a multiplier of the partition of unity in the face
-    /// parents that contain it (IsUnityNode() of its position there; on a mesh mixing triangles and
-    /// quadrilaterals, true if it does in one of them)
-    bool IsUnitySurfaceNode(int node) const {
-        return m_unity_surface_node[node];
+    /// Order-p face elements, over all ranks, that are not the (bi)linear map of their vertices
+    /// (nodes moved off their straight-sided positions): the constraint evaluates their shape
+    /// functions as if they were, so the patch test is not exact on them (reported at setup)
+    long long GetNumNonMultilinearParents() const {
+        return m_num_non_multilinear_parents;
+    }
+
+    /// Box faces meshed with both triangles and quadrilaterals at order p >= 2. A node shared by
+    /// the two is a unity node in one and not in the other, so no multiplier balances a uniform
+    /// traction there and the patch test is not exact on that face (reported at setup)
+    int GetNumMixedFaces() const {
+        return m_num_mixed_faces;
     }
 
 private:
@@ -236,8 +243,10 @@ private:
     std::vector<SurfaceParent> m_face_parents;
     /// Per face geometry, per local node of its order-p element: IsUnityNode()
     std::array<std::vector<bool>, mfem::Geometry::NumGeom> m_unity_nodes;
-    /// Per surface node: IsUnitySurfaceNode()
-    std::vector<bool> m_unity_surface_node;
+    /// GetNumNonMultilinearParents()
+    long long m_num_non_multilinear_parents = 0;
+    /// GetNumMixedFaces()
+    int m_num_mixed_faces = 0;
 };
 
 } // namespace exaconstit::periodic

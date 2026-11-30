@@ -561,6 +561,21 @@ void SystemDriver::SetupPeriodic() {
                   << " boundary elements without a multiplier, "
                   << m_periodic->NumExtendedElements()
                   << " covered by an extended neighbouring multiplier\n";
+        if (m_periodic->NumNonMultilinearElements() > 0) {
+            std::cout << "Periodic BCs: warning: " << m_periodic->NumNonMultilinearElements()
+                      << " order-" << fe_space->GetMaxElementOrder()
+                      << " boundary elements are not the (bi)linear map of their vertices (nodes "
+                         "moved off their straight-sided positions); the constraint evaluates "
+                         "their shape functions as if they were, so the patch test is not exact "
+                         "on these elements\n";
+        }
+        if (m_periodic->NumMixedFaces() > 0) {
+            std::cout << "Periodic BCs: warning: " << m_periodic->NumMixedFaces()
+                      << " box faces are meshed with both triangles and quadrilaterals at order "
+                      << fe_space->GetMaxElementOrder()
+                      << "; their shared nodes are unity nodes in one and not in the other, so "
+                         "the patch test is not exact on these faces\n";
+        }
     }
 }
 

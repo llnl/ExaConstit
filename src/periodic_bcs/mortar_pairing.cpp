@@ -143,10 +143,13 @@ double RelativeOverlap(const ElementCopy& n, const ElementCopy& m, bool is_edge)
 }
 
 /**
- * @brief Bring the order-p elements of all face partners to this rank, each once (collective)
+ * @brief Bring the order-p elements of all face partners to this rank, each once (collective at
+ *        order p >= 2)
  *
- * Requests go to the partners' ranks (their parent index), the answers carry the geometry and the
- * velocity true DOFs of every node. Sets MortarPartner::parent_copy.
+ * At order 1 a partner is its own order-p element and already carries its vertices' true DOFs,
+ * so the copies are filled locally. At order p >= 2 requests go to the partners' ranks (their
+ * parent index), and the answers carry the geometry and the velocity true DOFs of every node.
+ * Sets MortarPartner::parent_copy.
  */
 void FetchMortarParents(const PeriodicSurface& surface, MPI_Comm comm, MortarPairing& pairing) {
     std::map<std::pair<int, int>, int> copy_of_parent;
@@ -161,6 +164,21 @@ void FetchMortarParents(const PeriodicSurface& surface, MPI_Comm comm, MortarPai
             }
             partner.parent_copy = it->second;
         }
+    }
+    if (surface.GetOrder() == 1) {
+        pairing.mortar_parents.resize(copy_of_parent.size());
+        for (const auto& list : pairing.face_partners) {
+            for (const MortarPartner& partner : list) {
+                MortarParentCopy& copy = pairing.mortar_parents[partner.parent_copy];
+                const int nv = mfem::Geometry::NumVerts[partner.geom];
+                copy.geom = partner.geom;
+                copy.velocity_tdofs.resize(nv);
+                for (int k = 0; k < nv; k++) {
+                    copy.velocity_tdofs[partner.parent_local[k]] = partner.velocity_tdofs[k];
+                }
+            }
+        }
+        return;
     }
     const auto received = SparseExchange(comm, requests);
     std::map<int, std::vector<char>> answers;
@@ -364,9 +382,7 @@ MortarPairing PairMortarElements(const PeriodicBox& box,
             (is_edge ? pairing.edge_partners : pairing.face_partners)[index].push_back(partner);
         }
     }
-    if (surface.GetOrder() > 1) {
-        FetchMortarParents(surface, comm, pairing);
-    }
+    FetchMortarParents(surface, comm, pairing);
     // Same order whatever the number of ranks: sort partners by their vertex coordinates
     auto by_coords = [](const MortarPartner& a, const MortarPartner& b) {
         return a.plane_coords < b.plane_coords;

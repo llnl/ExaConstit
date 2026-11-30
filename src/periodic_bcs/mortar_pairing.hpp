@@ -43,10 +43,11 @@
  * tiles can hold many more elements than the target; MortarPairing::max_tile_elements reports the
  * largest tile so this shows up in the setup summary.
  *
- * At order p >= 2 the face partners are linear (LOR) elements, but the coupling integrates the
- * shape functions of their order-p elements (theory manual §9.7). A second exchange then brings the
- * velocity true DOFs of those order-p elements from their ranks, once per element
- * (MortarPairing::mortar_parents).
+ * The face partners are linear elements (at order p >= 2 the LOR elements), but the coupling
+ * integrates the shape functions of their order-p elements (theory manual §9.7), so the velocity
+ * true DOFs of those elements are listed once per element (MortarPairing::mortar_parents). At order
+ * 1 the partner is its own order-p element and the list is filled locally; at order p >= 2 a second
+ * exchange brings them from their ranks.
  *
  * Memory per rank is proportional to the elements of the tiles it owns plus its own elements and
  * their partners, so about (boundary elements) / P plus this rank's share. The partner copies are
@@ -77,12 +78,12 @@ struct MortarPartner {
     int parent_rank = -1;
     int parent_index = -1;
     std::array<int, 4> parent_local = {-1, -1, -1, -1};
-    /// Face elements at order p >= 2: index of the parent's copy in MortarPairing::mortar_parents
-    /// (set on the receiving rank)
+    /// Face elements: index of the parent's copy in MortarPairing::mortar_parents (set on the
+    /// receiving rank)
     int parent_copy = -1;
 };
 
-/// Copy of the order-p element of mortar partners (order p >= 2), as the non-mortar rank needs it
+/// Copy of the order-p element of mortar partners, as the non-mortar rank needs it
 struct MortarParentCopy {
     /// mfem::Geometry::TRIANGLE or SQUARE
     mfem::Geometry::Type geom = mfem::Geometry::INVALID;
@@ -98,8 +99,7 @@ struct MortarPairing {
     /// edge_partners[i]: partners of PeriodicSurface::GetEdgeSegments()[i] if it lies on a
     /// non-mortar box edge; empty for segments of the reference edges
     std::vector<std::vector<MortarPartner>> edge_partners;
-    /// Order p >= 2: the order-p elements of the face partners (MortarPartner::parent_copy), each
-    /// once
+    /// The order-p elements of the face partners (MortarPartner::parent_copy), each once
     std::vector<MortarParentCopy> mortar_parents;
     /// Largest number of elements (both sides) in one rendezvous tile, over all ranks
     long long max_tile_elements = 0;

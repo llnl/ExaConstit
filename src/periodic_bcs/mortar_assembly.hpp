@@ -39,29 +39,33 @@
  * with a Gauss rule.
  * - Matching (conforming) meshes go through the same path: the overlap is then the whole element.
  *
- * Only geometric integrals are computed by quadrature, once per element: the element mass matrix
- * \f$M^E_{kj} = \int_E N^-_k N^-_j\f$, the lumped mass \f$s_j = \int_E N^-_j\f$ and, per mortar
- * partner, the shape coupling \f$B_{kl} = \int_{E \cap \Pi^{-1}(E^+)} N^-_k (N^+_l \circ \Pi)\f$.
- * Since \f$\tilde M = \tilde A N^-\f$, the constraint blocks are small matrix products:
- * \f$D = \tilde A M^E\f$, \f$A^m = \tilde A B\f$, and the row integrals \f$W = \tilde A s\f$, where
- * \f$\tilde A\f$ are the element's dual coefficients \f$\mathrm{diag}(s) (M^E)^{-1}\f$ (computed
- * per element, so they are exact on distorted quads too) after the crosspoint modification for the
- * component at hand. Which nodes are dropped depends on the PeriodicityMask and on the velocity
- * component, so the modification is applied per component at no extra quadrature cost.
- *
- * **Order p >= 2** (theory manual §9.7, a proposal): the non-mortar element is the order-p face
- * element (the parent, PeriodicSurface::GetFaceParents()), the velocity shape functions on both
- * sides are its order-p ones, and the multipliers are built from the linear shape functions
- * \f$\phi_k\f$ of its refined (LOR) elements: \f$\tilde M = \tilde A \phi\f$ with
- * \f$A = \mathrm{diag}(d) X^{-1}\f$, \f$X_{kj} = \int_E \phi_k N_j\f$, \f$d_j = \int_E N_j\f$ on
- * the nodes of the partition of unity and \f$\int_E \phi_j\f$ on the others (the order-2
- * triangle's vertices, whose shape functions integrate to zero). Then D is diagonal and
- * \f$D = \tilde A X\f$, \f$A^m = \tilde A B\f$ with \f$B_{kl} = \int \phi_k (N^+_l \circ \Pi)\f$
- * integrated over the clipped overlaps of the refined elements, one block per mortar parent,
- * and \f$W = \tilde A \int \phi\f$. A constant traction is then balanced by the consistent
- * nodal forces \f$\int N^{(p)}_j t\f$ on both sides: the patch test holds on non-matching faces.
- * At order 1, \f$\phi = N\f$ and every node is in the partition of unity, which is the
- * construction above. The box-edge segments stay linear at every order.
+ * Only geometric integrals are computed by quadrature, once per element (IntegrateSurface()). The
+ * multipliers are \f$\tilde M = \tilde A \phi\f$ in functions \f$\phi_k\f$ of the non-mortar
+ * element, tested against its velocity shape functions \f$N_j\f$, with
+ * \f$A = \mathrm{diag}(d) X^{-1}\f$ and \f$X_{kj} = \int_E \phi_k N_j\f$ (computed per element, so
+ * exact on distorted quads too), after the crosspoint modification for the component at hand. Then
+ * \f$D = \tilde A X\f$ is diagonal on the kept nodes, \f$A^m = \tilde A B\f$ with the shape
+ * coupling \f$B_{kl} = \int_{E \cap \Pi^{-1}(E^+)} \phi_k (N^+_l \circ \Pi)\f$, and the row
+ * integrals are \f$W = \tilde A \int \phi\f$. Which nodes are dropped depends on the
+ * PeriodicityMask and on the velocity component, so the modification is applied per component at
+ * no extra quadrature cost.
+ * - **Order 1** (the dual of Wohlmuth 2000, theory §7): \f$\phi = N\f$, so X is the element mass
+ *   matrix and \f$d_j = \int_E N_j\f$ the lumped mass.
+ * - **Order p >= 2** (theory manual §9.7, a proposal): the non-mortar element is the order-p face
+ *   element (the parent, PeriodicSurface::GetFaceParents()), \f$N\f$ its order-p shape functions
+ *   and \f$\phi_k\f$ the linear shape functions of its refined (LOR) elements;
+ *   \f$d_j = \int_E N_j\f$ on the nodes of the partition of unity and \f$\int_E \phi_j\f$ on the
+ *   others (the order-2 triangle's vertices, whose shape functions integrate to zero). Why: under a
+ *   uniform pressure the consistent nodal loads of a 6-node triangle are zero at the corners and a
+ *   third of the force at each mid-side node (9-node quad: 1/36, 1/9, 4/9), while multipliers
+ *   built from the LOR shapes alone distribute it like four 3-node triangles (1/12 at the corners,
+ *   1/4 at the mid-sides). On non-matching faces the two sides then disagree on where a uniform
+ *   traction goes, and even a homogeneous RVE gets a spurious fluctuation. With the biorthogonal
+ *   multipliers each one tests exactly one node's velocity (D diagonal), a constant traction is
+ *   balanced by the consistent loads \f$\int N^{(p)}_j t\f$ on both sides, and the patch test
+ *   holds on non-matching faces. B is integrated over the clipped overlaps of the refined
+ *   elements, one block per mortar parent.
+ * The box-edge segments stay linear at every order.
  *
  * Quadrature degrees: on a triangle the integrands are products of two linear functions (degree
  * 2). On parallelogram quads, bilinear times bilinear in coordinates that are affine in the
@@ -99,22 +103,22 @@ namespace exaconstit::periodic {
  * shape functions \f$N_j\f$ of the element: at order 1 (and on the box-edge segments)
  * \f$\phi = N\f$, the linear shape functions; at order p >= 2 \f$\phi_k\f$ are the linear shape
  * functions of the refined (LOR) elements and \f$N_j\f$ the order-p ones (theory manual §9.7).
+ * Each mortar block holds the coupling to one mortar element (a face parent or a box-edge
+ * segment) and the velocity true DOFs of that element's nodes, so the rows can be assembled from
+ * these integrals alone.
  */
 struct ElementIntegrals {
-    int num_nodes = 0;
-    /// X_kj = int_E phi_k N_j (n x n, row-major; the mass matrix at order 1)
-    std::vector<double> cross;
+    /// X_kj = int_E phi_k N_j (n x n; the mass matrix at order 1)
+    mfem::DenseMatrix cross;
     /// int_E phi_k (n)
-    std::vector<double> phi_integrals;
+    mfem::Vector phi_integrals;
     /// int_E N_j (n): the consistent nodal weights of a constant traction
-    std::vector<double> shape_integrals;
-    /// Per mortar partner: B_kl = int_overlap phi_k (N^+_l o Pi) (n x partner nodes, row-major)
-    std::vector<std::vector<double>> coupling;
-    /// Per mortar partner: its number of nodes
-    std::vector<int> partner_nodes;
-    /// Per mortar partner: the index of the partner in the element's MortarPairing partner list
-    /// (order 1, edges), or of its order-p element in MortarPairing::mortar_parents (order p >= 2)
-    std::vector<int> partners;
+    mfem::Vector shape_integrals;
+    /// Per mortar block: B_kl = int_overlap phi_k (N^+_l o Pi) (n x nodes of the mortar element)
+    std::vector<mfem::DenseMatrix> coupling;
+    /// Per mortar block: velocity global true DOF of each node of the mortar element (columns of
+    /// B) and component
+    std::vector<std::vector<std::array<HYPRE_BigInt, 3>>> mortar_tdofs;
 };
 
 /// Integrals of every non-mortar element of this rank (index = position in the surface's face
@@ -129,9 +133,10 @@ struct SurfaceIntegrals {
  * @brief Integrate M^E, s and B of this rank's non-mortar elements (local, no communication)
  *
  * Done once: the integrals depend only on the reference geometry and the pairing, not on the
- * periodicity mask, so a mask change only re-runs AssembleMortarConstraints(). Memory: about
- * n (n + 2) + n n_m x partners doubles per non-mortar element (n nodes, n_m = n of the partners;
- * 4 at order 1, 9 for an order-2 quadrilateral), i.e. proportional to this rank's boundary.
+ * periodicity mask, so a mask change only re-runs AssembleMortarConstraints(), and the pairing is
+ * not needed after this call. Memory: about n (n + 2) doubles plus n_m (n + 3) numbers per
+ * mortar block of each non-mortar element (n nodes, n_m = nodes of the mortar element; 4 at order
+ * 1, 9 for an order-2 quadrilateral), i.e. proportional to this rank's boundary.
  */
 SurfaceIntegrals IntegrateSurface(const PeriodicSurface& surface, const MortarPairing& pairing);
 
@@ -160,8 +165,7 @@ struct AssembledConstraints {
  * @brief Integrate D and A^m on this rank's non-mortar elements and assemble C (collective)
  *
  * @param surface      Surface elements, nodes and the multiplier space
- * @param pairing      Mortar partners of this rank's non-mortar elements
- * @param integrals    IntegrateSurface() of the same surface and pairing
+ * @param integrals    IntegrateSurface() of the same surface
  * @param velocity_fes The velocity space (defines the columns of C)
  * @param mask         Active face pairs and components; rows of inactive ties are not created
  * @param constrained_elsewhere Per surface node and velocity component: fixed by an ordinary
@@ -172,7 +176,6 @@ struct AssembledConstraints {
  */
 AssembledConstraints
 AssembleMortarConstraints(PeriodicSurface& surface,
-                          const MortarPairing& pairing,
                           const SurfaceIntegrals& integrals,
                           mfem::ParFiniteElementSpace& velocity_fes,
                           const PeriodicityMask& mask,

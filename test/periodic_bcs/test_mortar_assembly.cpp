@@ -171,8 +171,7 @@ class MortarAssemblyTest : public ::testing::TestWithParam<
 /// Run the identity checks for one mask
 void CheckIdentities(AssemblyCase& s, const PeriodicityMask& mask, bool perturb, bool hex) {
     const SurfaceIntegrals integrals = IntegrateSurface(*s.surface, s.pairing);
-    AssembledConstraints ac = AssembleMortarConstraints(
-        *s.surface, s.pairing, integrals, *s.fes, mask);
+    AssembledConstraints ac = AssembleMortarConstraints(*s.surface, integrals, *s.fes, mask);
     mfem::HypreParMatrix& C = *ac.C;
     const std::vector<RowInfo> rows = Rows(*s.surface);
     ASSERT_EQ(static_cast<int>(rows.size()), C.Height());
@@ -185,6 +184,16 @@ void CheckIdentities(AssemblyCase& s, const PeriodicityMask& mask, bool perturb,
     }
     MPI_Allreduce(MPI_IN_PLACE, &w_max, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
     const double tol = 1e-12 * w_max * (LENGTH[0] + LENGTH[1] + LENGTH[2]);
+
+    // Surface nodes whose multiplier is in the partition of unity of the face parents holding them
+    std::vector<bool> unity_node(s.surface->GetNumNodes(), false);
+    for (const SurfaceParent& parent : s.surface->GetFaceParents()) {
+        for (size_t k = 0; k < parent.nodes.size(); k++) {
+            if (s.surface->IsUnityNode(parent.geom, static_cast<int>(k))) {
+                unity_node[parent.nodes[k]] = true;
+            }
+        }
+    }
 
     mfem::Vector y(C.Height());
     // Constants
@@ -232,7 +241,7 @@ void CheckIdentities(AssemblyCase& s, const PeriodicityMask& mask, bool perturb,
         max_err = std::max(max_err, std::abs(y(t) - expect));
         for (int a = 0; a < 3; a++) {
             if (off[a] > 0.0 && off[(a + 1) % 3] == 0.0 && off[(a + 2) % 3] == 0.0 &&
-                s.surface->IsUnitySurfaceNode(r.node)) {
+                unity_node[r.node]) {
                 face_w[a][r.comp] += W;
             }
         }
@@ -282,8 +291,7 @@ void CheckIdentities(AssemblyCase& s, const PeriodicityMask& mask, bool perturb,
 /// true DOFs are local and every entry of C is in its diag block.
 void CheckDiagonalD(AssemblyCase& s, const PeriodicityMask& mask) {
     const SurfaceIntegrals integrals = IntegrateSurface(*s.surface, s.pairing);
-    AssembledConstraints ac = AssembleMortarConstraints(
-        *s.surface, s.pairing, integrals, *s.fes, mask);
+    AssembledConstraints ac = AssembleMortarConstraints(*s.surface, integrals, *s.fes, mask);
     const std::vector<RowInfo> rows = Rows(*s.surface);
     ac.row_activity.HostRead();
     // velocity true DOF (component c) -> row of that node in component c, for nodes with a row
@@ -312,7 +320,9 @@ void CheckDiagonalD(AssemblyCase& s, const PeriodicityMask& mask) {
             }
         }
     }
-    EXPECT_LT(max_off, 1e-12 * max_entry) << "D has off-diagonal entries between kept nodes";
+    // Not even round-off: the kept-kept entries are an identity and are not stored
+    EXPECT_GT(max_entry, 0.0);
+    EXPECT_EQ(max_off, 0.0) << "D has off-diagonal entries between kept nodes";
 }
 
 TEST_P(MortarAssemblyTest, DiagonalOnKeptNodes) {
