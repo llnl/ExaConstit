@@ -2038,24 +2038,29 @@ architecturally identical and is deferred only by prioritization, not by any obs
 ## §9.7 PROPOSAL (phase 8, pending user review): multipliers biorthogonal to the order-$p$ traces
 
 > **Status: proposal.** This section is a proposed correction written during phase 8
-> of the implementation; it has not yet been reviewed, and §9.1, §9.2 and §9.6 are left
-> as they were until it is. The code implements it (the "order-$p$ dual" below). It
+> of the implementation; it has not yet been reviewed, and §9.1, §9.2, §9.3, §9.6 and §10
+> are left as they were until it is. The code implements it (the "order-$p$ dual" below). It
 > corrects one claim of those sections: that LOR makes the higher-order constraint
-> *exact*.
+> *exact*. Where it changes them: §9.3's remedy R1 and the last sentence of §10.3 (the
+> crosspoint modification now acts per order-$p$ element, below), and §9.6's statement that
+> B-bar is rejected at $p\ge2$ at build time (no such refusal exists; B-bar runs with the
+> periodic BCs at $p=2$).
 
-**What is wrong in §9.1–§9.2.** The coincidence (9.1) makes the *nodal values* of the
-order-$p$ trace and of its LOR interpolant identical, but not the *functions*: the
-trace $u^{(p)}=\sum_j u_jN^{(p)}_j$ and the interpolant $\sum_ju_jN^{\text{LOR}}_j$
-agree only at the nodes. If $D$ and $M$ are built from the LOR shapes (§9.2), the
-constraint tests the interpolant, and the multiplier forces are
-$\int M_i N^{\text{LOR}}_j$, while the stiffness's consistent nodal forces of a
-traction are $\int N^{(p)}_j\,t$. For a constant traction these differ: on a `tri-6`
-of area $A$, $\int N^{(2)}_j=0$ at the vertices and $A/3$ at the mid-edge nodes, while
-$\int N^{\text{LOR}}_j=A/12$ and $A/4$. On matching faces both sides of the constraint
-carry the same mismatch and it cancels; on non-matching faces it does not, and even the
-homogeneous patch test fails (phase 8: $\|u-u_{\text{lin}}\|_\infty=4.6\times10^{-4}$
-on a perturbed $4^3$ hex mesh at $p=2$, growing under refinement). So LOR is exact on
-matching faces only.
+**Why: where a uniform traction goes.** Under a uniform pressure the consistent nodal
+loads of a 6-node triangle are **zero at the three corners and a third of the force at
+each mid-side node**; those of a 9-node quadrilateral are all positive ($1/36$ at the
+corners, $1/9$ at the mid-sides, $4/9$ at the centre, on a parallelogram). Multipliers
+built from the LOR shapes alone (§9.2) distribute the same force like four 3-node
+triangles: $1/12$ at the corners and $1/4$ at the mid-sides. On matching faces both
+sides of the constraint make the same mistake and it cancels; on non-matching faces the
+two sides disagree on where a uniform traction goes, and even a homogeneous RVE gets a
+spurious fluctuation (phase 8: $\|u-u_{\text{lin}}\|_\infty=4.6\times10^{-4}$ on a
+perturbed $4^3$ hex mesh at $p=2$, growing under refinement). In the notation of §9.2:
+the coincidence (9.1) makes the *nodal values* of the order-$p$ trace and of its LOR
+interpolant identical, but not the *functions*, so a constraint built from the LOR
+shapes ($D$ and $M$ from $N^{\text{LOR}}$) tests the interpolant, and its forces
+$\int M_iN^{\text{LOR}}_j$ are not the stiffness's consistent nodal forces
+$\int N^{(p)}_j\,t$. LOR as in §9.2 is exact on matching faces only.
 
 **The construction.** Keep the multiplier functions in the LOR space, but make them
 biorthogonal to the *order-$p$* shapes. On each order-$p$ face element $E$ (the
@@ -2065,19 +2070,22 @@ With
 $$
 X_{kj}=\int_E\phi_kN_j,\qquad A=\mathrm{diag}(d)\,X^{-1},\qquad
 \psi_i=\sum_kA_{ik}\phi_k ,
-\tag{9.2}
+\tag{9.7a}
 $$
-the multipliers satisfy $\int_E\psi_iN_j=\delta_{ij}d_j$. The diagonal is
+the multipliers satisfy $\int_E\psi_iN_j=\delta_{ij}d_j$: each multiplier tests exactly
+one node's velocity. The diagonal is the node's consistent load share where it has one,
 $$
 d_j=\int_EN_j\ \ \text{if}\ \int_{\hat E}\hat N_j>0\ \ (\text{the unity nodes } U),
 \qquad
 d_j=\int_E\phi_j\ \ \text{if}\ \int_{\hat E}\hat N_j=0 ,
-\tag{9.3}
+\tag{9.7b}
 $$
 decided once on the reference element $\hat E$: every node of `quad-9` (and of `quad-4`,
-`tri-3`, i.e. $p=1$, where $\phi=N$ and (9.2) is §7's dual) is in $U$; the vertices of
-`tri-6` are not. Orders whose shape functions have negative integrals are rejected.
-The constraint is then
+`tri-3`, i.e. $p=1$, where $\phi=N$ and (9.7a) is §7's dual) is in $U$; the vertices of
+`tri-6` are not. On a `tri-6` of area $A$ this gives $d=A/12$ at the corners and $A/3$ at
+the mid-sides. Any positive value at the corners keeps $D$ diagonal; $\int_E\phi_j$ keeps
+those rows on the scale of the others. Orders whose shape functions have negative
+integrals are rejected. The constraint is then
 $$
 D_{ij}=\int_{\Gamma^-}\psi_iN^{(p)}_j=\delta_{ij}\sum_{E\ni i}d^E_i,\qquad
 M_{im}=\int_{\Gamma^-}\psi_i\,(N^{(p)+}_m\circ\Pi),
@@ -2088,65 +2096,105 @@ functions integrated change (the order-$p$ shapes of the parents, at the parent
 reference point of each quadrature point).
 
 **Constants and the patch test.** Since $\mathrm{span}\,\psi=\mathrm{span}\,\phi\ni1$,
-write $1=\sum_jc_j\psi_j$ on $E$; testing with $N_k$ gives
-$\int_EN_k=c_kd_k$, so $c_k=1$ on $U$ and $c_k=0$ off $U$ (where $\int_EN_k=0$):
+write $1=\sum_jc_j\psi_j$ on $E$. Testing with $N_k$ and using $\sum_jN_j=1$ gives
+$\int_EN_k=c_kd_k$, so by (9.7b) $c_k=1$ on $U$ and $c_k=0$ off $U$ (where
+$\int_EN_k=0$):
 $$
 \sum_{i\in U}\psi_i=1\quad\text{on every }E .
-\tag{9.4}
+\tag{9.7c}
 $$
-Consequences: (i) for an affine velocity the jump is constant, so every row gives
-$C v=g$ with $g_i=W_i\,(\bar L\,(\Pi X-X))_c$, $W_i=\int\psi_i$ (§11.2 unchanged);
-(ii) a constant traction $t$ is balanced exactly by $\lambda_i=t$ on $U$, $\lambda_i=0$
-off $U$: the non-mortar forces are $d_j\lambda_j=t\int N^{(p)}_j$ (zero at `tri-6`
-vertices) and the mortar forces $(M^T\lambda)_m=t\int N^{(p)+}_m\circ\Pi$, the
-consistent nodal forces on both sides, so the homogeneous RVE is solved by the affine
-field; (iii) summing the rows of $U$ gives $\int(\text{jump})=0$, hence
-$\langle F\rangle=\bar F$ (§15.1). A partition of unity of *all* $\psi$ would force
-$d_j=\int N_j=0$ at the `tri-6` vertices — the classic obstruction to a `tri-6` dual
-that §8.5 removes by a basis transformation (Popp, Wohlmuth, Gee & Wall 2012). It is
-avoided here by not requiring it.
+(9.7c) is exactly why the patch test holds. Consequences: (i) for an affine velocity the
+jump is constant, so every row gives $Cv=g$ with $g_i=W_i\,(\bar L\,(\Pi X-X))_c$,
+$W_i=\int\psi_i$ (§11.2 unchanged); (ii) a constant traction $t$ is balanced exactly,
+with the consistent nodal forces on both sides; (iii) summing the rows of $U$ gives
+$\int(\text{jump})=0$, hence $\langle F\rangle=\bar F$ (§15.1). In the homogeneous patch
+test each node type gets:
 
-Why (9.3) and not $d_j=\int_E\phi_j$ everywhere (which also gives a diagonal $D$): (ii)
+| node | multiplier $\lambda_j$ | force on the non-mortar node, $d_j\lambda_j$ |
+|---|---|---|
+| unity node ($U$: all of `quad-9`, `tri-6` mid-sides, all at $p=1$) | $t$ | $t\int N^{(p)}_j$, its consistent share |
+| `tri-6` corner (not in $U$) | $0$ | $0=t\int N^{(2)}_j$ |
+| box-edge node (edge rows, below) | $0$ | delivered by the face rows |
+
+On the mortar side the forces are $(M^T\lambda)_m=t\int N^{(p)+}_m\circ\Pi$, again the
+consistent ones, so the homogeneous RVE is solved by the affine field. A partition of
+unity of *all* $\psi$ would force $d_j=\int N_j=0$ at the `tri-6` corners, the classic
+obstruction to a `tri-6` dual that §8.5 removes by a basis transformation (Popp,
+Wohlmuth, Gee & Wall 2012). It is avoided here by not requiring it.
+
+Why (9.7b) and not $d_j=\int_E\phi_j$ everywhere (which also gives a diagonal $D$): (ii)
 needs the same $c_j$ on every element sharing node $j$; with $d_j=\int\phi_j$,
 $c_j=\int_EN_j/\int_E\phi_j$ is a reference ratio on affine elements but varies from
-element to element on non-parallelogram quadrilaterals. With (9.3) every $c_j$ is 0 or
-1 on every element.
+element to element on non-parallelogram quadrilaterals. With (9.7b) every $c_j$ is 0 or
+1 on every element. For the same reason a box face must not mix triangles and
+quadrilaterals at $p\ge2$: a node shared by a `tri-6` corner ($c=0$) and a `quad-9`
+($c=1$) has no single $\lambda_j$ that balances a uniform traction, so the patch test
+is not exact there (setup reports such faces).
+
+**$d>0$ on every valid element.** Triangles: the map is affine, so
+$\int_EN_j=2|E|\int_{\hat E}\hat N_j$, and $\int_E\phi_j>0$. Quadrilaterals with
+MFEM's Gauss–Lobatto–Legendre (GLL) nodes: $N_j=\ell_a(\xi)\ell_b(\eta)$ with $\ell_a$
+the 1D Lagrange polynomials on the $p+1$ GLL points, and for a planar bilinear map
+$\det J$ is affine in $(\xi,\eta)$. For $p\ge2$ the $(p+1)$-point GLL rule is exact to
+degree $2p-1\ge p+1$ in each direction, so it integrates
+$\ell_a(\xi)\ell_b(\eta)\det J$ exactly, and its points are the nodes, where
+$\ell_a\ell_b$ is 1 at node $j$ and 0 at the others: $\int_EN_j=w_aw_b\det J(\text{node }j)$,
+with $w$ the GLL weights. (At $p=1$ the shapes are non-negative, so $\int_EN_j>0$
+directly.) That is positive whenever $\det J>0$ at the nodes, i.e. on every
+valid (not inverted) element. At $p=2$, $w=(1/6,2/3,1/6)$ on $[0,1]$ gives
+$\det J/36$, $\det J/9$ and $4\det J/9$. So every quadrilateral node is in $U$ and the
+setup's check $d_j>0$ can only fail on an inverted element.
 
 **Invertibility of $X$.** On affine triangles $X$ is the reference matrix times the
-area: condition number 11 for `tri-6`. For `quad-9`: 27 on parallelograms, 28–40 on the
-distorted quadrilaterals tried (a skewed quad and a strongly non-convex one), with all
-$\int_EN_j>0$. Not proven for every distortion; the assembly aborts on a non-positive
-$d_j$.
+area: condition number 11 for `tri-6`, whatever the shape (slivers included). For
+`quad-9`: 27 on parallelograms and on a 1:50 rectangle, 28 on a general convex
+quadrilateral, 32 on a trapezoid. No proof for every valid quadrilateral; the setup
+aborts on a singular $X$.
 
-**Crosspoint modification (§10) with $U$.** A dropped node $b\in U$ hands $\psi_b$ to
-the kept $U$-nodes that share a refined-element edge with it (else to all kept
-$U$-nodes of $E$), with equal weights summing to 1; a dropped node $b\notin U$
-($c_b=0$) is removed without handing anything on. This keeps (9.4) over the kept nodes
-and biorthogonality among them (only couplings into the dropped, lower-level columns
-appear, which keep $L$ nilpotent in §14.7). When $E$ has no kept $U$-node, a
-neighbouring $U$-node's multiplier is extended onto $E$ as the constant 1 (§10, as at
-$p=1$). On `quad-9` this reproduces the tensor-product edge modification of §10.3.
+**Crosspoint modification (§10) with $U$, per order-$p$ element.** The modification of
+§10 now acts on each order-$p$ parent as a whole, with the edges of its refined elements
+as the neighbour graph (not on each refined linear element separately, as §9.3's R1 and
+§10.3 describe). A dropped node $b\in U$ hands $\psi_b$ to the kept $U$-nodes that share
+a refined-element edge with it (else to all kept $U$-nodes of $E$), with equal weights
+summing to 1; a dropped node $b\notin U$ ($c_b=0$) is removed without handing anything
+on. This keeps (9.7c) over the kept nodes and biorthogonality among them: for kept
+$i\ne j$, $\int\tilde\psi_iN_j=0$ exactly, and only couplings into the dropped,
+lower-level columns appear, which keep $L$ nilpotent in §14.7. When $E$ has no kept
+$U$-node, a neighbouring $U$-node's multiplier is extended onto $E$ as the constant 1
+(§10, as at $p=1$). At $p=2$ on tets this hardly happens from the box hierarchy alone (a
+face triangle cannot have all three mid-sides on box edges); it takes ordinary essential
+BCs on the face. A corner `tri-6` with two sides on box edges keeps only its third
+mid-side node, which receives both dropped mid-sides' $\psi$ and becomes the constant 1
+by (9.7c).
 
 **Box edges.** The 1D edge rows stay LOR-linear (§10.1). In the patch test they carry
 no force: the face rows already deliver the consistent forces at every face node,
 including the edge nodes (through the dropped columns, $\sum_i\lambda_i\int\tilde\psi_i
 N_b=t\int N_b$), and affine fields satisfy the edge rows exactly. The edge rows test the
-LOR interpolant of the edge trace, a consistency error of the edge only (open item).
+LOR interpolant of the edge trace: an $O(h^2)$ consistency error in a band of width $h$
+along the non-matching box edges (open item; a refinement study would show whether
+order-$p$ edge rows are needed).
 
 **Assumption.** The order-$p$ shapes are evaluated at the parent reference point
 obtained by mapping the LOR element's reference point through its vertices' parent
 reference nodes. This is exact when the parent's order-$p$ map is the (bi)linear map
 of its vertices (straight-sided faces with nodes at their standard positions, as
-`SetCurvature` produces); setup warns when a parent is not.
+`SetCurvature` produces): the refined element's own (bi)linear map is then the parent's
+map restricted to it. Setup reports the parents for which this does not hold.
 
-**Stability.** The multiplier space per element is the same LOR space as in §9.2, so
-the discussion of §9.3 is unchanged; no inf-sup proof is offered. Related literature:
-dual multipliers for quadratic elements by basis transformation (Popp, Wohlmuth, Gee &
-Wall 2012) and the a priori framework for quadratic elements (Wohlmuth, Popp, Gee &
-Wall 2012). The construction (9.2)–(9.3), LOR-space multipliers made biorthogonal to
-the order-$p$ shapes without a full partition of unity, was not found in the sources
-checked for this proposal (their full texts were not available; only their
-bibliographic records and abstracts were).
+**Accuracy.** What the construction guarantees: constants are reproduced through $U$
+(9.7c), so the patch test is exact on non-matching faces. What it does not: linear
+functions are not reproduced globally ($c_k=\int_ExN_k/d_k$ depends on the element), as
+with the LOR dual of §9.2; the multiplier space per element is the same LOR span, but
+the global space is a different subspace of the broken LOR-$P_1$ space, so §9.3's
+discussion does not carry over by itself. No inf-sup proof is offered, and the
+convergence rates of the fluctuation and the multiplier under refinement at $p=2$ are to
+be measured (open item). Related literature: dual multipliers for quadratic elements by
+basis transformation (Popp, Wohlmuth, Gee & Wall 2012) and the a priori framework for
+quadratic elements (Wohlmuth, Popp, Gee & Wall 2012). The construction (9.7a)–(9.7b),
+LOR-space multipliers made biorthogonal to the order-$p$ shapes without a full partition
+of unity, was not found in the sources checked for this proposal (their full texts were
+not available; only their bibliographic records and abstracts were).
 
 ---
 
