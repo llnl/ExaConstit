@@ -66,16 +66,6 @@ void CombineCondensedDiagonal(const mfem::Vector& keep,
     });
 }
 
-/// The Frobenius norm of A. hypre computes it on the host only (hypre_ParCSRMatrixNormFro), and
-/// HypreParMatrix::FNorm() does not move the data there: with hypre on a GPU it would read device
-/// memory. A is moved to the host for the norm and handed back to hypre's memory space after.
-double HostFrobeniusNorm(mfem::HypreParMatrix& A) {
-    A.HostRead();
-    const double norm = A.FNorm();
-    A.HypreRead();
-    return norm;
-}
-
 /// Adds delta[i] to the diagonal entry of every row i of A's diag block with mask[i] != 0, in
 /// hypre's memory and execution space. Returns the number of such rows on this rank that store no
 /// diagonal entry (left unchanged). One reduction kernel; the row search ends at the diagonal,
@@ -222,8 +212,7 @@ void CondensedSaddlePointSolver::Setup() {
     std::unique_ptr<mfem::HypreParMatrix> C_nm(mfem::ParMult(&C, E_nm.get(), true));
     mfem::Vector d(num_rows);
     {
-        // Host view of C_nm (setup only). HostRead() also tells hypre the matrix lives on the
-        // host; HypreRead() below hands it back (see hypre_matrix_utils.hpp)
+        // Host view of C_nm (setup only; see hypre_matrix_utils.hpp)
         C_nm->HostRead();
         hypre_ParCSRMatrix* h = *C_nm;
         const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(h);
@@ -245,7 +234,6 @@ void CondensedSaddlePointSolver::Setup() {
                     "Periodic condensation: " << bad
                                               << " constraint rows without a positive diagonal "
                                                  "D_ii on their non-mortar DOF");
-        C_nm->HypreRead();
     }
 
     // L = I + D_nm^{-1} C_nm (C_nm = -D_nm (I - L)), nilpotent once the round-off is dropped
@@ -265,7 +253,7 @@ void CondensedSaddlePointSolver::Setup() {
     std::unique_ptr<mfem::HypreParMatrix> series(mfem::Add(1.0, *I_lambda, 1.0, *L));
     std::unique_ptr<mfem::HypreParMatrix> power(mfem::ParMult(L.get(), L.get(), true));
     m_series_length = 1;
-    while (HostFrobeniusNorm(*power) > 0.0) {
+    while (power->FNorm() > 0.0) {
         m_series_length++;
         MFEM_VERIFY(
             m_series_length <= MAX_SERIES_LENGTH,
@@ -275,7 +263,7 @@ void CondensedSaddlePointSolver::Setup() {
         series.reset(mfem::Add(1.0, *series, 1.0, *power));
         power.reset(mfem::ParMult(L.get(), power.get(), true));
     }
-    if (HostFrobeniusNorm(*L) == 0.0) {
+    if (L->FNorm() == 0.0) {
         m_series_length = 0;
     }
 
@@ -412,8 +400,7 @@ void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
     }
     // Some non-mortar row had no diagonal entry: add the non-mortar block as a matrix. The rows
     // that did have one already hold Delta, so the block only carries the missing ones. This
-    // path is not expected in practice and runs on the host: HostRead() also tells hypre the
-    // matrix lives there, and HypreRead() hands it back (see hypre_matrix_utils.hpp).
+    // path is not expected in practice and runs on the host (see hypre_matrix_utils.hpp).
     mfem::Vector missing_delta(m_nonmortar_diag.Size());
     {
         A.HostRead();
@@ -434,7 +421,6 @@ void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
             }
             m_h[i] = found ? 0.0 : delta[i];
         }
-        A.HypreRead();
     }
     std::unique_ptr<mfem::HypreParMatrix> D = DiagonalMatrix(
         A.GetComm(), missing_delta, A.RowPart(), A.GetGlobalNumRows());

@@ -152,9 +152,6 @@ public:
                 t[shift * n + i] = value;
             }
         }
-        // HostRead() also tells hypre the matrix lives on the host: hand it back, or a GPU build
-        // of hypre runs the next product on the host with device vectors
-        m_K_e->HypreRead();
         return m_node_blocks;
     }
 
@@ -749,27 +746,7 @@ TEST(PeriodicPatchPreconditioner, DefiningIdentities) {
     mfem::HypreParMatrix CtD(*Ct);
     CtD.ScaleRows(d);
     std::unique_ptr<mfem::HypreParMatrix> S(mfem::ParMult(&C_e, &CtD, true));
-    // HypreParMatrix::GetDiag(Vector&) takes the first entry of each row, and a product on a GPU
-    // build of hypre does not put the diagonal first: search each row (on the host; HostRead()
-    // also tells hypre the matrix lives there, HypreRead() hands it back)
-    {
-        S->HostRead();
-        const hypre_CSRMatrix* S_diag = hypre_ParCSRMatrixDiag(
-            static_cast<hypre_ParCSRMatrix*>(*S));
-        const HYPRE_Int* I = hypre_CSRMatrixI(S_diag);
-        const HYPRE_Int* J = hypre_CSRMatrixJ(S_diag);
-        const double* data = hypre_CSRMatrixData(S_diag);
-        double* s_h = inv_s.HostWrite();
-        for (int i = 0; i < num_l; i++) {
-            s_h[i] = 0.0;
-            for (HYPRE_Int k = I[i]; k < I[i + 1]; k++) {
-                if (J[k] == i) {
-                    s_h[i] = data[k];
-                }
-            }
-        }
-        S->HypreRead();
-    }
+    S->GetDiag(inv_s);
     {
         double* s_h = inv_s.HostReadWrite();
         for (int i = 0; i < num_l; i++) {
