@@ -2919,9 +2919,10 @@ products exchange only the box-surface values that cross ranks, like a product w
 ## §14.8 Rigid-mode coarse correction of the condensed solve
 
 **The picture.** A non-periodic sample under the usual symmetry BCs is held against rigid motion
-by whole faces. A periodic box is held only by its pinned corners (§12): in a component that is
-not periodic, a translation or a rotation costs only the energy of the few pinned nodes. Those
-rigid body modes are near-null modes of the condensed matrix $A = Z^TK_eZ + \Pi_{\mathcal N}\Delta$.
+by whole faces. A periodic box is held only by its pinned corners (the pinning rules of §12.3):
+in a component that is not periodic, a translation or a rotation costs only the energy of the few
+pinned nodes. Those rigid body modes are near-null modes of the condensed matrix
+$A = Z^TK_eZ + \Pi_{\mathcal N}\Delta$.
 A point-wise preconditioner (Jacobi, block Jacobi) cannot represent a mode that spans the whole
 box, and AMG represents it only approximately, so the Krylov solver spends a large share of its
 iterations on a handful of modes. With periodicity in z only (uniaxial z loading, x and y free),
@@ -2930,26 +2931,41 @@ correction.
 
 **The correction.** With the columns of $T$ the six rigid body modes (three translations, three
 rotations about axes through the centroid), restricted to the DOFs the solve changes (not the
-non-mortar DOFs, where $w=0$, and not the essential ones) and normalized, the preconditioner $B$
-(AMG, Jacobi or block Jacobi) is replaced by the balanced form
+non-mortar DOFs, where $w=0$, and not the essential ones) and orthonormalized, the
+preconditioner $B$ (AMG, Jacobi or block Jacobi) is replaced by the balanced form
 $$
-M = P + (I - PA)\,B\,(I - AP),\qquad P = T\,(T^TAT)^{+}\,T^T .
+M = P + (I - PA)\,B\,(I - AP),\qquad P = T\,(T^TAT)^{-1}\,T^T .
 \tag{14.8a}
 $$
-$P A$ is the $A$-orthogonal projection on $\operatorname{span}T$, so $M$ solves the problem exactly
-on that span and leaves $B$ to the $A$-orthogonal complement. For symmetric positive definite
+In words: $P r$ is the rigid motion that best fits the error of the residual $r$ in the energy
+norm. $M$ first solves exactly for that rigid part, then lets $B$ handle the remainder. (Formally,
+$PA$ is the $A$-orthogonal projection on $\operatorname{span}T$.) For symmetric positive definite
 $A$ and $B$, $M$ is symmetric positive definite, and the effective condition number of $MA$ is
-not larger than that of $BA$ (Tang, Nabben, Vuik & Erlangga 2009): the correction cannot make the
-iteration worse. The
-pseudo-inverse drops directions of $\operatorname{span}T$ without energy (eigenvalues of the
-normalized $T^TAT$ below $10^{-12}$ of the largest). $AT$ is computed once per operator (every
-Newton iteration, from the current tangent), so an application costs one application of $B$,
-updates with the $2k$ stored vectors and two global reductions of $k\le 6$ values; no extra
-product with $A$.
+not larger than that of $BA$ (Tang, Nabben, Vuik & Erlangga 2009, who compare the balanced form
+with deflation, for which Nabben & Vuik 2004 proved the bound): the correction cannot make the
+iteration worse. $T$ is
+orthonormalized once, when the constraint changes; a mode the selection removes (a zero column)
+or one that depends on the others is dropped there, so $T^TAT$ is symmetric positive definite
+($A$ is positive definite on the DOFs $T$ uses: the pins remove the rigid motions) and is
+inverted by LU. $AT$ is computed once per operator (every Newton iteration, from the current
+tangent), so an application costs one application of $B$, updates with the $2k$ stored vectors
+and two global reductions of $k\le 6$ values; no extra product with $A$. The application uses
+$T^TA = (AT)^T$: with a non-symmetric tangent (GMRES on the saddle point) $M$ is still a valid
+preconditioner, but no longer exact on $\operatorname{span}T$.
+
+**Cost at scale.** The two reductions come on top of the two or three of CG per iteration, and
+the $2k+1$ stored velocity-sized vectors sit on every rank, also on ranks without periodic
+boundary (about $13\times 8$ bytes per velocity DOF, about 1% of an EA run's memory). These are
+the recorded exceptions to the rules of §7 of the implementation plan. For a linear $B$ (Jacobi,
+a fixed AMG cycle) an algebraically identical form with one fused reduction exists, at the price
+of $k$ more stored vectors and $k$ more applications of $B$ per operator; it is kept for the
+scaling study.
 
 **Saddle-point formulation.** The velocity-block preconditioner of §14.2 is wrapped the same way,
-with $A = K_\gamma$ and the modes on all non-essential velocity DOFs: a rigid motion satisfies the
-homogeneous constraint, so the augmentation leaves it near-null.
+with $A = K_\gamma$ and the modes on all non-essential velocity DOFs. Translations satisfy the
+homogeneous constraint, so the augmentation leaves them near-null. Rotations satisfy it only in
+the components the mask leaves free (§12.3); in the others they carry energy, and the correction
+treats them like any other coarse direction.
 
 **Not the AMG rigid-body option of §14.4.** That option builds AMG's interpolation from the
 modes, frozen at setup, and hurt the Newton iteration once plastic flow starts. Here AMG is
@@ -2962,8 +2978,9 @@ EA with Jacobi went from 1554 to 538 CG iterations per solve (the symmetry-BC ru
 full-assembly AMG run from 60 to 50. The three translations alone gave 770 per solve with Jacobi,
 so the rotations matter too.
 
-> **Sources.** Deflated and balanced preconditioners: Nicolaides (1987); Mandel (1993); the
-> comparison of Tang, Nabben, Vuik & Erlangga (2009) shows the balanced form is the robust one.
+> **Sources.** Deflated and balanced preconditioners: Nicolaides (1987); Mandel (1993); deflation
+> compared with coarse-grid correction: Nabben & Vuik (2004); the comparison of Tang, Nabben, Vuik
+> & Erlangga (2009) shows the balanced form is the robust one.
 
 ## §14.9 The trust-region solver on the condensed residual
 
@@ -2973,7 +2990,8 @@ step lengths against a radius. On $r=[r_v;\,r_\lambda]$ the first block is a for
 constraint violation (a velocity times an area): their ratio changes with the length unit, the
 stiffness and the element size (§14.5), so the accepted steps would too.
 
-**The merit on the constraint manifold.** The condensation of §14.7 gives the merit without that
+**The merit on the velocities that satisfy the constraint.** (The merit is the quantity the trust
+region tries to reduce, $\tfrac12\|r\|^2$.) The condensation of §14.7 gives it without that
 mixture. With $v_p$ feasible ($C v_p = g$) and $v = v_p + Zw$, every $w$ is feasible, since
 $C_e Z = 0$ (and $Z$ leaves the essential DOFs, which carry the corner values of $g$, unchanged).
 Because $Z^T C_e^T = 0$, the multipliers drop out of the projected force residual:
@@ -3012,6 +3030,10 @@ transpose $x\cdot(Jy) = y\cdot(J^Tx)$ of (14.9a), the Newton answer and multipli
 z-only periodicity with assembled and matrix-free tangents, and the same iteration count for a box
 1000 times larger. The `*_trdog` regression decks reach the Newton references to the Newton
 tolerance.
+
+> **Sources.** Trust-region methods and the dogleg step: Nocedal & Wright (2006), ch. 4; trust
+> regions for nonlinear equations with the merit $\tfrac12\|r\|^2$: ch. 11. ExaConstit's solver
+> and its radius control are documented in `src/solvers/trust_region_solver.hpp`.
 
 ---
 
@@ -3461,6 +3483,13 @@ surveyed in §14.6 (those entries are included even though they are not used inl
 - Mandel, J. (1993). Balancing domain decomposition. *Communications in Numerical Methods in
   Engineering* 9(3), 233–241. DOI 10.1002/cnm.1640090307. — The balanced coarse correction
   (14.8a).
+- Nabben, R. & Vuik, C. (2004). A comparison of deflation and coarse grid correction applied
+  to porous media flow. *SIAM Journal on Numerical Analysis* 42(4), 1631–1647. DOI
+  10.1137/S0036142903430451. — Deflation is never worse than the one-level preconditioner
+  (§14.8).
+- Nocedal, J. & Wright, S. J. (2006). *Numerical Optimization* (2nd ed.). Springer. DOI
+  10.1007/978-0-387-40065-5. — Trust regions and the dogleg step (ch. 4), nonlinear equations
+  (ch. 11) (§14.9).
 - Tang, J. M., Nabben, R., Vuik, C. & Erlangga, Y. A. (2009). Comparison of two-level
   preconditioners derived from deflation, domain decomposition and multigrid methods.
   *Journal of Scientific Computing* 39(3), 340–370. DOI 10.1007/s10915-009-9272-6. — Shows the
