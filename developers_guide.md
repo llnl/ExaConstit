@@ -797,18 +797,23 @@ registered it; the only exception is `tangent_stiffness`, which is recomputed be
 
 **Nodal data is not automatic.** Only the reference and current coordinates and the velocity
 are saved; the other SimulationState grid functions are derived from them after a restart. A
-new grid function or solution vector that carries history (an additional primal variable,
-Lagrange multipliers, and so on) must be added explicitly to `WriteNodalFields()` and to the
-binding in `BindFieldsAndQuadratureFunctions()`, with a check that the rebuilt space has the
-same size. Store true DOFs where possible.
+new grid function of a SimulationState-owned space that carries history (an additional primal
+variable, for example), whose size the restarted run knows before `RestoreFromCheckpoint()`,
+must be added explicitly to `WriteNodalFields()` and to the binding in
+`BindFieldsAndQuadratureFunctions()`, with a check that the rebuilt space has the same size.
+Store true DOFs where possible.
 
-**Solver state outside SimulationState** (vectors a solver owns, such as the periodic BC
-multipliers in `SystemDriver`) goes through `SimulationState::SetSolverCheckpointVector()`:
-the owner hands over its values with one key per value after every converged step, and on a
-restart takes them back with `GetRestoredSolverCheckpointVector()` once its own layout is
-rebuilt, mapping them by key (see `SystemDriver::RestoreSolverState()`). Keys must identify
-each entry independently of how the owner orders them, and the owner must abort if they do not
-match its rebuilt layout.
+**Solver state outside SimulationState** (vectors a solver owns whose layout exists only after
+the solver's setup or the boundary condition replay, such as the periodic BC multipliers in
+`SystemDriver`) goes through `SimulationState::SetSolverCheckpointVector()` instead: the owner
+hands over its values with one key per value after every converged step, and on a restart
+takes them back with `GetRestoredSolverCheckpointVector()` once its own layout is rebuilt,
+mapping them by key (see `SystemDriver::RestoreSolverState()`). Every rank must set the vector,
+with zero entries if it has none, so every rank file holds the same names. Keys must identify
+each entry independently of how the owner orders them, and the owner must abort on every rank
+if they do not match its rebuilt layout. The doxygen of `SystemDriver::RestoreSolverState()`
+lists the periodic solver state that carries between steps and why the rest needs no
+checkpoint.
 
 **Only the volume mesh is saved.** Submeshes, surface meshes and other topologies built on top
 of it must be rebuilt in the restarted run from the restored mesh, which is identical to the

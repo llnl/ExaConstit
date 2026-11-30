@@ -88,9 +88,12 @@ changed histogram bins keep the old `bin_edges`.
 - material properties, with a warning; the continuation uses its own values.
 
 **Boundary conditions** for the steps already completed must stay the same; later entries of
-the schedule may change. With periodic BCs this is checked for the `[[BCs.periodic_bcs]]`
-entries: the constraint rows of the restart step must be those the checkpointed run had, or
-the restart aborts. **Ignored on restart:** `ref_ser`, `ref_par` and the mesh file and
+the schedule may change. With periodic BCs this is checked: the restart aborts if the periodic
+boundary conditions at the restart step tie different face nodes or velocity components than
+in the checkpointed run. `[[BCs.periodic_bcs]]`, `velocity_bcs` on non-periodic faces, the
+steps at which they change (`update_steps` / `time_info`) and `Mesh.periodic_tolerance` must
+stay as they were up to the restart step. A checkpoint of a periodic run cannot be restarted
+without periodicity, nor a non-periodic one with it. **Ignored on restart:** `ref_ser`, `ref_par` and the mesh file and
 auto-mesh settings, since the mesh comes from the checkpoint.
 
 ## How it works
@@ -148,10 +151,14 @@ take part in every collective step.
 `SimulationState::AddQuadratureFunction()` is checkpointed automatically, including data a new
 material model registers. Nodal data is not: only the coordinates and velocity are saved, and
 a new grid function or solution vector has to be added to the checkpoint explicitly. Solution
-data a solver keeps outside `SimulationState` (the periodic BC multipliers) is handed to the
-checkpoint with `SimulationState::SetSolverCheckpointVector()` after every converged step, keyed
-so its owner can map it back onto its own layout after the restart
-(`GetRestoredSolverCheckpointVector()`). Only the volume mesh is saved; submeshes and other
+data a solver keeps outside `SimulationState` is handed to the checkpoint with
+`SimulationState::SetSolverCheckpointVector()` after every converged step, keyed so its owner
+can map it back onto its own layout after the restart (`GetRestoredSolverCheckpointVector()`).
+Today that is the periodic constraint multipliers: the tractions that tie opposite faces
+together. Each step's Newton solve and the warm start of a boundary condition change start from
+them. Everything else a periodic run carries from one step to the next (the macroscopic
+deformation gradient, the constraint, the solver setups) is rebuilt from the restored state;
+the doxygen of `SystemDriver::RestoreSolverState()` lists it. Only the volume mesh is saved; submeshes and other
 topologies must be rebuilt from it. The developer's guide section "Keeping New State
 Restartable" lists the rules.
 
@@ -173,7 +180,7 @@ Each rank file holds:
 | `qspaces/` | validation data for every quadrature space |
 | `qfuncs/` | every quadrature function except the tangent stiffness (recomputed before use); an end-of-step function identical to its beginning-of-step partner is stored as `copy_of` instead of repeating its values |
 | `materials/` | each region's material name, model type, state variable count and properties |
-| `solver_vectors/` | solver state held outside `SimulationState`: with periodic BCs, the constraint multipliers of the last step and the multiplier true DOF of each of the rank's constraint rows (absent without such state) |
+| `solver_vectors/` | solver state held outside `SimulationState`: with periodic BCs, the periodic constraint multipliers of the last step and, per value, the rank-local index of its node and component, used to check that the restarted run ties the same DOFs (absent without such state) |
 
 Two diagnostic tools are built alongside the tests: `inspect_restart_rank_file` lists how each
 quadrature function is stored in a rank file, and `compare_restart_checkpoints` compares two
@@ -195,6 +202,15 @@ The restart tests are built when ExaConstit is configured with Axom and tests ar
   on a 6³ mesh: periodic BCs that change from fully periodic to periodic in x and y only
   mid-run. Chained runs and restarts from checkpoints before and after the change must equal
   the uninterrupted run bitwise, multipliers included.
+- `test_restart_periodic_{saddle_ea,trdog_pa,amgf}_np2`: the same case with the saddle-point
+  formulation and element assembly, the trust-region solver and partial assembly, and (MFEM
+  with SuperLU_DIST) the saddle-point formulation with the AMGF preconditioner.
+- `test_restart_periodic_retry_np2`: periodic BCs with a step that fails, is retried and is
+  finished in sub-steps; restarts from the checkpoint before it and from the one written right
+  after its sub-steps must equal the uninterrupted run bitwise.
+- `test_restart_periodic_refusals_np2`: restarts that must abort with their message: periodic
+  BCs from a checkpoint without them, no periodic BCs from a periodic checkpoint, and a
+  `[[BCs.periodic_bcs]]` entry of the completed steps that changed.
 
 No test uses more MPI ranks than the machine has cores: rank counts above
 `EXACONSTIT_TEST_MAX_MPI_TASKS` (default: the physical core count detected at configure time,
