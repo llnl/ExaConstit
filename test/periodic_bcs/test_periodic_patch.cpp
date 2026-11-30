@@ -180,7 +180,12 @@ struct PatchResult {
     double recovered_constraint_res = -1.0;
     /// Trust region only: |x . (J y) - y . (J^T x)| / |x . (J y)| of the condensed Jacobian
     double transpose_error = -1.0;
+    /// Trust region only: ||J y - J^T y|| / ||J y|| of the same condensed Jacobian (> 0, so the
+    /// transpose check above is not vacuous)
+    double transpose_asymmetry = -1.0;
     int nonlinear_iterations = 0;
+    /// Rigid body modes of the coarse correction in the solve (§14.8)
+    int rigid_modes = -1;
 };
 
 /// The 4^3 patch RVE: mesh, order-p vector H1 space (byNODES) and reference coordinates
@@ -362,7 +367,7 @@ PatchResult RunPatch(mfem::Element::Type type,
             };
         }
         linear = std::make_unique<CondensedSaddlePointSolver>(
-            constraints, krylov, tangent, node_blocks, false);
+            constraints, krylov, tangent, node_blocks);
         linear->SetMaxIter(3000);
         if (std::getenv("PERIODIC_PATCH_VERBOSE")) {
             krylov->SetPrintLevel(mfem::IterativeSolver::PrintLevel().Summary());
@@ -502,6 +507,14 @@ PatchResult RunPatch(mfem::Element::Type type,
     }
 
     result.krylov_iterations = linear->GetNumIterations();
+    if (auto* condensed_solver = dynamic_cast<CondensedSaddlePointSolver*>(linear.get())) {
+        result.rigid_modes = condensed_solver->NumRigidModes();
+    } else if (prec) {
+        result.rigid_modes = prec->NumRigidModes();
+    }
+    // The correction is active in every formulation (an empty T would leave B alone and change
+    // only the iteration count, which no answer check sees): all six modes on these masks
+    EXPECT_EQ(result.rigid_modes, 6);
     {
         mfem::Vector lambda(constraints.NumRows());
         lambda.UseDevice(true);
@@ -1110,8 +1123,7 @@ TEST(PeriodicCondensation, BlockJacobiBlocksAreExactOnMatchingFaces) {
                 nullptr,
                 [&]() -> const mfem::Vector& {
                     return elastic.NodeBlocks(by_vdim);
-                },
-                by_vdim);
+                });
             mfem::Vector x(op.Height());
             x = 0.0;
             solver.SetOperator(op.GetGradient(x));

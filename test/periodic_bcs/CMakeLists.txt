@@ -30,12 +30,21 @@ blt_add_test(NAME          test_plane_element_map
              NUM_MPI_TASKS 1)
 
 # Rigid-mode coarse correction of the condensed solve: symmetry, exactness on the modes, fewer CG
-# iterations to the same solution, independence of length unit and DOF ordering (suite
-# RigidModeCorrection; serial elastic cube pinned at three points)
+# iterations to the same solution, independence of length unit and DOF ordering, dropped modes
+# (suite RigidModeCorrection; serial elastic cube pinned at three points)
 exaconstit_add_test_sources(test_rigid_mode_correction.cpp)
 blt_add_test(NAME          test_rigid_mode_correction
              COMMAND       exaconstit_tests --gtest_filter=RigidModeCorrection.*
              NUM_MPI_TASKS 1)
+# The same in parallel on a ParMesh: symmetry and exactness with global reductions, and the
+# iterations of the serial solve (suite RigidModeCorrectionParallel)
+foreach(_np 1 2 4)
+    if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+        blt_add_test(NAME          test_rigid_mode_correction_parallel_np${_np}
+                     COMMAND       exaconstit_tests --gtest_filter=RigidModeCorrectionParallel.*
+                     NUM_MPI_TASKS ${_np})
+    endif()
+endforeach()
 
 # SparseExchange, the NBX message exchange of the setup rendezvous (suite SparseExchange)
 exaconstit_add_test_sources(test_sparse_exchange.cpp)

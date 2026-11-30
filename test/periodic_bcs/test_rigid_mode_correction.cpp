@@ -8,7 +8,11 @@
  * - M is exact on the span of the modes: M (A t) = t;
  * - CG with M needs far fewer iterations than with B, to the same solution;
  * - the iteration count and the number of kept modes do not depend on the length unit or on the
- *   DOF ordering.
+ *   DOF ordering;
+ * - modes the selection removes are dropped, and M stays symmetric and exact on the kept ones;
+ * - in parallel (suite RigidModeCorrectionParallel, 1, 2 and 4 ranks, a ParMesh and a
+ *   HypreParMatrix), M is symmetric and exact on the modes, and CG needs the iterations of the
+ *   serial solve of the same problem.
  */
 #include <cmath>
 
@@ -197,6 +201,191 @@ TEST(RigidModeCorrection, LengthUnitAndOrderingDoNotMatter) {
             EXPECT_NEAR(r.iterations, reference, 2) << "unit " << unit << " ordering " << ordering;
         }
     }
+}
+
+// Select only the z components: the x and y translations and the rotation about z vanish and are
+// dropped; the z translation and the z parts of the x and y rotations stay. The last vanished
+// mode is replaced by a combination of two kept ones, which the Gram-Schmidt pass must drop too
+// (a non-zero mode that keeps nothing of its norm once projected off the kept ones)
+TEST(RigidModeCorrection, DropsModesTheSelectionRemoves) {
+    PinnedCube s = MakeCube(1.0, mfem::Ordering::byNODES);
+    const int n = s.A.Height(), nv = n / 3;
+    for (int i = 0; i < 2 * nv; i++) {
+        s.select(i) = 0.0; // byNODES: x then y then z components
+    }
+    auto modes = RigidModeCorrection::RigidBodyModes(s.coords, s.select, false, MPI_COMM_SELF);
+    std::vector<int> kept, vanished;
+    for (int k = 0; k < static_cast<int>(modes.size()); k++) {
+        (modes[k].Normlinf() == 0.0 ? vanished : kept).push_back(k);
+    }
+    ASSERT_EQ(kept.size(), 3u);
+    ASSERT_EQ(vanished.size(), 3u);
+    ASSERT_GT(vanished.back(), kept[1]); // processed after the two it combines
+    modes[vanished.back()] = modes[kept[0]];
+    modes[vanished.back()].Add(-2.0, modes[kept[1]]);
+    const std::vector<mfem::Vector> modes_copy = modes;
+    Jacobi jacobi(s.diag);
+    RigidModeCorrection M(MPI_COMM_SELF, std::move(modes));
+    M.SetPreconditioner(jacobi);
+    M.SetOperator(s.A);
+    EXPECT_EQ(M.NumKeptModes(), 3);
+    mfem::Vector x(n), y(n), Mx(n), My(n);
+    for (int i = 0; i < n; i++) {
+        x(i) = std::cos(0.3 * i);
+        y(i) = std::sin(0.7 * i + 0.2);
+    }
+    M.Mult(x, Mx);
+    M.Mult(y, My);
+    EXPECT_NEAR(x * My, y * Mx, 1e-12 * std::abs(x * My));
+    int nonzero = 0;
+    for (const mfem::Vector& t : modes_copy) {
+        if (t.Normlinf() == 0.0) {
+            continue;
+        }
+        nonzero++;
+        mfem::Vector At(n), MAt(n);
+        s.A.Mult(t, At);
+        M.Mult(At, MAt);
+        MAt -= t;
+        EXPECT_LT(MAt.Normlinf(), 1e-10 * t.Normlinf());
+    }
+    EXPECT_EQ(nonzero, 4); // three kept modes and their combination, exact on the kept span
+}
+
+/// Smooth right-hand side from the coordinates, the same function in the serial and parallel runs
+double SmoothLoad(const double* p, int c) {
+    return std::sin(1.0 + 3.0 * p[0] + 5.0 * p[1] + 7.0 * p[2] + c);
+}
+
+/// Pinned at the origin (all), at (1, 0, 0) in y and z and at (0, 1, 0) in z, as MakeCube
+bool Pinned(const double* p, int c) {
+    const bool origin = std::abs(p[0]) + std::abs(p[1]) + std::abs(p[2]) < 1e-12;
+    const bool x_end = std::abs(p[0] - 1.0) + std::abs(p[1]) + std::abs(p[2]) < 1e-12;
+    const bool y_end = std::abs(p[0]) + std::abs(p[1] - 1.0) + std::abs(p[2]) < 1e-12;
+    return origin || (x_end && c > 0) || (y_end && c == 2);
+}
+
+/// y = D^-1 x on a parallel diagonal
+class ParJacobi : public mfem::Solver {
+public:
+    explicit ParJacobi(const mfem::Vector& d) : mfem::Solver(d.Size()), m_d(d) {}
+    void SetOperator(const mfem::Operator&) override {}
+    void Mult(const mfem::Vector& x, mfem::Vector& y) const override {
+        y.SetSize(x.Size());
+        for (int i = 0; i < x.Size(); i++) {
+            y(i) = x(i) / m_d(i);
+        }
+    }
+
+private:
+    const mfem::Vector& m_d;
+};
+
+TEST(RigidModeCorrectionParallel, MatchesTheSerialSolve) {
+    // Serial reference: the 4^3 cube on every rank, alone
+    int serial_iterations = 0;
+    {
+        PinnedCube s = MakeCube(1.0, mfem::Ordering::byNODES);
+        const int n = s.A.Height(), nv = n / 3;
+        mfem::Vector b(n);
+        for (int v = 0; v < nv; v++) {
+            const double p[3] = {s.coords(v), s.coords(nv + v), s.coords(2 * nv + v)};
+            for (int c = 0; c < 3; c++) {
+                b(c * nv + v) = s.select(c * nv + v) * SmoothLoad(p, c);
+            }
+        }
+        Jacobi jacobi(s.diag);
+        RigidModeCorrection M(
+            MPI_COMM_SELF,
+            RigidModeCorrection::RigidBodyModes(s.coords, s.select, false, MPI_COMM_SELF));
+        M.SetPreconditioner(jacobi);
+        serial_iterations = SolveCg(s.A, M, b).iterations;
+    }
+
+    mfem::Mesh serial_mesh =
+        mfem::Mesh::MakeCartesian3D(4, 4, 4, mfem::Element::HEXAHEDRON, 1.0, 1.0, 1.0);
+    mfem::ParMesh mesh(MPI_COMM_WORLD, serial_mesh);
+    mfem::H1_FECollection fec(1, 3);
+    mfem::ParFiniteElementSpace fes(&mesh, &fec, 3, mfem::Ordering::byNODES);
+    mesh.SetNodalFESpace(&fes);
+    mfem::ParGridFunction X(&fes);
+    mesh.GetNodes(X);
+    mfem::Vector coords;
+    X.GetTrueDofs(coords);
+    const int n = fes.GetTrueVSize(), nv = n / 3;
+    mfem::Array<int> ess;
+    mfem::Vector select(n), b(n);
+    for (int v = 0; v < nv; v++) {
+        const double p[3] = {coords(v), coords(nv + v), coords(2 * nv + v)};
+        for (int c = 0; c < 3; c++) {
+            const bool pinned = Pinned(p, c);
+            if (pinned) {
+                ess.Append(c * nv + v);
+            }
+            select(c * nv + v) = pinned ? 0.0 : 1.0;
+            b(c * nv + v) = pinned ? 0.0 : SmoothLoad(p, c);
+        }
+    }
+    mfem::FunctionCoefficient lambda([](const mfem::Vector& x) {
+        return x(0) < 0.5 ? 1.0 : 10.0;
+    });
+    mfem::FunctionCoefficient mu([](const mfem::Vector& x) {
+        return x(1) < 0.5 ? 1.0 : 5.0;
+    });
+    mfem::ParBilinearForm form(&fes);
+    form.AddDomainIntegrator(new mfem::ElasticityIntegrator(lambda, mu));
+    form.Assemble();
+    form.Finalize();
+    mfem::HypreParMatrix A;
+    form.FormSystemMatrix(ess, A);
+    mfem::Vector diag;
+    A.GetDiag(diag);
+
+    auto modes = RigidModeCorrection::RigidBodyModes(coords, select, false, MPI_COMM_WORLD);
+    const std::vector<mfem::Vector> modes_copy = modes;
+    ParJacobi jacobi(diag);
+    RigidModeCorrection M(MPI_COMM_WORLD, std::move(modes));
+    M.SetPreconditioner(jacobi);
+    M.SetOperator(A);
+    EXPECT_EQ(M.NumKeptModes(), 6);
+
+    // Symmetry and exactness, with global inner products
+    mfem::Vector x(n), y(n), Mx(n), My(n);
+    for (int v = 0; v < nv; v++) {
+        const double p[3] = {coords(v), coords(nv + v), coords(2 * nv + v)};
+        for (int c = 0; c < 3; c++) {
+            x(c * nv + v) = std::cos(2.0 * p[0] - p[1] + 3.0 * p[2] + c);
+            y(c * nv + v) = std::sin(p[0] + 4.0 * p[1] - 2.0 * p[2] + 0.5 * c);
+        }
+    }
+    M.Mult(x, Mx);
+    M.Mult(y, My);
+    const double xMy = mfem::InnerProduct(MPI_COMM_WORLD, x, My);
+    EXPECT_NEAR(xMy, mfem::InnerProduct(MPI_COMM_WORLD, y, Mx), 1e-12 * std::abs(xMy));
+    for (const mfem::Vector& t : modes_copy) {
+        mfem::Vector At(n), MAt(n);
+        A.Mult(t, At);
+        M.Mult(At, MAt);
+        MAt -= t;
+        double err = MAt.Normlinf(), scale = t.Normlinf();
+        MPI_Allreduce(MPI_IN_PLACE, &err, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        MPI_Allreduce(MPI_IN_PLACE, &scale, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        EXPECT_LT(err, 1e-10 * scale);
+    }
+
+    mfem::CGSolver cg(MPI_COMM_WORLD);
+    cg.SetRelTol(1e-10);
+    cg.SetAbsTol(0.0);
+    cg.SetMaxIter(5000);
+    cg.SetPreconditioner(M);
+    cg.SetOperator(A);
+    mfem::Vector u(n);
+    u = 0.0;
+    cg.Mult(b, u);
+    EXPECT_TRUE(cg.GetConverged());
+    // The same problem as the serial one (Jacobi is point-wise, the modes and the load come from
+    // the coordinates), so the same iterations up to round-off
+    EXPECT_NEAR(cg.GetNumIterations(), serial_iterations, 2);
 }
 
 } // namespace

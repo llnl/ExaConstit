@@ -32,11 +32,10 @@ CondensedSaddlePointSolver::CondensedSaddlePointSolver(
     PeriodicConstraints& constraints,
     std::shared_ptr<mfem::IterativeSolver> krylov,
     std::shared_ptr<mfem::Solver> prec,
-    NodeBlocks node_blocks,
-    bool by_vdim)
+    NodeBlocks node_blocks)
     : mfem::IterativeSolver(constraints.GetJacobianBlock().GetComm()), m_constraints(constraints),
       m_krylov(std::move(krylov)), m_prec(std::move(prec)), m_node_blocks(std::move(node_blocks)),
-      m_by_vdim(by_vdim), m_A_operator(*this) {
+      m_by_vdim(constraints.VelocityByVDim()), m_A_operator(*this) {
     MFEM_VERIFY(m_krylov, "CondensedSaddlePointSolver needs a Krylov solver");
     m_condensed_blocks.UseDevice(true);
     for (mfem::Vector* v : {&m_nonmortar_mask,
@@ -275,10 +274,7 @@ void CondensedSaddlePointSolver::Setup() {
             });
         }
         select.SetSubVector(m_constraints.GetEssentialTrueDofs(), 0.0);
-        mfem::Vector coords;
-        m_constraints.GetReferenceCoordinates().GetTrueDofs(coords);
-        m_rigid = std::make_unique<RigidModeCorrection>(
-            GetComm(), RigidModeCorrection::RigidBodyModes(coords, select, m_by_vdim, GetComm()));
+        m_rigid = RigidModeCorrection::ForConstraints(m_constraints, select);
     }
     m_built = true;
 }

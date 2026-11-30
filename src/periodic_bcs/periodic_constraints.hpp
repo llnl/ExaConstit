@@ -196,6 +196,11 @@ public:
         return m_ref_coords;
     }
 
+    /// Velocity true DOFs ordered byVDIM (the space of the reference coordinates)
+    bool VelocityByVDim() const {
+        return m_ref_coords.ParFESpace()->GetOrdering() == mfem::Ordering::byVDIM;
+    }
+
 private:
     int m_num_rotation_pins = 0;
     /// Assemble C for m_mask and build every derived quantity (collective)

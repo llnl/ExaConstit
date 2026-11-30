@@ -112,6 +112,11 @@ public:
         return m_active_gamma;
     }
 
+    /// Rigid body modes the coarse correction (§14.8) kept, after SetOperator() (0 to 6)
+    int NumRigidModes() const {
+        return m_rigid ? m_rigid->NumKeptModes() : 0;
+    }
+
 private:
     PeriodicConstraints& m_constraints;
     std::shared_ptr<mfem::Solver> m_tangent_prec;

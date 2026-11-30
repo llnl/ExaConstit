@@ -528,8 +528,7 @@ void SystemDriver::SetupPeriodic() {
             *m_periodic,
             J_solver,
             full ? J_prec : nullptr,
-            node_blocks,
-            fe_space->GetOrdering() == mfem::Ordering::byVDIM);
+            node_blocks);
         m_periodic_condensed->SetDeferredGradient(deferred);
         m_periodic_condensed->SetRelTol(linear_solver.rel_tol);
         m_periodic_condensed->SetAbsTol(linear_solver.abs_tol);

@@ -38,23 +38,24 @@ void SaddlePointPreconditioner::UpdateConstraints() {
         v->UseDevice(true);
     }
     // Rigid body modes on the non-essential velocity DOFs around the velocity-block preconditioner
-    // (theory manual §14.8): the augmentation leaves them near-null, since a rigid motion
-    // satisfies the homogeneous constraint
-    mfem::Vector select(m_num_v);
-    select.UseDevice(true);
-    select = 1.0;
-    select.SetSubVector(m_constraints.GetEssentialTrueDofs(), 0.0);
-    mfem::Vector coords;
-    m_constraints.GetReferenceCoordinates().GetTrueDofs(coords);
-    const bool by_vdim = m_constraints.GetReferenceCoordinates().ParFESpace()->GetOrdering() ==
-                         mfem::Ordering::byVDIM;
-    m_rigid = std::make_unique<RigidModeCorrection>(
-        C.GetComm(), RigidModeCorrection::RigidBodyModes(coords, select, by_vdim, C.GetComm()));
-    m_rigid->SetPreconditioner(*m_tangent_prec);
+    // (theory manual §14.8). Translations satisfy the homogeneous constraint, so the augmentation
+    // leaves them near-null; rotations satisfy it only in the components the mask leaves free
+    // (§12.3), and carry energy in the others, where the correction treats them like any other
+    // coarse direction. Built at the next SetOperator(): the driver sets the essential DOFs
+    // (velocity_bcs) after construction.
+    m_rigid.reset();
 }
 
 void SaddlePointPreconditioner::SetOperator(const mfem::Operator& op) {
     CALI_CXX_MARK_SCOPE("periodic_saddle_prec_setup");
+    if (!m_rigid) {
+        mfem::Vector select(m_num_v);
+        select.UseDevice(true);
+        select = 1.0;
+        select.SetSubVector(m_constraints.GetEssentialTrueDofs(), 0.0);
+        m_rigid = RigidModeCorrection::ForConstraints(m_constraints, select);
+        m_rigid->SetPreconditioner(*m_tangent_prec);
+    }
     const auto* jacobian = dynamic_cast<const SaddlePointJacobian*>(&op);
     MFEM_VERIFY(
         jacobian != nullptr,

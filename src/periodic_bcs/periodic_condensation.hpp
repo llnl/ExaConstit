@@ -95,13 +95,14 @@ public:
      * @param prec        Full assembly: the preconditioner of the condensed matrix (any hypre
      *                    preconditioner). nullptr: EA / PA, Jacobi or block Jacobi.
      * @param node_blocks EA / PA block Jacobi: the node blocks of K_e (empty: point Jacobi)
-     * @param by_vdim     Velocity true DOFs ordered byVDIM (block Jacobi layout)
+     *
+     * The velocity DOF ordering (block Jacobi layout, rigid modes) is that of the constraints'
+     * velocity space (PeriodicConstraints::VelocityByVDim()).
      */
     CondensedSaddlePointSolver(PeriodicConstraints& constraints,
                                std::shared_ptr<mfem::IterativeSolver> krylov,
                                std::shared_ptr<mfem::Solver> prec,
-                               NodeBlocks node_blocks = {},
-                               bool by_vdim = false);
+                               NodeBlocks node_blocks = {});
 
     /// The constraint changed (mask, essential DOFs): rebuild at the next SetOperator()
     void UpdateConstraints();
@@ -142,6 +143,11 @@ public:
     /// diagonals) or the condensed diagonal (point Jacobi) the preconditioner was built from
     const mfem::Vector& GetCondensedBlocks() const {
         return m_condensed_blocks;
+    }
+
+    /// Rigid body modes the coarse correction (§14.8) kept, after Setup() (0 to 6)
+    int NumRigidModes() const {
+        return m_rigid ? m_rigid->NumKeptModes() : 0;
     }
 
     /// Number of terms of the series (14.7) beyond the identity (1 for full periodicity)
@@ -205,6 +211,7 @@ private:
     /// m_keep_mask[s] at (n, c): 1 if neither (n, c) nor (n, c + s) is a non-mortar DOF
     std::array<mfem::Vector, 3> m_keep_mask;
     NodeBlocks m_node_blocks;
+    /// Velocity true DOFs ordered byVDIM (from the constraints)
     bool m_by_vdim;
     /// The condensed node blocks (block Jacobi) or diagonal (Jacobi)
     mfem::Vector m_condensed_blocks;
