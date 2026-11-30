@@ -633,6 +633,13 @@ TimeStep TimeManagement::UpdateDeltaTime(const int nr_steps, const bool success)
         return TimeStep::SUBSTEP;
     }
 
+    // The sub-steps of a retried final step end at t_final: the run is finished, as after an
+    // ordinary final step (no further step is scheduled, the cycle is not advanced)
+    if (std::abs(time - time_final) <= std::abs(1e-3 * dt)) {
+        internal_tracker = TimeStep::FINISHED;
+        return TimeStep::FINISHED;
+    }
+
     prev_dt = dt;
     simulation_cycle++;
     // update our time based on the following logic

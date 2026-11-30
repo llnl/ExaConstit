@@ -560,10 +560,10 @@ void RestartCheckpoint::AbortIfAnyRankFailed(const char* stage) {
  * and either all ranks or no ranks enter the collective WriteCheckpoint().
  *
  * - IsCheckpointSafe(): the time manager is not in the middle of a retrial or sub-step
- *   sequence, whose counters are not checkpointed. With the current SystemDriver::Solve() this
- *   always holds after a converged step: retries loop inside Solve() until the step succeeds,
- *   AUTO stepping never sub-steps, and FIXED / CUSTOM stepping always report success. The
- *   guard keeps checkpoints correct if sub-stepping across driver iterations is ever added.
+ *   sequence, whose counters are not checkpointed. AUTO stepping retries inside
+ *   SystemDriver::Solve() and never sub-steps. A retried FIXED / CUSTOM step finishes in
+ *   sub-steps, one driver iteration each; a checkpoint that falls due during them is deferred to
+ *   the end of the sequence (the interval counts completed cycles).
  * - Counting cycles since the last checkpoint, rather than testing cycle % interval, keeps
  *   the interval correct after a restart from an arbitrary cycle and if a write is deferred.
  * - `completed_cycles <= m_last_written_cycles` prevents writing the same cycle twice, for

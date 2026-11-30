@@ -620,6 +620,9 @@ grain_file = "grains.txt"
     # so dt grows when a step converges in fewer than iter * dt_scale iterations
     # and shrinks when it takes more, while staying within [dt_min, dt_max]
     # A step that fails to converge is retried with dt * dt_scale, up to 4 times
+    # Every retry (all three time-step types) restarts from the last converged solution with
+    # this step's boundary values; on a step where the boundary conditions change
+    # (BCs.update_steps) it also repeats the initial-guess corrector at the smaller dt
     [Time.Auto]
         # Starting time step size
         # Smaller = more accurate but slower
@@ -646,6 +649,11 @@ grain_file = "grains.txt"
     
     # ===== Fixed Time Stepping =====
     # Same time step throughout simulation
+    # A step that fails to converge (Newton, or a failed material point solve) is retried
+    # with dt * 0.25, up to 4 times; once a retry converges, the rest of the step is done in
+    # sub-steps of that size (4 per cut), and the schedule then continues. A sub-step that
+    # fails stops the run (sub-steps are not cut again). Each sub-step is a driver step with
+    # its own output, while BCs.update_steps count schedule steps.
     [Time.Fixed]
         # Time step size (constant throughout)
         dt = 0.01
@@ -655,6 +663,8 @@ grain_file = "grains.txt"
     
     # ===== Custom Time Stepping =====
     # Full control over every time step
+    # A step that fails to converge is retried and sub-stepped as for [Time.Fixed]; the next
+    # step after its sub-steps is the next line of floc
     [Time.Custom]
         # Total number of time steps to take
         nsteps = 1000

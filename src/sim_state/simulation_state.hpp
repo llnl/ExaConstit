@@ -1347,6 +1347,14 @@ public:
         m_time_manager.PrintRetrialStats();
     }
 
+    /**
+     * @brief Print the sub-step plan of a retried fixed / custom step (the original dt, the
+     *        sub-step dt and the number of sub-steps). Delegates to TimeManagement.
+     */
+    void PrintSubStepTimeStats() const {
+        m_time_manager.PrintSubStepStats();
+    }
+
     // =========================================================================
     // CHECKPOINT / RESTART
     // =========================================================================

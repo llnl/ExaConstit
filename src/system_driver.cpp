@@ -180,7 +180,6 @@ bool is_expt_mono_flag(const std::shared_ptr<SimulationState> sim_state) {
 
 SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
     : class_device(sim_state->GetOptions().solvers.rtmodel),
-      auto_time(sim_state->GetOptions().time.time_type == TimeStepType::AUTO),
       vgrad_origin_flag(is_vgrad_option_flag(sim_state)),
       mono_def_flag(is_expt_mono_flag(sim_state)), m_sim_state(sim_state) {
     CALI_CXX_MARK_SCOPE("system_driver_init");
@@ -674,16 +673,20 @@ const mfem::Array<int>& SystemDriver::GetEssTDofList() {
 void SystemDriver::Solve() {
     mfem::Vector zero;
     auto x = m_sim_state->GetPrimalField();
-    // Periodic: the velocity at the start of the step holds this step's corner (and velocity_bcs)
-    // values; RestartCycle() restores the previous step's velocity, so a retry starts from this
-    // copy instead
-    mfem::Vector x_start;
+    // This step's boundary data: the essential values UpdateVelocity() set (with periodic BCs the
+    // pinned corners and the velocity_bcs DOFs). A retry restarts from the last converged
+    // solution (RestartCycle()), which holds the previous step's boundary values, so they are put
+    // back; and a boundary condition change step repeats its corrector (SolveInit()) at the
+    // retry's dt, since the corrector depends on dt.
+    const mfem::Array<int>& ess_tdofs = mech_operator->GetEssentialTrueDofs();
+    mfem::Vector ess_values;
+    ess_values.UseDevice(true);
+    x->GetSubVector(ess_tdofs, ess_values);
+    const bool corrector_step = m_corrector_step;
+    m_corrector_step = false;
     if (m_periodic) {
         m_lambda_start = m_lambda;
         UpdatePeriodicRightHandSide();
-        x_start.SetSize(x->Size());
-        x_start.UseDevice(true);
-        x_start = *x;
     }
     // One Newton solve. With periodic BCs the unknowns are [v; lambda]; every attempt of the step
     // (also a retried, smaller time step) starts from the multipliers of the start of the step.
@@ -716,62 +719,62 @@ void SystemDriver::Solve() {
         CopyFromBlock(xb, 0, *x);
         CopyFromBlock(xb, offsets[1], m_lambda);
     };
-    // Global convergence status across all ranks
-    bool converged = false;
-    if (auto_time) {
-        // This would only happen on the last time step
-        const auto x_prev = m_sim_state->GetPrimalFieldPrev();
-        // Vector xprev(x); xprev.UseDevice(true);
-        // We provide an initial guess for what our current coordinates will look like
-        // based on what our last time steps solution was for our velocity field.
-        // The end nodes are updated before the 1st step of the solution here so we're good.
+    // One attempt: Newton from the start of the step. A material model that throws (a failed
+    // material point solve) or a Newton solve that does not converge is a failed attempt on
+    // every rank.
+    auto attempt = [&]() {
         bool succeed_t = false;
-        bool succeed = false;
         try {
             run_newton();
             succeed_t = newton_solver->GetConverged();
         } catch (const std::exception& exc) {
-            // catch anything thrown within try block that derives from std::exception
             MFEM_WARNING_0(exc.what());
             succeed_t = false;
         } catch (...) {
-            MFEM_WARNING_0("An unknown exception was thrown in Krylov solver step");
+            MFEM_WARNING_0("An unknown exception was thrown in the Newton solve");
             succeed_t = false;
         }
+        bool succeed = false;
         MPI_Allreduce(&succeed_t, &succeed, 1, MPI_C_BOOL, MPI_LAND, MPI_COMM_WORLD);
-        TimeStep state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), succeed);
-        if (!succeed) {
-            while (state == TimeStep::RETRIAL) {
-                MFEM_WARNING_0("Solution did not converge decreasing dt by input scale factor");
-                if (m_sim_state->GetMPIID() == 0) {
-                    m_sim_state->PrintRetrialTimeStats();
-                }
-                m_sim_state->RestartCycle();
-                if (m_periodic) {
-                    *x = x_start;
-                }
-                try {
-                    run_newton();
-                    succeed_t = newton_solver->GetConverged();
-                } catch (...) {
-                    succeed_t = false;
-                }
-                MPI_Allreduce(&succeed_t, &succeed, 1, MPI_C_BOOL, MPI_LAND, MPI_COMM_WORLD);
-                state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), succeed);
-            } // Do final converge check outside of this while loop
-            if (state == TimeStep::FAILED) {
-                MFEM_WARNING_0("Solution did not converge and the minimum dt or maximum number "
-                               "of retries has been reached");
+        return succeed;
+    };
+    // A failed step is retried with dt scaled down (TimeManagement::UpdateDeltaTime()) for every
+    // time-step type: [Time.Auto] then carries on from the smaller dt, while fixed and custom
+    // steps finish the user's step with substeps of that size before returning to the schedule.
+    bool converged = attempt();
+    TimeStep state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), converged);
+    const bool retried = !converged;
+    while (!converged && state == TimeStep::RETRIAL) {
+        MFEM_WARNING_0("Solution did not converge: retrying the step with dt scaled down (fixed and "
+                       "custom time steps then finish the step with sub-steps of that size)");
+        if (m_sim_state->GetMPIID() == 0) {
+            m_sim_state->PrintRetrialTimeStats();
+        }
+        m_sim_state->RestartCycle();
+        x->SetSubVector(ess_tdofs, ess_values);
+        if (corrector_step) {
+            if (m_periodic) {
+                m_lambda = m_lambda_before_corrector;
+            }
+            SolveInit();
+            m_corrector_step = false;
+            // as UpdateVelocity() after the corrector in the driver loop
+            x->SetSubVector(ess_tdofs, ess_values);
+            if (m_periodic) {
+                m_lambda_start = m_lambda;
             }
         }
-        converged = succeed;
-    } else {
-        // We provide an initial guess for what our current coordinates will look like
-        // based on what our last time steps solution was for our velocity field.
-        // The end nodes are updated before the 1st step of the solution here so we're good.
-        run_newton();
-        m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), true);
-        converged = newton_solver->GetConverged();
+        converged = attempt();
+        state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), converged);
+    }
+    // A retry of a fixed / custom step that converged starts its sub-steps
+    if (retried && converged && state == TimeStep::SUBSTEP && m_sim_state->GetMPIID() == 0) {
+        m_sim_state->PrintSubStepTimeStats();
+    }
+    if (!converged) {
+        MFEM_WARNING_0("Solution did not converge: the minimum dt or the maximum number of "
+                       "retries was reached, or a sub-step of a retried step failed (sub-steps "
+                       "are not retried again)");
     }
 
     // Just gotta be safe incase something in the solver wasn't playing nice and didn't swap things
@@ -788,6 +791,10 @@ void SystemDriver::Solve() {
 // It was found that for large meshes a ramp up to our desired applied BC might
 // be needed.
 void SystemDriver::SolveInit() const {
+    m_corrector_step = true;
+    if (m_periodic) {
+        m_lambda_before_corrector = m_lambda;
+    }
     const auto x = m_sim_state->GetPrimalField();
     const auto x_prev = m_sim_state->GetPrimalFieldPrev();
     mfem::Vector b(*x);

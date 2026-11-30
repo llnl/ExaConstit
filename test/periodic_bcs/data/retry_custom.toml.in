@@ -1,0 +1,96 @@
+# Regression deck of retried CUSTOM time steps (test/periodic_bcs/CMakeLists.txt): the
+# periodic_voce_ea RVE (125 Voce grains) with at most 3 Newton iterations, so the long steps of
+# the schedule fail and are retried, then finished in sub-steps of a quarter of their size. The
+# velocity gradient changes at a long step (BCs.update_steps), so the retry also repeats the
+# boundary condition change's corrector at the sub-step size. The same deck with the sub-steps
+# written out in the schedule (and the change moved to the matching cycle) must give the same
+# average stress at every step, with periodic BCs and with the velocity gradient prescribed on
+# every face. Written by CMake: the periodicity, the schedule (dt.txt) and the change cycles.
+Version = "0.9.0"
+basename = "retry_custom"
+
+[Properties]
+    temperature = 298
+    [Properties.Matl_Props]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/props_cp_voce.txt"
+        num_props = 17
+    [Properties.State_Vars]
+        floc = "@EXACONSTIT_TEST_DATA_DIR@/state_cp_voce.txt"
+        num_vars = 24
+    [Properties.Grain]
+        ori_state_var_loc = 9
+        ori_stride = 4
+        ori_type = "quat"
+        num_grains = 500
+        ori_floc = "@EXACONSTIT_TEST_DATA_DIR@/voce_quats.ori"
+        grain_floc = "@EXACONSTIT_TEST_DATA_DIR@/grains.txt"
+
+[BCs]
+    [BCs.time_info]
+        cycle_dependent = true
+        cycles = [@_rc_cycles@]
+    # Extension along z, then a symmetric x-z shear from the change cycle
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = [7, 7, 7, 7, 7, 7]
+        velocity_gradient = [[-0.0005, 0.0, 0.0],
+                             [0.0, -0.0005, 0.0],
+                             [0.0, 0.0, 0.001]]
+        origin = [0.0, 0.0, 0.0]
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = [7, 7, 7, 7, 7, 7]
+        velocity_gradient = [[0.0, 0.0, 0.001],
+                             [0.0, 0.0, 0.0],
+                             [0.001, 0.0, 0.0]]
+        origin = [0.0, 0.0, 0.0]
+
+[Model]
+    mech_type = "exacmech"
+    cp = true
+    [Model.ExaCMech]
+        xtal_type = "fcc"
+        slip_type = "powervoce"
+
+[Time]
+    [Time.Custom]
+        nsteps = @_rc_nsteps@
+        floc = "dt.txt"
+
+[Visualizations]
+    steps = 1
+    visit = false
+    conduit = false
+    paraview = false
+    adios2 = false
+
+[Solvers]
+    assembly = "EA"
+    rtmodel = "CPU"
+    [Solvers.NR]
+        iter = @_rc_newton_iter@
+        rel_tol = 5e-5
+        abs_tol = 5e-10
+    [Solvers.Krylov]
+        iter = 2000
+        rel_tol = 1e-10
+        abs_tol = 1e-27
+        solver = "CG"
+        preconditioner = "JACOBI"
+
+[Mesh]
+    ref_ser = 0
+    ref_par = 0
+    p_refinement = 1
+    type = "auto"
+    periodicity = @_rc_periodicity@
+    [Mesh.Auto]
+        length = [1.0, 1.0, 1.0]
+        ncuts = [5, 5, 5]
+
+[PostProcessing]
+    [PostProcessing.volume_averages]
+        enabled = true
+        stress = true
+        def_grad = true
+        output_directory = "./results"

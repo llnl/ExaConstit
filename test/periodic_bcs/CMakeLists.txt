@@ -252,6 +252,61 @@ if(Python3_Interpreter_FOUND)
                                  FIXTURES_REQUIRED "${_deck}_np1;${_deck}_np2")
         endif()
     endforeach()
+
+    # Retried CUSTOM steps (data/retry_custom.toml.in): the schedule
+    #   retried   0.25 0.25 1 1 0.25 0.25, the velocity gradient changing at cycle 4
+    #   substeps  0.25 0.25 1 0.25 0.25 0.25 0.25 0.25 0.25, the change at cycle 4
+    # The long change step fails (Newton iterations limited to what every other step needs: 4
+    # periodic, 3 non-periodic), so it is retried from the last converged state at dt / 4, with
+    # its boundary values and the change's corrector at that dt, and finished in three more
+    # sub-steps: the same steps as the substeps schedule, so the same average stress (to
+    # round-off; identical when measured), with a row per sub-step (9 rows from 6 schedule
+    # entries, which the comparison checks, so the retry did happen). A retry that kept the failed
+    # attempt's state, the previous step's boundary values or the corrector of the long step, or
+    # moved the change to another step, gives other answers.
+    set(_rc_dt_retried "0.25\n0.25\n1.0\n1.0\n0.25\n0.25\n")
+    set(_rc_dt_substeps "0.25\n0.25\n1.0\n0.25\n0.25\n0.25\n0.25\n0.25\n0.25\n")
+    set(_rc_cycles "1, 4")
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/retry_custom.toml.in _rc_template)
+    foreach(_bc periodic nonperiodic)
+        if(_bc STREQUAL "periodic")
+            set(_rc_periodicity true)
+            set(_rc_newton_iter 4)
+        else()
+            set(_rc_periodicity false)
+            set(_rc_newton_iter 3)
+        endif()
+        foreach(_np ${_pv_rank_counts})
+            foreach(_kind retried substeps)
+                set(_name retry_custom_${_bc}_${_kind})
+                set(_run_dir ${CMAKE_CURRENT_BINARY_DIR}/${_name}/np${_np})
+                file(MAKE_DIRECTORY ${_run_dir})
+                string(REGEX MATCHALL "\n" _rc_lines "${_rc_dt_${_kind}}")
+                list(LENGTH _rc_lines _rc_nsteps)
+                string(CONFIGURE "${_rc_template}" _text @ONLY)
+                file(WRITE ${_run_dir}/${_name}.toml "${_text}")
+                file(WRITE ${_run_dir}/dt.txt "${_rc_dt_${_kind}}")
+                add_test(NAME    test_${_name}_clean_np${_np}
+                         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_run_dir}/results)
+                set_tests_properties(test_${_name}_clean_np${_np} PROPERTIES
+                                     FIXTURES_SETUP ${_name}_clean_np${_np})
+                blt_add_test(NAME              test_${_name}_np${_np}
+                             COMMAND           $<TARGET_FILE:mechanics> -opt ${_name}.toml
+                             NUM_MPI_TASKS     ${_np}
+                             WORKING_DIRECTORY ${_run_dir})
+                set_tests_properties(test_${_name}_np${_np} PROPERTIES
+                                     FIXTURES_REQUIRED ${_name}_clean_np${_np}
+                                     FIXTURES_SETUP    ${_name}_np${_np})
+            endforeach()
+            set(_rc_dir ${CMAKE_CURRENT_BINARY_DIR}/retry_custom_${_bc})
+            blt_add_test(NAME    test_retry_custom_${_bc}_compare_np${_np}
+                         COMMAND ${_pv_compare} ${_rc_dir}_retried/np${_np}/results
+                                 ${_rc_dir}_substeps/np${_np}/results 1e-10)
+            set_tests_properties(test_retry_custom_${_bc}_compare_np${_np} PROPERTIES
+                                 FIXTURES_REQUIRED
+                                 "retry_custom_${_bc}_retried_np${_np};retry_custom_${_bc}_substeps_np${_np}")
+        endforeach()
+    endforeach()
 endif()
 
 # Option checks that must refuse a periodic run with a clear message (PASS_REGULAR_EXPRESSION; the

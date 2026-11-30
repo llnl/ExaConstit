@@ -81,9 +81,6 @@ private:
     /// @brief Device execution model (CPU/OpenMP/GPU) for RAJA kernels
     RTModel class_device;
 
-    /// @brief Flag indicating automatic time stepping is enabled
-    bool auto_time = false;
-
     /// @brief Boundary condition attribute arrays organized by BC type
     /// Keys: "total", "ess_vel", "ess_vgrad" for combined, velocity, and velocity gradient BCs
     std::unordered_map<std::string, mfem::Array<int>> ess_bdr;
@@ -138,7 +135,14 @@ private:
     std::shared_ptr<exaconstit::periodic::CondensedStepSolver> m_periodic_step_solver;
     mutable mfem::Vector m_lambda;
     mfem::Vector m_lambda_start;
+    /// The multipliers before the last SolveInit() corrector (a retried boundary condition change
+    /// step repeats the corrector from them)
+    mutable mfem::Vector m_lambda_before_corrector;
     ///@}
+
+    /// SolveInit() ran for the step about to be solved (a boundary condition change step): a
+    /// retry of that step repeats the corrector at the smaller dt
+    mutable bool m_corrector_step = false;
 
     /// Build the periodic constraint and switch the Newton solver to the periodic formulation
     void SetupPeriodic();
@@ -259,10 +263,13 @@ public:
      * 4. **Solution Update**: Updates velocity field and distributes to parallel processes
      * 5. **Boundary Condition Sync**: Updates time-dependent boundary conditions if converged
      *
-     * Automatic time stepping mode:
-     * - Uses previous time step solution as initial guess for better convergence
-     * - Enables more aggressive time step sizes for improved efficiency
-     * - Particularly effective for quasi-static and dynamic problems
+     * Failed steps (every time-step type): a step whose Newton solve does not converge, or
+     * whose material model throws, is retried with dt scaled down (TimeManagement): from the
+     * last converged solution (RestartCycle()) with this step's boundary values put back, and,
+     * on a boundary condition change step, after repeating the SolveInit() corrector at the
+     * smaller dt. [Time.Auto] carries on from the smaller dt; fixed and custom steps finish the
+     * user's step in sub-steps of that size (one driver iteration each) and then return to the
+     * schedule.
      *
      * The function handles both standard Newton-Raphson and line search variants
      * depending on the solver type configured during initialization. Line search
@@ -325,6 +332,8 @@ public:
      * @note Function marked const but modifies solution through sim_state references
      * @note Uses mechanics operator's specialized BC update action
      * @note Critical for robust handling of time-dependent boundary conditions
+     * @note The corrector depends on dt: if the step fails, Solve() retries it at a smaller dt
+     *       and repeats this corrector first (from the multipliers it started from)
      *
      * @ingroup ExaConstit_solvers
      */

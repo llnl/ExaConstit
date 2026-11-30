@@ -378,8 +378,11 @@ int main(int argc, char* argv[]) {
             // BCManager's current step, and then UpdateEssBdr() rebuilds the boundary data and
             // essential DOFs for it (followed by UpdateVelocity() and SolveInit()).
             // GetUpdateStep(s) has no other side effects and only changes the current step when
-            // s is an update step, so replaying it for s = 1..ti leaves BCManager on the last
-            // update step <= ti, and UpdateEssBdr() then rebuilds that segment's boundary data.
+            // s is an update step, so replaying it for the completed schedule steps s = 1..n
+            // leaves BCManager on the last update step <= n, and UpdateEssBdr() then rebuilds that
+            // segment's boundary data. The update steps count schedule steps (completed cycles),
+            // not driver iterations: a retried fixed / custom step adds driver iterations for its
+            // sub-steps.
             //
             // UpdateVelocity() and SolveInit() are not repeated. UpdateVelocity() is called by
             // the loop before every Solve(). SolveInit() was the corrector applied at the start of
@@ -387,7 +390,8 @@ int main(int argc, char* argv[]) {
             // is itself an update step, the loop below handles it exactly as an uninterrupted
             // run would.
             int last_bc_update_step = 0;
-            for (int step = 1; step <= ti; ++step) {
+            const int completed_steps = static_cast<int>(sim_state->GetSimulationCycle());
+            for (int step = 1; step <= completed_steps; ++step) {
                 if (BCManager::GetInstance().GetUpdateStep(step)) {
                     last_bc_update_step = step;
                 }
@@ -397,8 +401,13 @@ int main(int argc, char* argv[]) {
             }
         }
         auto v_sol = sim_state->GetPrimalField();
+        // The schedule step whose boundary condition update was last checked. Update steps
+        // (BCs.update_steps) count schedule steps: the sub-steps of a retried fixed / custom step
+        // are extra driver iterations of the same schedule step and change no boundary condition.
+        int bc_checked_step = static_cast<int>(sim_state->GetSimulationCycle());
         while (!sim_state->IsFinished()) {
             ti++;
+            const int schedule_step = static_cast<int>(sim_state->GetSimulationCycle()) + 1;
             // Print timestep information and timing statistics
             if (myid == 0) {
                 std::cout << "Simulation cycle: " << ti << std::endl;
@@ -417,9 +426,12 @@ int main(int argc, char* argv[]) {
              * - Apply corrector step (SolveInit) for smooth BC transitions
              * - This prevents convergence issues with sudden load changes
              */
-            if (BCManager::GetInstance().GetUpdateStep(ti)) {
+            const bool new_schedule_step = schedule_step != bc_checked_step;
+            bc_checked_step = schedule_step;
+            if (new_schedule_step && BCManager::GetInstance().GetUpdateStep(schedule_step)) {
                 if (myid == 0) {
-                    std::cout << "Changing boundary conditions this step: " << ti << std::endl;
+                    std::cout << "Changing boundary conditions this step: " << schedule_step
+                              << std::endl;
                 }
 
                 // Update boundary condition data and apply corrector step

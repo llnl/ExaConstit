@@ -55,6 +55,11 @@ single reference run.
 A checkpoint written at the final time is complete but has nothing left to run; restarting
 from it prints a warning unless `t_final` has been increased.
 
+**Retried steps.** A fixed or custom step that fails is finished in sub-steps of a smaller dt.
+No checkpoint is written inside a sub-step sequence: one that falls due is written at its end.
+"Completed steps" count schedule steps, while the stored driver step counts every driver
+iteration, sub-steps included.
+
 **Output files.** Volume-average output files are opened in append mode, so a continuation
 that keeps the same `basename` appends to the original run's files and they read as one
 uninterrupted run. Use a different `basename` to keep the continuation's output separate.

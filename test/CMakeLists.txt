@@ -129,6 +129,12 @@ exaconstit_add_test_sources(test_block_jacobi.cpp)
 blt_add_test(NAME    test_block_jacobi
              COMMAND exaconstit_tests --gtest_filter=Orderings/BlockJacobiTest.*)
 
+# Retried FIXED / CUSTOM time steps finished in sub-steps (TimeManagement::UpdateDeltaTime(); see
+# the comment at the top of test_time_management.cpp). In exaconstit_tests.
+exaconstit_add_test_sources(test_time_management.cpp)
+blt_add_test(NAME    test_time_management
+             COMMAND exaconstit_tests --gtest_filter=time_management.*)
+
 # SystemsBoomerAMG (src/solvers/systems_amg.hpp) keeps hypre's velocity component map across
 # operator changes (see the comment at the top of test_systems_amg.cpp). In exaconstit_tests.
 exaconstit_add_test_sources(test_systems_amg.cpp)
