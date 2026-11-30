@@ -802,6 +802,14 @@ Lagrange multipliers, and so on) must be added explicitly to `WriteNodalFields()
 binding in `BindFieldsAndQuadratureFunctions()`, with a check that the rebuilt space has the
 same size. Store true DOFs where possible.
 
+**Solver state outside SimulationState** (vectors a solver owns, such as the periodic BC
+multipliers in `SystemDriver`) goes through `SimulationState::SetSolverCheckpointVector()`:
+the owner hands over its values with one key per value after every converged step, and on a
+restart takes them back with `GetRestoredSolverCheckpointVector()` once its own layout is
+rebuilt, mapping them by key (see `SystemDriver::RestoreSolverState()`). Keys must identify
+each entry independently of how the owner orders them, and the owner must abort if they do not
+match its rebuilt layout.
+
 **Only the volume mesh is saved.** Submeshes, surface meshes and other topologies built on top
 of it must be rebuilt in the restarted run from the restored mesh, which is identical to the
 original, local numbering included. Anything that cannot be rebuilt that way needs its own

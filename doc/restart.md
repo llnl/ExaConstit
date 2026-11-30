@@ -88,7 +88,9 @@ changed histogram bins keep the old `bin_edges`.
 - material properties, with a warning; the continuation uses its own values.
 
 **Boundary conditions** for the steps already completed must stay the same; later entries of
-the schedule may change. **Ignored on restart:** `ref_ser`, `ref_par` and the mesh file and
+the schedule may change. With periodic BCs this is checked for the `[[BCs.periodic_bcs]]`
+entries: the constraint rows of the restart step must be those the checkpointed run had, or
+the restart aborts. **Ignored on restart:** `ref_ser`, `ref_par` and the mesh file and
 auto-mesh settings, since the mesh comes from the checkpoint.
 
 ## How it works
@@ -145,9 +147,13 @@ take part in every collective step.
 **Adding new state.** Quadrature point data registered with
 `SimulationState::AddQuadratureFunction()` is checkpointed automatically, including data a new
 material model registers. Nodal data is not: only the coordinates and velocity are saved, and
-a new grid function or solution vector has to be added to the checkpoint explicitly. Only the
-volume mesh is saved; submeshes and other topologies must be rebuilt from it. The developer's
-guide section "Keeping New State Restartable" lists the rules.
+a new grid function or solution vector has to be added to the checkpoint explicitly. Solution
+data a solver keeps outside `SimulationState` (the periodic BC multipliers) is handed to the
+checkpoint with `SimulationState::SetSolverCheckpointVector()` after every converged step, keyed
+so its owner can map it back onto its own layout after the restart
+(`GetRestoredSolverCheckpointVector()`). Only the volume mesh is saved; submeshes and other
+topologies must be rebuilt from it. The developer's guide section "Keeping New State
+Restartable" lists the rules.
 
 ## Checkpoint layout
 
@@ -167,6 +173,7 @@ Each rank file holds:
 | `qspaces/` | validation data for every quadrature space |
 | `qfuncs/` | every quadrature function except the tangent stiffness (recomputed before use); an end-of-step function identical to its beginning-of-step partner is stored as `copy_of` instead of repeating its values |
 | `materials/` | each region's material name, model type, state variable count and properties |
+| `solver_vectors/` | solver state held outside `SimulationState`: with periodic BCs, the constraint multipliers of the last step and the multiplier true DOF of each of the rank's constraint rows (absent without such state) |
 
 Two diagnostic tools are built alongside the tests: `inspect_restart_rank_file` lists how each
 quadrature function is stored in a rank file, and `compare_restart_checkpoints` compares two
@@ -182,7 +189,12 @@ The restart tests are built when ExaConstit is configured with Axom and tests ar
   rebuilt mesh's topology, communication groups, shared-entity order and orientation, and that
   H1 spaces of order 1 to 4 have identical DOF layouts.
 - `test_restart_e2e_np{2,3}`: builds a real `SimulationState` from input files, checkpoints a
-  synthetic evolved state, deletes the input files, restarts, and compares everything bitwise.
+  synthetic evolved state, deletes the input files, restarts, and compares everything bitwise,
+  including a solver vector whose size differs between ranks.
+- `test_restart_periodic_np{1,2,4}`: the periodic case of `test/test_restart_runs.py` (below)
+  on a 6³ mesh: periodic BCs that change from fully periodic to periodic in x and y only
+  mid-run. Chained runs and restarts from checkpoints before and after the change must equal
+  the uninterrupted run bitwise, multipliers included.
 
 No test uses more MPI ranks than the machine has cores: rank counts above
 `EXACONSTIT_TEST_MAX_MPI_TASKS` (default: the physical core count detected at configure time,
@@ -202,7 +214,8 @@ This runs `test/test_restart_runs.py` on real simulations (Voce FCC crystal plas
   from each past checkpoint of the uninterrupted reference;
 - **monotonic**: 10% tension, chained halfway and restarted from the reference's halfway
   checkpoint;
-- **empty_ranks**: a 2-element mesh, so all but two ranks own no elements.
+- **empty_ranks**: a 2-element mesh, so all but two ranks own no elements;
+- **periodic**: as `test_restart_periodic`, at the long tests' rank count.
 
 Every checkpoint a restarted run writes is compared bitwise with the reference checkpoint of
 the same step, and its volume-average output row by row. Each restarted run's log is checked to
