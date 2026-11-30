@@ -54,6 +54,40 @@ using namespace exaconstit::periodic;
 
 enum class Pattern { HOMOGENEOUS, STRIP, CHECKERBOARD };
 
+/// K + S with S x = s_i x_{i+1} (a cyclic shift within the rank's rows, s_i a tenth of K's
+/// diagonal): a non-symmetric operator with a known transpose, so that a transpose check can fail
+class NonSymmetricOperator : public mfem::Operator {
+public:
+    explicit NonSymmetricOperator(const mfem::Operator& K) : mfem::Operator(K.Height()), m_K(K) {
+        m_s.SetSize(height);
+        m_s.UseDevice(true);
+        K.AssembleDiagonal(m_s);
+        m_s *= 0.1;
+    }
+    void Mult(const mfem::Vector& x, mfem::Vector& y) const override {
+        m_K.Mult(x, y);
+        const double* xh = x.HostRead();
+        const double* sh = m_s.HostRead();
+        double* yh = y.HostReadWrite();
+        for (int i = 0; i < height; i++) {
+            yh[i] += sh[i] * xh[(i + 1) % height];
+        }
+    }
+    void MultTranspose(const mfem::Vector& x, mfem::Vector& y) const override {
+        m_K.MultTranspose(x, y);
+        const double* xh = x.HostRead();
+        const double* sh = m_s.HostRead();
+        double* yh = y.HostReadWrite();
+        for (int i = 0; i < height; i++) {
+            yh[(i + 1) % height] += sh[i] * xh[i];
+        }
+    }
+
+private:
+    const mfem::Operator& m_K;
+    mfem::Vector m_s;
+};
+
 /// Linear elasticity as a "nonlinear" operator: Mult(u) = K u with the essential rows zeroed,
 /// GetGradient() = K with the essential rows and columns eliminated
 class LinearElasticOperator : public mfem::Operator {
@@ -456,8 +490,16 @@ PatchResult RunPatch(mfem::Element::Type type,
             result.recovered_constraint_res =
                 mfem::GlobalLpNorm(mfem::infinity(), Cv.Normlinf(), MPI_COMM_WORLD) /
                 mfem::GlobalLpNorm(mfem::infinity(), g.Normlinf(), MPI_COMM_WORLD);
-            // Transpose consistency of the condensed Jacobian
-            mfem::Operator& J = reduced->GetGradient(w);
+            // Transpose consistency of the condensed Jacobian Z^T K Z, with a non-symmetric K (a
+            // crystal-plasticity tangent is not symmetric; the elastic one would hide a transpose
+            // path that calls Mult)
+            reduced->GetGradient(w); // sets up the condensed solver for this point
+            NonSymmetricOperator K_ns(
+                dynamic_cast<SaddlePointJacobian&>(op.GetGradient(x_full)).GetVelocityBlock());
+            SaddlePointJacobian saddle_ns(constraints);
+            saddle_ns.SetVelocityBlock(K_ns);
+            CondensedMechOperator::Jacobian J(*reduced);
+            J.Set(saddle_ns, n);
             mfem::Vector y(n), Jy(n), JTx(n);
             for (mfem::Vector* v2 : {&y, &Jy, &JTx}) {
                 v2->UseDevice(true);
@@ -473,6 +515,13 @@ PatchResult RunPatch(mfem::Element::Type type,
             const double a = mfem::InnerProduct(MPI_COMM_WORLD, w, Jy);
             const double b = mfem::InnerProduct(MPI_COMM_WORLD, y, JTx);
             result.transpose_error = std::abs(a - b) / std::abs(a);
+            mfem::Vector JTy(n);
+            JTy.UseDevice(true);
+            J.MultTranspose(y, JTy);
+            JTy -= Jy;
+            result.transpose_asymmetry =
+                std::sqrt(mfem::InnerProduct(MPI_COMM_WORLD, JTy, JTy) /
+                          mfem::InnerProduct(MPI_COMM_WORLD, Jy, Jy));
         }
         ExaTrustRegionSolver tr(MPI_COMM_WORLD);
         if (variant.trust_radius > 0.0) {
@@ -1290,7 +1339,8 @@ TEST(PeriodicCondensation, TrustRegionOnTheCondensedResidual) {
     // setup), with AMG on the assembled condensed matrix and Jacobi on the matrix-free one:
     // - the merit identity ||[F + C_e^T lambda*; C v - g]|| = ||Z^T F|| at a non-converged
     //   feasible point, where the recovered velocity satisfies the constraint exactly;
-    // - x . (J y) = y . (J^T x) for the condensed Jacobian;
+    // - x . (J y) = y . (J^T x) for the condensed Jacobian with a non-symmetric velocity block
+    //   (and J y != J^T y, so the check can fail);
     // - the same solution and multipliers as Newton, with the constraint holding.
     PeriodicityMask z_only;
     z_only.face_pair = {{{false, false, true}, {false, false, true}, {false, false, true}}};
@@ -1314,6 +1364,7 @@ TEST(PeriodicCondensation, TrustRegionOnTheCondensedResidual) {
             EXPECT_LT(t.merit_identity_error, 1e-10);
             EXPECT_LT(t.recovered_constraint_res, 1e-12);
             EXPECT_LT(t.transpose_error, 1e-10);
+            EXPECT_GT(t.transpose_asymmetry, 1e-3); // the check runs on a non-symmetric J
             EXPECT_LT(t.constraint_res, 1e-9);
             EXPECT_NEAR(t.fluctuation, a.fluctuation, 1e-8 * a.fluctuation);
             EXPECT_NEAR(t.lambda_norm, a.lambda_norm, 1e-7 * a.lambda_norm);
@@ -1352,6 +1403,21 @@ TEST(PeriodicCondensation, TrustRegionInAnotherLengthUnit) {
     }
     EXPECT_EQ(a.nonlinear_iterations, b.nonlinear_iterations);
     EXPECT_NEAR(b.fluctuation / large.length, a.fluctuation, 1e-8 * a.fluctuation);
+    // The small radius forces Cauchy / dogleg steps (more iterations than Newton's) and
+    // Recover() after them: the answer is still Newton's
+    MeshVariant newton;
+    newton.solve = MeshVariant::Solve::CONDENSED_AMG;
+    const PatchResult n = RunPatch(mfem::Element::HEXAHEDRON,
+                                   1,
+                                   Pattern::STRIP,
+                                   false,
+                                   PeriodicityMask::Full(),
+                                   nullptr,
+                                   newton);
+    EXPECT_GT(a.nonlinear_iterations, n.nonlinear_iterations);
+    EXPECT_NEAR(a.fluctuation, n.fluctuation, 1e-8 * n.fluctuation);
+    EXPECT_NEAR(a.lambda_norm, n.lambda_norm, 1e-7 * n.lambda_norm);
+    EXPECT_LT(a.constraint_res, 1e-9);
 }
 
 INSTANTIATE_TEST_SUITE_P(Meshes,

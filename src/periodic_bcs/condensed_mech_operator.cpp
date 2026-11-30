@@ -17,17 +17,20 @@ void CondensedMechOperator::UpdateSizes() {
     height = width = offsets[1];
     m_x_full.SetSize(offsets[2]);
     m_r_full.SetSize(offsets[2]);
-    for (mfem::Vector* v : {&m_v_base, &m_v, &m_zw, &m_f}) {
+    for (mfem::Vector* v : {&m_v_base, &m_v, &m_zw, &m_f, &m_w_last}) {
         v->SetSize(height);
     }
-    for (mfem::Vector* v : {&m_x_full, &m_r_full, &m_v_base, &m_v, &m_zw, &m_f}) {
+    for (mfem::Vector* v : {&m_x_full, &m_r_full, &m_v_base, &m_v, &m_zw, &m_f, &m_w_last}) {
         v->UseDevice(true);
     }
     m_x_full = 0.0;
+    m_have_f = false;
 }
 
 void CondensedMechOperator::SetBase(const mfem::Vector& x) {
+    CALI_CXX_MARK_SCOPE("periodic_condensed_SetBase");
     m_condensed.Setup();
+    m_have_f = false;
     CopyFromBlock(x, 0, m_v_base);
     // v_p = v - Q (C v - g): C_e Q = I and Q has no essential entries, so C v_p = g exactly
     mfem::Vector r_lambda;
@@ -52,6 +55,8 @@ void CondensedMechOperator::Mult(const mfem::Vector& w, mfem::Vector& R) const {
     R.SetSize(height);
     R.UseDevice(true);
     m_condensed.ApplyZt(m_f, R);
+    m_w_last = w;
+    m_have_f = true;
 }
 
 mfem::Operator& CondensedMechOperator::GetGradient(const mfem::Vector& w) const {
@@ -62,6 +67,21 @@ mfem::Operator& CondensedMechOperator::GetGradient(const mfem::Vector& w) const 
 }
 
 void CondensedMechOperator::Recover(const mfem::Vector& w, mfem::Vector& x) const {
+    CALI_CXX_MARK_SCOPE("periodic_condensed_Recover");
+    // F(v) at w: from the last Mult() if that was at w (the usual exit of the trust-region
+    // solver), else evaluated (an exit after a rejected trial step)
+    bool same_w = m_have_f;
+    if (same_w) {
+        mfem::Vector diff(w);
+        diff -= m_w_last;
+        double local = diff.Normlinf(), global = 0.0;
+        MPI_Allreduce(&local, &global, 1, MPI_DOUBLE, MPI_MAX, m_condensed.GetComm());
+        same_w = global == 0.0;
+    }
+    if (!same_w) {
+        mfem::Vector R;
+        Mult(w, R);
+    }
     Velocity(w, m_v);
     CopyIntoBlock(x, 0, m_v);
     // lambda* = -Q^T F(v): zeroes the non-mortar rows of F + C_e^T lambda
@@ -74,7 +94,8 @@ void CondensedMechOperator::Recover(const mfem::Vector& w, mfem::Vector& x) cons
 }
 
 void CondensedMechOperator::Jacobian::Set(const mfem::Operator& saddle_jacobian, int size) {
-    m_saddle = &saddle_jacobian;
+    m_saddle = dynamic_cast<const SaddlePointJacobian*>(&saddle_jacobian);
+    MFEM_VERIFY(m_saddle != nullptr, "CondensedMechOperator::Jacobian needs a SaddlePointJacobian");
     height = width = size;
     for (mfem::Vector* v : {&m_zx, &m_kzx}) {
         v->SetSize(size);
@@ -85,9 +106,9 @@ void CondensedMechOperator::Jacobian::Set(const mfem::Operator& saddle_jacobian,
 void CondensedMechOperator::Jacobian::Apply(const mfem::Vector& x,
                                             mfem::Vector& y,
                                             bool transpose) const {
-    const auto* saddle = dynamic_cast<const SaddlePointJacobian*>(m_saddle);
-    MFEM_VERIFY(saddle != nullptr, "CondensedMechOperator::Jacobian: no saddle-point Jacobian set");
-    const mfem::Operator& K = saddle->GetVelocityBlock();
+    CALI_CXX_MARK_SCOPE("periodic_condensed_jacobian_Apply");
+    MFEM_VERIFY(m_saddle != nullptr, "CondensedMechOperator::Jacobian: no saddle-point Jacobian set");
+    const mfem::Operator& K = m_saddle->GetVelocityBlock();
     m_owner.m_condensed.ApplyZ(x, m_zx);
     if (transpose) {
         K.MultTranspose(m_zx, m_kzx);

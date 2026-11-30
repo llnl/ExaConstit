@@ -536,7 +536,7 @@ void SystemDriver::SetupPeriodic() {
         if (options.solvers.nonlinear_solver.nl_solver == NonlinearSolverType::TRDOG) {
             // The trust region works on the condensed residual: its merit is a force residual
             // with the constraint eliminated (theory manual §14.9)
-            m_periodic_reduced = std::make_shared<CondensedMechOperator>(*m_periodic_operator,
+            m_periodic_condensed_residual = std::make_shared<CondensedMechOperator>(*m_periodic_operator,
                                                                          *m_periodic_condensed);
             m_periodic_step_solver = std::make_shared<CondensedStepSolver>(*m_periodic_condensed);
             m_periodic_step_solver->SetRelTol(linear_solver.rel_tol);
@@ -616,9 +616,9 @@ void SystemDriver::UpdatePeriodicBCs() {
     if (m_periodic_condensed) {
         m_periodic_condensed->UpdateConstraints();
     }
-    if (m_periodic_reduced) {
-        m_periodic_reduced->UpdateSizes();
-        newton_solver->SetOperator(m_periodic_reduced);
+    if (m_periodic_condensed_residual) {
+        m_periodic_condensed_residual->UpdateSizes();
+        newton_solver->SetOperator(m_periodic_condensed_residual);
     } else {
         newton_solver->SetOperator(m_periodic_operator);
     }
@@ -699,14 +699,17 @@ void SystemDriver::Solve() {
         xb.UseDevice(true);
         CopyIntoBlock(xb, 0, *x);
         CopyIntoBlock(xb, offsets[1], m_lambda_start);
-        if (m_periodic_reduced) {
-            // TRDOG on the condensed residual: from the feasible projection of the start, w = 0
-            m_periodic_reduced->SetBase(xb);
+        if (m_periodic_condensed_residual) {
+            // TRDOG on the condensed residual (theory manual §14.9). w is the free part of the
+            // velocity: v = v_p + Z w satisfies the constraint for any w, with v_p the start made
+            // to satisfy it; the solve starts at w = 0, and Recover() returns v and the
+            // multipliers.
+            m_periodic_condensed_residual->SetBase(xb);
             mfem::Vector w(offsets[1]);
             w.UseDevice(true);
             w = 0.0;
             newton_solver->Mult(zero, w);
-            m_periodic_reduced->Recover(w, xb);
+            m_periodic_condensed_residual->Recover(w, xb);
         } else {
             newton_solver->Mult(zero, xb);
         }

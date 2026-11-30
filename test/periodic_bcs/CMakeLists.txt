@@ -166,6 +166,13 @@ if(Python3_Interpreter_FOUND)
     set(_edit_periodic_voce_ea_trdog "solver = \"MINRES\"" "solver = \"CG\"" ${_trdog})
     set(_src_periodic_partial_trdog periodic_partial)
     set(_edit_periodic_partial_trdog "solver = \"MINRES\"" "solver = \"CG\"" ${_trdog})
+    # ... partial assembly (its transpose kernel), and through a mask change (the condensed
+    # residual resized, the warm start through the step solver's saddle-point branch)
+    set(_src_periodic_voce_pa_trdog periodic_voce_ea)
+    set(_edit_periodic_voce_pa_trdog "solver = \"MINRES\"" "solver = \"CG\""
+                                     "assembly = \"EA\"" "assembly = \"PA\"" ${_trdog})
+    set(_src_periodic_mask_change_trdog periodic_mask_change)
+    set(_edit_periodic_mask_change_trdog "solver = \"MINRES\"" "solver = \"CG\"" ${_trdog})
     set(_src_periodic_mask_change_saddle periodic_mask_change)
     set(_edit_periodic_mask_change_saddle "[Solvers.Krylov]" "${_saddle}")
     set(_pv_decks periodic_voce_ea periodic_voce_full periodic_partial periodic_mask_change
@@ -173,7 +180,7 @@ if(Python3_Interpreter_FOUND)
                   periodic_voce_pa_cg periodic_voce_full_saddle periodic_voce_full_cg
                   periodic_mask_change_saddle periodic_partial_full_cg
                   periodic_mask_change_full_cg periodic_voce_full_trdog periodic_voce_ea_trdog
-                  periodic_partial_trdog)
+                  periodic_partial_trdog periodic_voce_pa_trdog periodic_mask_change_trdog)
     if(MFEM_USE_SUPERLU)
         # AMGF (saddle point) over many Newton iterations (SuperLU refactors, ordering kept)
         set(_src_periodic_voce_amgf periodic_voce_full)

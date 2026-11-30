@@ -7,16 +7,16 @@
 
 /**
  * @file condensed_mech_operator.hpp
- * @brief The periodic mechanics problem on the constraint manifold, for the trust-region solver
- *        (theory manual §14.9)
+ * @brief The periodic mechanics problem restricted to the velocities that satisfy the constraint,
+ *        for the trust-region solver (theory manual §14.9)
  *
  * The trust-region dogleg solver (ExaTrustRegionSolver) measures progress with the merit
- * \f$\tfrac12\|r\|^2\f$. On the saddle-point residual \f$[r_v; r_\lambda]\f$ that sum mixes a
- * force with a constraint violation of other units, so its steps and radius would depend on the
- * mesh length unit and the stiffness. Here the solver works instead on the reduced variable w of
- * the condensation (§14.7): every iterate \f$v = v_p + Z w\f$ satisfies the constraint exactly
- * (\f$C_e Z = 0\f$, and \f$v_p\f$ is made feasible once per step), and since
- * \f$Z^T C_e^T = 0\f$ the multipliers drop out of
+ * \f$\tfrac12\|r\|^2\f$, the quantity it tries to reduce. On the saddle-point residual
+ * \f$[r_v; r_\lambda]\f$ that sum mixes a force with a constraint violation of other units, so
+ * its steps and radius would depend on the mesh length unit and the stiffness. Here the solver
+ * works instead on the free part w of the velocity (§14.7): every iterate
+ * \f$v = v_p + Z w\f$ satisfies the constraint exactly (\f$C_e Z = 0\f$, and \f$v_p\f$ is made
+ * to satisfy it once per step), and since \f$Z^T C_e^T = 0\f$ the multipliers drop out of
  * \f[
  *     R(w) = Z^T F(v_p + Z w), \qquad \frac{\partial R}{\partial w} = Z^T K_e Z .
  * \f]
@@ -24,8 +24,10 @@
  * residual is \f$[Z^T F(v); 0]\f$, so \f$\tfrac12\|R\|^2\f$ is \f$\tfrac12\|r\|^2\f$ at consistent
  * multipliers: a force residual, ExaConstit's usual merit with the constraint eliminated.
  *
- * Use: SetBase() with the step's starting [v; lambda] (projects v onto the constraint), the
+ * Use: SetBase() with the step's starting [v; lambda] (makes v satisfy the constraint), the
  * trust-region solve on w from 0 with CondensedStepSolver as its linear solver, then Recover().
+ * w stays zero on the essential DOFs (the condensed residual and matrix are zero / identity
+ * there), which keeps C v = g.
  */
 
 namespace exaconstit::periodic {
@@ -41,7 +43,8 @@ public:
     /// Re-read the sizes after the constraint changed
     void UpdateSizes();
 
-    /// Base point: v_p = v - Q (C v - g) from x = [v; lambda] (exactly feasible; collective)
+    /// Base point: v_p = v - Q (C v - g) from x = [v; lambda] (satisfies the constraint exactly;
+    /// collective)
     void SetBase(const mfem::Vector& x);
 
     /// R = Z^T F(v_p + Z w)
@@ -53,8 +56,8 @@ public:
     /**
      * @brief x = [v; lambda*] with v = v_p + Z w and lambda* = -Q^T F(v)
      *
-     * Uses F(v) of the last Mult(), which must have been at w (the trust-region solver ends with
-     * a residual evaluation at its final iterate).
+     * Reuses F(v) of the last Mult() when that was at w (the trust-region solver ends with a
+     * residual evaluation at its converged iterate) and evaluates it otherwise.
      */
     void Recover(const mfem::Vector& w, mfem::Vector& x) const;
 
@@ -62,18 +65,22 @@ public:
     class Jacobian : public mfem::Operator {
     public:
         explicit Jacobian(const CondensedMechOperator& owner) : m_owner(owner) {}
+        /// Use the velocity block of saddle_jacobian (a SaddlePointJacobian), w of size `size`
         void Set(const mfem::Operator& saddle_jacobian, int size);
         /// The SaddlePointJacobian (CondensedStepSolver sets the condensed solver up from it)
-        const mfem::Operator& SaddleJacobian() const {
+        const SaddlePointJacobian& SaddleJacobian() const {
             return *m_saddle;
         }
+        /// y = Z^T K Z x
         void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
+        /// y = Z^T K^T Z x (the gradient of the merit, J^T R)
         void MultTranspose(const mfem::Vector& x, mfem::Vector& y) const override;
 
     private:
         void Apply(const mfem::Vector& x, mfem::Vector& y, bool transpose) const;
         const CondensedMechOperator& m_owner;
-        const mfem::Operator* m_saddle = nullptr;
+        const SaddlePointJacobian* m_saddle = nullptr;
+        /// Work: Z x and K Z x (velocity-sized)
         mutable mfem::Vector m_zx, m_kzx;
     };
 
@@ -84,9 +91,13 @@ private:
     ConstrainedMechOperator& m_full;
     CondensedSaddlePointSolver& m_condensed;
     mutable Jacobian m_jacobian;
+    /// v_p, the base point that satisfies the constraint (velocity-sized)
     mfem::Vector m_v_base;
-    /// Work: [v; 0], its residual, v, Z w, F(v) of the last Mult()
-    mutable mfem::Vector m_x_full, m_r_full, m_v, m_zw, m_f;
+    /// Work: [v; 0] and its residual (saddle-point sized); v, Z w, F(v) of the last Mult() and the
+    /// w of that Mult() (velocity-sized)
+    mutable mfem::Vector m_x_full, m_r_full, m_v, m_zw, m_f, m_w_last;
+    /// m_f and m_w_last hold a Mult() since the last SetBase() / UpdateSizes()
+    mutable bool m_have_f = false;
 };
 
 /**
@@ -101,6 +112,8 @@ public:
     /// driver's solves on [v; lambda], passed on to the condensed solver unchanged)
     void SetOperator(const mfem::Operator& op) override;
 
+    /// dw = A^-1 R with the condensed solve (or the full saddle-point solve, see SetOperator()),
+    /// with this solver's tolerances
     void Mult(const mfem::Vector& R, mfem::Vector& dw) const override;
 
 private:
