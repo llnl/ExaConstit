@@ -188,6 +188,23 @@ if(Python3_Interpreter_FOUND)
                                      "[Solvers.Krylov]" "${_saddle}")
         list(APPEND _pv_decks periodic_voce_amgf)
     endif()
+    # GPU builds also run a representative set on the device (rtmodel GPU; the same references
+    # and checks): condensed FULL + GMRES + AMG, EA + MINRES + Jacobi, PA + CG, the saddle-point
+    # formulation, the trust region, the partial mask with velocity_bcs and the mask change (not
+    # AMGF: its SuperLU_DIST subspace solve runs on the host, and it refuses a GPU rtmodel)
+    if(ENABLE_CUDA OR ENABLE_HIP)
+        set(_pv_gpu_decks periodic_voce_full periodic_voce_ea periodic_voce_pa_cg
+                          periodic_voce_ea_saddle periodic_voce_full_trdog
+                          periodic_partial_full_cg periodic_mask_change)
+        foreach(_deck ${_pv_gpu_decks})
+            set(_src_${_deck}_gpu ${_deck})
+            if(DEFINED _src_${_deck})
+                set(_src_${_deck}_gpu ${_src_${_deck}})
+            endif()
+            set(_edit_${_deck}_gpu ${_edit_${_deck}} "rtmodel = \"CPU\"" "rtmodel = \"GPU\"")
+            list(APPEND _pv_decks ${_deck}_gpu)
+        endforeach()
+    endif()
     foreach(_deck ${_pv_decks})
         set(_src ${_deck})
         if(DEFINED _src_${_deck})
@@ -219,7 +236,7 @@ if(Python3_Interpreter_FOUND)
             # steps than Newton, so its stress agrees with the Newton reference to that accuracy
             # only (1.9e-6 measured), not to the 1e-6 of the decks that share Newton's iterates
             set(_ref_tol 1.0e-6)
-            if(_deck MATCHES "_trdog$")
+            if(_deck MATCHES "_trdog(_gpu)?$")
                 set(_ref_tol 1.0e-5)
             endif()
             blt_add_test(NAME    test_${_deck}_reference_np${_np}

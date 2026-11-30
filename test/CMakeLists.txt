@@ -900,6 +900,24 @@ if(ENABLE_AXOM)
                                         --periodic-krylov-solver GMRES
                                         --periodic-preconditioner AMGF --assembly FULL)
     endif()
+    # GPU builds: the periodic case on the device (restored values are written on the host and
+    # must reach the device); restarts must equal the uninterrupted GPU run bitwise. Both use EA:
+    # with FULL assembly on a GPU two uninterrupted runs already differ in the last bits (MFEM's
+    # device assembly fills each row of the sparse matrix in atomic order), so a bitwise check
+    # cannot be made there
+    #   gpu_ea        condensed formulation, CG, Jacobi
+    #   gpu_saddle_ea saddle-point formulation (the multipliers restored), GMRES, Jacobi
+    if(ENABLE_CUDA OR ENABLE_HIP)
+        list(APPEND _restart_periodic_variants gpu_ea gpu_saddle_ea)
+        set(_restart_periodic_args_gpu_ea --cases periodic --periodic-steps 12 --rtmodel GPU
+                                          --assembly EA)
+        set(_restart_periodic_args_gpu_saddle_ea --cases periodic --periodic-steps 12
+                                                 --rtmodel GPU
+                                                 --periodic-formulation SADDLE_POINT
+                                                 --periodic-krylov-solver GMRES
+                                                 --periodic-preconditioner JACOBI
+                                                 --assembly EA)
+    endif()
     if(NOT 2 GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
         foreach(_variant ${_restart_periodic_variants})
             add_test(NAME test_restart_periodic_${_variant}_np2
