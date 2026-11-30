@@ -12,10 +12,14 @@
  *   accepted and stay affine;
  * - a general bilinear quadrilateral, at the origin and 1e4 element sizes away from it: interior
  *   and boundary points map back within the Newton tolerance (MFEM's physical tolerance is relative
- *   to the point's coordinates, so the map works relative to the element's first vertex).
+ *   to the point's coordinates, so the map works relative to the element's first vertex);
+ * - quadrilateral points just outside the element (round-off of the clipped polygons, which MFEM's
+ *   Newton may report as outside) and points at or within 1e-12 of its first vertex (where the
+ *   physical tolerance is about zero and only the reference-step test ends Newton) are accepted.
  */
 #include <cmath>
 #include <limits>
+#include <vector>
 
 #include "periodic_bcs/plane_element_map.hpp"
 #include <gtest/gtest.h>
@@ -88,6 +92,33 @@ TEST(PlaneElementMap, BilinearQuadrilateralInvertsWithinTheTolerance) {
                     EXPECT_NEAR(ip.y, eta, 1e-8) << "unit " << unit << " offset " << offset;
                 }
             }
+        }
+    }
+}
+
+TEST(PlaneElementMap, QuadrilateralRoundOffPointsAndTheFirstVertex) {
+    for (double unit : {1e-6, 1.0, 1e6}) {
+        const Points pts{{{unit * 0.0, unit * 0.0},
+                          {unit * 2.0, unit * 0.3},
+                          {unit * 2.4, unit * 1.9},
+                          {unit * -0.2, unit * 1.2}}};
+        PlaneElementMap map(mfem::Geometry::SQUARE, pts);
+        // Edge points pushed outward by a few ulps of the element size
+        const double eps = 1e-13;
+        for (const auto& [xi, eta] : std::vector<std::array<double, 2>>{
+                 {-eps, 0.4}, {1.0 + eps, 0.7}, {0.3, -eps}, {0.6, 1.0 + eps}, {-eps, -eps}}) {
+            const auto x = Forward(map, xi, eta);
+            const mfem::IntegrationPoint ip = map.ReferencePoint(x[0], x[1]);
+            EXPECT_NEAR(ip.x, xi, 1e-8) << "unit " << unit;
+            EXPECT_NEAR(ip.y, eta, 1e-8) << "unit " << unit;
+        }
+        // The first vertex itself and points within 1e-12 of it
+        for (const auto& [xi, eta] : std::vector<std::array<double, 2>>{
+                 {0.0, 0.0}, {1e-12, 0.0}, {0.0, 1e-12}, {1e-12, 1e-12}}) {
+            const auto x = Forward(map, xi, eta);
+            const mfem::IntegrationPoint ip = map.ReferencePoint(x[0], x[1]);
+            EXPECT_NEAR(ip.x, xi, 1e-8) << "unit " << unit;
+            EXPECT_NEAR(ip.y, eta, 1e-8) << "unit " << unit;
         }
     }
 }

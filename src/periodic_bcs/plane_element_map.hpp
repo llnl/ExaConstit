@@ -33,8 +33,9 @@ inline const mfem::FiniteElement& LinearFaceElement(mfem::Geometry::Type geom) {
  * - Triangles are affine and inverted exactly.
  * - Quadrilaterals (bilinear) use MFEM's Newton inverse (mfem::InverseElementTransformation).
  *   It stops when the physical residual is below NEWTON_TOLERANCE times the size of the point's
- *   coordinates, which the shift makes the element size, or when the reference-space Newton step
- *   is below NEWTON_TOLERANCE. Newton converges quadratically, so the result is usually far more
+ *   coordinates (MFEM: phys_rtol * |pt|_inf), which the shift makes the point's distance from the
+ *   element's first vertex, between 0 and the element diameter; near that vertex only the second
+ *   test ends Newton: the reference-space Newton step below NEWTON_TOLERANCE. Newton converges quadratically, so the result is usually far more
  *   accurate than that. A tolerance near machine precision is below what round-off allows: the
  *   Newton inverse then reports no convergence.
  *
@@ -61,7 +62,10 @@ public:
             const double a = point_mat(0, 1), b = point_mat(0, 2);
             const double c = point_mat(1, 1), d = point_mat(1, 2);
             const double det = a * d - b * c;
-            MFEM_VERIFY(det != 0.0, "Mortar assembly: degenerate face triangle");
+            // Scale-free: det = |e1| |e2| sin(angle); a triangle whose sine is below 1e-14 is
+            // degenerate to round-off (the tests use aspect ratios up to 1e6)
+            MFEM_VERIFY(det * det > 1e-28 * (a * a + c * c) * (b * b + d * d),
+                        "Mortar assembly: degenerate face triangle");
             m_inv = {d / det, -b / det, -c / det, a / det};
         }
     }
