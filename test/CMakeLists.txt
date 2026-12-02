@@ -372,6 +372,13 @@ if(EXACONSTIT_ENABLE_EXTENSIVE_TESTS AND ENABLE_MICROSTRUCTURE)
              "\"${_hk_ms}/lattice/lattice_bcc_hex.mesh\" "
              "\"${_hk_data}/props_cp_voce.txt\" \"${_hk_data}/state_cp_voce.txt\" "
              "DESTINATION \"${_hk_dir}\")\n")
+        # Without zlib the generator writes plain serial meshes without ".gz" in the name (e.g.
+        # voronoi_auto.mesh); the copied decks are pointed at those names
+        if(NOT MFEM_USE_ZLIB)
+            file(APPEND ${_hk_setup_script}
+                 "set(MS_DECK_DIR \"${_hk_dir}\")\n"
+                 "include(\"${CMAKE_SOURCE_DIR}/test/microstructure/common/plain_mesh_names.cmake\")\n")
+        endif()
         add_test(NAME    test_microstructure_hook_e2e_setup
                  COMMAND ${CMAKE_COMMAND} -P ${_hk_setup_script})
         set_tests_properties(test_microstructure_hook_e2e_setup PROPERTIES

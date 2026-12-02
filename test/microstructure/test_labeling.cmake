@@ -34,7 +34,8 @@ ms_test_compile_definitions(test_labeling
 #      deflate is deterministic for the same input, level and zlib library, so identical
 #      compressed bytes are expected and imply identical content (a stricter check than comparing
 #      the decompressed text). The mesh header comments match too, because both runs get the
-#      same arguments.
+#      same arguments. When MFEM has no zlib the generator writes the serial mesh uncompressed as
+#      voronoi_cube_tet.mesh (no ".gz"), and the setup step points the copied decks at that name.
 #   3. test_microstructure_e2e_mechanics_*: mechanics on each deck (auto at 1 and 2 ranks, the
 #      serial tet mesh at 1 and 2 ranks, the 2-part decomposition with type = "parallel" at 2
 #      ranks). A test passes when mechanics exits normally.
@@ -58,6 +59,15 @@ if(TARGET mechanics AND TARGET microstructure_generator)
          "file(GLOB _decks \"${_ms_e2e_data}/microstructure/mechanics/*.toml\")\n"
          "file(COPY \${_decks} \"${_ms_e2e_data}/props_cp_voce.txt\" "
          "\"${_ms_e2e_data}/state_cp_voce.txt\" DESTINATION \"${_ms_e2e_dir}\")\n")
+    # Without zlib the generator writes plain serial meshes without ".gz" in the name; the
+    # copied decks are pointed at those names (common/plain_mesh_names.cmake)
+    set(_ms_e2e_serial_mesh voronoi_cube_tet.mesh.gz)
+    if(NOT MFEM_USE_ZLIB)
+        set(_ms_e2e_serial_mesh voronoi_cube_tet.mesh)
+        file(APPEND ${_ms_e2e_setup_script}
+             "set(MS_DECK_DIR \"${_ms_e2e_dir}\")\n"
+             "include(\"${CMAKE_CURRENT_SOURCE_DIR}/common/plain_mesh_names.cmake\")\n")
+    endif()
     add_test(NAME    test_microstructure_e2e_setup
              COMMAND ${CMAKE_COMMAND} -P ${_ms_e2e_setup_script})
     set_tests_properties(test_microstructure_e2e_setup PROPERTIES
@@ -107,7 +117,7 @@ if(TARGET mechanics AND TARGET microstructure_generator)
         set(_ms_e2e_compare_script ${CMAKE_CURRENT_BINARY_DIR}/microstructure_e2e_compare.cmake)
         file(WRITE ${_ms_e2e_compare_script}
              "set(_failed 0)\n"
-             "foreach(_f voronoi_cube_tet.mesh.gz voronoi_cube_tet.mesh.000000 "
+             "foreach(_f ${_ms_e2e_serial_mesh} voronoi_cube_tet.mesh.000000 "
              "voronoi_cube_tet.mesh.000001 voronoi_cube_tet.ori voronoi_cube_tet_grains.csv)\n"
              "  execute_process(COMMAND \${CMAKE_COMMAND} -E compare_files "
              "\"${_ms_e2e_np1_dir}/\${_f}\" \"${_ms_e2e_dir}/\${_f}\" RESULT_VARIABLE _rc)\n"
