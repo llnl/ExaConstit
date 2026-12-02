@@ -166,8 +166,7 @@ void PeriodicConstraints::Assemble() {
 
     // Corners: scan this rank's velocity nodes (the owner of a corner true DOF need not hold a
     // boundary element at that corner, so the surface nodes are not enough). The member arrays
-    // are built as fresh local arrays and then assigned: after the first assembly they may be
-    // device-valid (read by kernels), and Array::operator= copies through the memory manager.
+    // are built as fresh local arrays and then assigned to the emptied members (see below).
     mfem::Array<int> corner_tdofs;
     for (auto& corner : m_reference_corner_vdofs) {
         corner = {-1, -1, -1};
@@ -281,6 +280,13 @@ void PeriodicConstraints::Assemble() {
             reference_corner_vdof_list[3 * i + c] = m_reference_corner_vdofs[i][c];
         }
     }
+    // After the first assembly the members may be valid on the device (kernels and the device
+    // elimination below read them). Array::operator= grows such an array with the device memory
+    // type, which leaves it valid on the device only, while callers also read these lists on the
+    // host. Emptied first, they come back valid on the host, as after the first assembly.
+    m_corner_tdofs.DeleteAll();
+    m_essential_tdofs.DeleteAll();
+    m_reference_corner_vdof_list.DeleteAll();
     m_corner_tdofs = corner_tdofs;
     m_essential_tdofs = essential_tdofs;
     m_reference_corner_vdof_list = reference_corner_vdof_list;
