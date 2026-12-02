@@ -282,8 +282,9 @@ void PeriodicConstraints::Assemble() {
     }
     // After the first assembly the members may be valid on the device (kernels and the device
     // elimination below read them). Array::operator= grows such an array with the device memory
-    // type, which leaves it valid on the device only, while callers also read these lists on the
-    // host. Emptied first, they come back valid on the host, as after the first assembly.
+    // type, which leaves it valid on the device only. Host readers must call HostRead(); emptying
+    // the members first also keeps range-for readers safe (they come back valid on the host, as
+    // after the first assembly).
     m_corner_tdofs.DeleteAll();
     m_essential_tdofs.DeleteAll();
     m_reference_corner_vdof_list.DeleteAll();

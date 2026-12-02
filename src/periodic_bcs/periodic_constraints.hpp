@@ -101,7 +101,8 @@ public:
                                           const mfem::Array<int>& tdofs);
 
     /// All essential true DOFs the mechanics operator must eliminate: the pinned corners and the
-    /// other BCs' DOFs (sorted, unique)
+    /// other BCs' DOFs (sorted, unique). May be valid on the device only: read it on the host
+    /// through HostRead().
     const mfem::Array<int>& GetEssentialTrueDofs() const {
         return m_essential_tdofs;
     }
@@ -154,7 +155,8 @@ public:
         return m_row_nonmortar_tdofs;
     }
 
-    /// Local velocity true DOFs pinned at the corners (essential true DOFs, §12.3)
+    /// Local velocity true DOFs pinned at the corners (essential true DOFs, §12.3). May be valid
+    /// on the device only: read it on the host through HostRead().
     const mfem::Array<int>& GetCornerTrueDofs() const {
         return m_corner_tdofs;
     }

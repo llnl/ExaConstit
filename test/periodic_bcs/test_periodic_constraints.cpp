@@ -122,7 +122,11 @@ TEST_P(PeriodicConstraintsTest, CornersRowsRightHandSideAndFbar) {
     {
         mfem::Vector corners_only(s.fes->GetTrueVSize()), out(pc.NumRows());
         corners_only = 0.0;
-        for (int t : pc.GetCornerTrueDofs()) {
+        // Host reads go through HostRead(): the list may be valid on the device only
+        const mfem::Array<int>& corners = pc.GetCornerTrueDofs();
+        const int* corner_h = corners.HostRead();
+        for (int k = 0; k < corners.Size(); k++) {
+            const int t = corner_h[k];
             corners_only(t) = 1.0 + t % 7;
         }
         pc.GetJacobianBlock().Mult(corners_only, out);
@@ -265,7 +269,10 @@ TEST_P(PeriodicConstraintsTest, OrdinaryBCsOnNonPeriodicFaces) {
     }
     mfem::Vector essential_only(s.fes->GetTrueVSize()), out(pc.NumRows());
     essential_only = 0.0;
-    for (int t : pc.GetEssentialTrueDofs()) {
+    const mfem::Array<int>& essential = pc.GetEssentialTrueDofs();
+    const int* essential_h = essential.HostRead();
+    for (int k = 0; k < essential.Size(); k++) {
+        const int t = essential_h[k];
         essential_only(t) = 1.0 + t % 5;
     }
     pc.GetJacobianBlock().Mult(essential_only, out);
