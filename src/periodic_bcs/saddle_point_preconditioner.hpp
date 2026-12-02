@@ -2,6 +2,7 @@
 
 #include "mfem.hpp"
 
+#include <cstddef>
 #include <memory>
 
 #include "periodic_bcs/hypre_matrix_utils.hpp"
@@ -110,6 +111,21 @@ public:
     /// The augmentation weight in use for the current operator (0 without augmentation)
     double GetActiveGamma() const {
         return m_active_gamma;
+    }
+
+    /// Bytes held on this rank, without K_gamma and the rigid-mode correction: the copies of C_e
+    /// (squared, transposed), the diagonals and work vectors (memory diagnostics)
+    std::size_t MemoryBytes() const;
+
+    /// Bytes of K_gamma (full assembly; 0 otherwise). It takes the place of K, which the deferred
+    /// full assembly never forms.
+    std::size_t TangentMatrixBytes() const {
+        return MatrixBytes(m_K_gamma.get());
+    }
+
+    /// Bytes of the rigid-mode correction (RigidModeCorrection::MemoryBytes())
+    std::size_t RigidModeBytes() const {
+        return m_rigid ? m_rigid->MemoryBytes() : 0;
     }
 
     /// Rigid body modes the coarse correction (§14.8) kept, after SetOperator() (0 to 6)

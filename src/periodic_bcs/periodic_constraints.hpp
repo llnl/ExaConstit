@@ -2,6 +2,7 @@
 
 #include "mfem.hpp"
 
+#include <cstddef>
 #include <memory>
 
 #include "periodic_bcs/mortar_assembly.hpp"
@@ -209,6 +210,20 @@ public:
     const mfem::ParGridFunction& GetReferenceCoordinates() const {
         return m_ref_coords;
     }
+
+    /// Number of surface nodes on this rank (the boundary submesh's nodes)
+    int NumSurfaceNodes() const {
+        return m_surface->GetNumNodes();
+    }
+
+    /**
+     * @brief Bytes this object holds on this rank (memory diagnostics)
+     *
+     * C_e, C_c, G, the row and DOF lists, the kept surface integrals and the surface's own lists:
+     * all sized by the rank's boundary. Not counted: the boundary submesh, its spaces and LOR mesh
+     * (MFEM objects; see PeriodicSurface::MemoryBytes()).
+     */
+    std::size_t MemoryBytes() const;
 
     /// Velocity true DOFs ordered byVDIM (the space of the reference coordinates)
     bool VelocityByVDim() const {

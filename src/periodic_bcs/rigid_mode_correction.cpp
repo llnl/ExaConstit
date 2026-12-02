@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "periodic_bcs/block_vector_utils.hpp"
+#include "periodic_bcs/hypre_matrix_utils.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
 
 namespace exaconstit::periodic {
@@ -270,6 +271,11 @@ std::vector<mfem::Vector> RigidModeCorrection::RigidBodyModes(const mfem::Vector
         });
     }
     return modes;
+}
+
+std::size_t RigidModeCorrection::MemoryBytes() const {
+    return VectorBytes(m_T) + VectorBytes(m_AT) + VectorBytes(m_r1) + m_dot_work.MemoryUsage() +
+           static_cast<std::size_t>(m_E_inv.Height() * m_E_inv.Width()) * sizeof(double);
 }
 
 } // namespace exaconstit::periodic

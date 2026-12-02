@@ -3,6 +3,7 @@
 #include "mfem.hpp"
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -139,6 +140,9 @@ struct SurfaceIntegrals {
  * 1, 9 for an order-2 quadrilateral), i.e. proportional to this rank's boundary.
  */
 SurfaceIntegrals IntegrateSurface(const PeriodicSurface& surface, const MortarPairing& pairing);
+
+/// Bytes of the integrals (memory diagnostics)
+std::size_t MemoryBytes(const SurfaceIntegrals& integrals);
 
 /// The assembled constraint matrix and, per row, the integral of its multiplier
 struct AssembledConstraints {

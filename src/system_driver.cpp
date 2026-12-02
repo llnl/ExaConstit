@@ -19,6 +19,8 @@
 #include <limits>
 #include <map>
 
+#include <sys/resource.h>
+
 /**
  * @brief Dirichlet boundary condition function for MFEM integration
  *
@@ -470,10 +472,18 @@ int SystemDriver::PeriodicEntryOfCurrentStep() const {
 namespace {
 /// Name of the periodic BC multipliers among SimulationState's solver checkpoint vectors
 constexpr const char* PERIODIC_MULTIPLIERS_CHECKPOINT_NAME = "periodic_multipliers";
+
+/// Peak resident memory of this process (kB; getrusage reports kB on Linux)
+long PeakResidentKb() {
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    return usage.ru_maxrss;
+}
 } // namespace
 
 void SystemDriver::SetupPeriodic() {
     CALI_CXX_MARK_SCOPE("system_driver_periodic_setup");
+    const long peak_before_kb = PeakResidentKb();
     using namespace exaconstit::periodic;
     const auto& options = m_sim_state->GetOptions();
     auto fe_space = m_sim_state->GetMeshParFiniteElementSpace();
@@ -577,6 +587,67 @@ void SystemDriver::SetupPeriodic() {
                          "the patch test is not exact on these faces\n";
         }
     }
+    m_periodic_setup_peak_growth_kb = PeakResidentKb() - peak_before_kb;
+}
+
+void SystemDriver::ReportPeriodicMemory() {
+    m_periodic_memory_reported = true;
+    std::size_t solver = 0, rigid = 0, tangent = 0;
+    if (m_periodic_condensed) {
+        solver = m_periodic_condensed->MemoryBytes();
+        rigid = m_periodic_condensed->RigidModeBytes();
+        tangent = m_periodic_condensed->CondensedMatrixBytes();
+    }
+    if (m_periodic_prec) {
+        solver = m_periodic_prec->MemoryBytes();
+        rigid = m_periodic_prec->RigidModeBytes();
+        tangent = m_periodic_prec->TangentMatrixBytes();
+    }
+    constexpr double MB = 1024.0 * 1024.0;
+    const char* names[] = {"velocity true DOFs",
+                           "surface nodes",
+                           "constraint rows",
+                           "constraint C, lists, integrals (MB)",
+                           "operator work vectors (MB)",
+                           "condensation / saddle preconditioner (MB)",
+                           "rigid-mode correction (MB)",
+                           "matrix held in place of K (MB)",
+                           "lambda and its copies (MB)",
+                           "peak resident memory (MB)",
+                           "peak growth in the periodic setup (MB)"};
+    constexpr int N = 11;
+    double local[N] = {
+        static_cast<double>(m_sim_state->GetMeshParFiniteElementSpace()->GetTrueVSize()),
+        static_cast<double>(m_periodic->NumSurfaceNodes()),
+        static_cast<double>(m_periodic->NumRows()),
+        m_periodic->MemoryBytes() / MB,
+        m_periodic_operator->MemoryBytes() / MB,
+        solver / MB,
+        rigid / MB,
+        tangent / MB,
+        (exaconstit::periodic::VectorBytes(m_lambda) +
+         exaconstit::periodic::VectorBytes(m_lambda_start) +
+         exaconstit::periodic::VectorBytes(m_lambda_before_corrector)) /
+            MB,
+        PeakResidentKb() / 1024.0,
+        m_periodic_setup_peak_growth_kb / 1024.0};
+    double lo[N], hi[N], sum[N];
+    MPI_Comm comm = MPI_COMM_WORLD;
+    MPI_Reduce(local, lo, N, MPI_DOUBLE, MPI_MIN, 0, comm);
+    MPI_Reduce(local, hi, N, MPI_DOUBLE, MPI_MAX, 0, comm);
+    MPI_Reduce(local, sum, N, MPI_DOUBLE, MPI_SUM, 0, comm);
+    if (m_sim_state->GetMPIID() != 0) {
+        return;
+    }
+    int num_ranks = 1;
+    MPI_Comm_size(comm, &num_ranks);
+    std::cout << "Periodic BCs: memory per rank after the first step (min / mean / max over "
+              << num_ranks << " ranks):\n";
+    for (int i = 0; i < N; i++) {
+        std::cout << "  " << names[i] << ": " << lo[i] << " / " << sum[i] / num_ranks << " / "
+                  << hi[i] << "\n";
+    }
+    std::cout << std::flush;
 }
 
 void SystemDriver::UpdatePeriodicBCs() {
@@ -798,6 +869,9 @@ void SystemDriver::Solve() {
         ess_bdr_func->SetTime(m_sim_state->GetTime());
     }
     MFEM_VERIFY_0(converged, "Newton Solver did not converge.");
+    if (m_periodic && !m_periodic_memory_reported) {
+        ReportPeriodicMemory();
+    }
     if (m_periodic && m_sim_state->GetOptions().restart.write) {
         // The multipliers start the next step's Newton solve; checkpoints keep them
         // (RestoreSolverState()). A copy: m_lambda must not change before the checkpoint.

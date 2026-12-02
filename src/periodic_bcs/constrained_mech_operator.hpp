@@ -2,6 +2,7 @@
 
 #include "mfem.hpp"
 
+#include <cstddef>
 #include <memory>
 
 #include "periodic_bcs/periodic_constraints.hpp"
@@ -73,6 +74,9 @@ public:
     /// y = [K_e v + C_e^T lambda; C_e v]
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
 
+    /// Bytes of the work vectors on this rank (memory diagnostics)
+    std::size_t MemoryBytes() const;
+
 private:
     PeriodicConstraints& m_constraints;
     const mfem::Operator* m_K = nullptr;
@@ -90,6 +94,9 @@ public:
      * @param constraints The periodic constraint
      */
     ConstrainedMechOperator(mfem::Operator& mech, PeriodicConstraints& constraints);
+
+    /// Bytes of this operator's and its Jacobian's vectors on this rank (memory diagnostics)
+    std::size_t MemoryBytes() const;
 
     /// Block offsets of [v; lambda]: {0, velocity true DOFs, + constraint rows}
     const mfem::Array<int>& GetBlockOffsets() const {

@@ -3,6 +3,7 @@
 #include "mfem.hpp"
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 
@@ -150,6 +151,24 @@ public:
         return m_rigid ? m_rigid->NumKeptModes() : 0;
     }
 
+    /**
+     * @brief Bytes held on this rank, without the condensed matrix and the rigid-mode correction
+     *        (memory diagnostics)
+     *
+     * Q, Y, Pi_R, the Jacobi weights, the selection E_nm, the masks, diagonals and work vectors:
+     * constraint-row sized, plus about twenty velocity-sized vectors.
+     */
+    std::size_t MemoryBytes() const;
+
+    /// Bytes of the condensed matrix Z^T K_e Z + Pi_nm Delta (full assembly; 0 otherwise). It takes
+    /// the place of K, which the deferred full assembly never forms.
+    std::size_t CondensedMatrixBytes() const;
+
+    /// Bytes of the rigid-mode correction (RigidModeCorrection::MemoryBytes(); 0 before Setup())
+    std::size_t RigidModeBytes() const {
+        return m_rigid ? m_rigid->MemoryBytes() : 0;
+    }
+
     /// Number of terms of the series (14.7) beyond the identity (1 for full periodicity)
     int GetSeriesLength() const {
         return m_series_length;
@@ -169,6 +188,10 @@ private:
             }
         }
         void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
+        /// Bytes of the two work vectors
+        std::size_t MemoryBytes() const {
+            return VectorBytes(m_Zx) + VectorBytes(m_KZx);
+        }
 
     private:
         const CondensedSaddlePointSolver& m_owner;

@@ -3,6 +3,7 @@
 #include "mfem.hpp"
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -199,6 +200,15 @@ public:
     int GetNumMixedFaces() const {
         return m_num_mixed_faces;
     }
+
+    /**
+     * @brief Bytes of this rank's node and element lists (memory diagnostics)
+     *
+     * Counts the lists this class holds, all sized by the rank's surface nodes and elements. The
+     * boundary submesh, its spaces and the LOR mesh belong to MFEM and are not counted; the memory
+     * report covers them through the peak memory of the setup.
+     */
+    std::size_t MemoryBytes() const;
 
 private:
     /// Abort unless vertex v of the linear surface mesh is node v of the order-p space (MFEM's LOR

@@ -377,4 +377,20 @@ void PeriodicConstraints::MacroscopicDeformationGradient(
     }
 }
 
+std::size_t PeriodicConstraints::MemoryBytes() const {
+    std::size_t bytes = MatrixBytes(m_C_e.get()) + MatrixBytes(m_C_c.get()) +
+                        VectorBytes(m_row_integrals) + VectorBytes(m_corner_values) +
+                        m_row_component.MemoryUsage() + m_row_nonmortar_tdofs.MemoryUsage() +
+                        m_corner_tdofs.MemoryUsage() + m_other_essential_tdofs.MemoryUsage() +
+                        m_essential_tdofs.MemoryUsage() + m_row_tdofs.MemoryUsage() +
+                        m_reference_corner_vdof_list.MemoryUsage() + m_surface->MemoryBytes();
+    for (const mfem::Vector& G : m_G) {
+        bytes += VectorBytes(G);
+    }
+    if (m_integrals) {
+        bytes += exaconstit::periodic::MemoryBytes(*m_integrals);
+    }
+    return bytes;
+}
+
 } // namespace exaconstit::periodic

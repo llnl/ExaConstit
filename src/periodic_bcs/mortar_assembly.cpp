@@ -764,6 +764,28 @@ bool ResolveHosts(const EmitContext& ctx,
 
 } // namespace
 
+std::size_t MemoryBytes(const SurfaceIntegrals& integrals) {
+    std::size_t bytes = (integrals.faces.capacity() + integrals.edges.capacity()) *
+                        sizeof(ElementIntegrals);
+    for (const auto* list : {&integrals.faces, &integrals.edges}) {
+        for (const ElementIntegrals& e : *list) {
+            bytes += static_cast<std::size_t>(e.cross.Height() * e.cross.Width() +
+                                              e.phi_integrals.Capacity() +
+                                              e.shape_integrals.Capacity()) *
+                     sizeof(double);
+            bytes += e.coupling.capacity() * sizeof(mfem::DenseMatrix) +
+                     e.mortar_tdofs.capacity() * sizeof(e.mortar_tdofs[0]);
+            for (const mfem::DenseMatrix& B : e.coupling) {
+                bytes += static_cast<std::size_t>(B.Height() * B.Width()) * sizeof(double);
+            }
+            for (const auto& tdofs : e.mortar_tdofs) {
+                bytes += tdofs.capacity() * sizeof(tdofs[0]);
+            }
+        }
+    }
+    return bytes;
+}
+
 SurfaceIntegrals IntegrateSurface(const PeriodicSurface& surface, const MortarPairing& pairing) {
     CALI_CXX_MARK_SCOPE("periodic_mortar_integration");
     SurfaceIntegrals integrals;

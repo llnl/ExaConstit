@@ -2,6 +2,7 @@
 
 #include "mfem.hpp"
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -84,6 +85,10 @@ public:
 
     /// y = M r (collective: two global reductions of NumKeptModes() values)
     void Mult(const mfem::Vector& r, mfem::Vector& y) const override;
+
+    /// Bytes held on this rank: T, A T and the work vector, 2 k + 1 velocity-sized vectors
+    /// (memory diagnostics)
+    std::size_t MemoryBytes() const;
 
     /// Number of coarse modes kept at construction (0 to MAX_MODES)
     int NumKeptModes() const {

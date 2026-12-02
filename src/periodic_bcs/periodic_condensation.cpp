@@ -592,4 +592,36 @@ void CondensedSaddlePointSolver::SolveCondensed(const mfem::Vector& rhs, mfem::V
     final_norm = m_krylov->GetFinalNorm();
 }
 
+std::size_t CondensedSaddlePointSolver::MemoryBytes() const {
+    std::size_t bytes = MatrixBytes(m_Cnm_inv.get()) + MatrixBytes(m_Cnm_inv_T.get()) +
+                        MatrixBytes(m_Y.get()) + MatrixBytes(m_Pi_R.get()) +
+                        MatrixBytes(m_nonmortar_selection.get()) + VectorBytes(m_condensed_blocks) +
+                        VectorBytes(m_nonmortar_mask) + VectorBytes(m_nonmortar_diag) +
+                        VectorBytes(m_diag_K) + m_count_work.MemoryUsage() +
+                        m_A_operator.MemoryBytes();
+    for (const auto& V : m_V) {
+        bytes += MatrixBytes(V.get());
+    }
+    for (const mfem::Vector& mask : m_keep_mask) {
+        bytes += VectorBytes(mask);
+    }
+    for (const mfem::Vector* w : {&m_r_v,
+                                  &m_r_lambda,
+                                  &m_d_v,
+                                  &m_d_lambda,
+                                  &m_d_p,
+                                  &m_work,
+                                  &m_rhs,
+                                  &m_w,
+                                  &m_work_lambda,
+                                  &m_work_lambda2}) {
+        bytes += VectorBytes(*w);
+    }
+    return bytes;
+}
+
+std::size_t CondensedSaddlePointSolver::CondensedMatrixBytes() const {
+    return MatrixBytes(m_A_full.get());
+}
+
 } // namespace exaconstit::periodic

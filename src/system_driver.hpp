@@ -147,6 +147,23 @@ private:
     /// Build the periodic constraint and switch the Newton solver to the periodic formulation
     void SetupPeriodic();
 
+    /// Growth of this rank's peak resident memory during SetupPeriodic() (kB)
+    long m_periodic_setup_peak_growth_kb = 0;
+    /// ReportPeriodicMemory() ran
+    bool m_periodic_memory_reported = false;
+
+    /**
+     * @brief Print the memory the periodic objects hold per rank (min / mean / max over ranks),
+     *        once, after the first solved step (when the step's matrices exist; collective)
+     *
+     * Reports the constraint and its lists, the solver's extra matrices and vectors, the
+     * rigid-mode correction, the matrix the periodic solvers hold in place of K, the peak resident
+     * memory and its growth during the periodic setup (which covers the boundary submesh and the
+     * pairing scratch). Everything but the peak is sized by the rank's boundary, apart from the
+     * velocity-sized work vectors. AMGF's SuperLU_DIST factors are not counted.
+     */
+    void ReportPeriodicMemory();
+
     /// Switch to the [[BCs.periodic_bcs]] entry of the current BC step, if it changed: new
     /// constraint rows, essential corner DOFs and sizes; keeps lambda of the rows that remain
     void UpdatePeriodicBCs();

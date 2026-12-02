@@ -145,4 +145,10 @@ void SaddlePointPreconditioner::Mult(const mfem::Vector& x, mfem::Vector& y) con
     }
 }
 
+std::size_t SaddlePointPreconditioner::MemoryBytes() const {
+    return MatrixBytes(m_C_squared.get()) + MatrixBytes(m_C_transpose.get()) +
+           VectorBytes(m_diag_K) + VectorBytes(m_inv_schur_diag) + VectorBytes(m_work_v) +
+           VectorBytes(m_work_v_out) + VectorBytes(m_work_lambda);
+}
+
 } // namespace exaconstit::periodic

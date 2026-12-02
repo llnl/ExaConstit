@@ -3,6 +3,7 @@
 #include "utilities/mechanics_log.hpp"
 
 #include "periodic_bcs/block_vector_utils.hpp"
+#include "periodic_bcs/hypre_matrix_utils.hpp"
 
 namespace exaconstit::periodic {
 
@@ -111,6 +112,15 @@ mfem::Operator& ConstrainedMechOperator::GetGradient(const mfem::Vector& x) cons
     CopyFromBlock(x, 0, m_v);
     m_jacobian->SetVelocityBlock(m_mech.GetGradient(m_v));
     return *m_jacobian;
+}
+
+std::size_t SaddlePointJacobian::MemoryBytes() const {
+    return VectorBytes(m_v) + VectorBytes(m_lambda) + VectorBytes(m_r_v) + VectorBytes(m_r_lambda);
+}
+
+std::size_t ConstrainedMechOperator::MemoryBytes() const {
+    return VectorBytes(m_g) + VectorBytes(m_v) + VectorBytes(m_lambda) + VectorBytes(m_r_v) +
+           VectorBytes(m_r_lambda) + (m_jacobian ? m_jacobian->MemoryBytes() : 0);
 }
 
 } // namespace exaconstit::periodic

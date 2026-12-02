@@ -310,4 +310,19 @@ bool PeriodicSurface::IsMultilinear(const SurfaceParent& parent, double tol) con
     return true;
 }
 
+std::size_t PeriodicSurface::MemoryBytes() const {
+    std::size_t bytes = m_node_coords.capacity() * sizeof(double) +
+                        m_node_velocity_tdof.capacity() * sizeof(HYPRE_BigInt) +
+                        m_node_velocity_vdof.capacity() * sizeof(int) +
+                        m_node_location.capacity() * sizeof(BoxLocation) +
+                        (m_face_elements.capacity() + m_edge_segments.capacity()) *
+                            sizeof(SurfaceElement) +
+                        m_face_parents.capacity() * sizeof(SurfaceParent);
+    for (const SurfaceParent& parent : m_face_parents) {
+        bytes += (parent.nodes.capacity() + parent.sub_elements.capacity()) * sizeof(int) +
+                 parent.on_lower_entity.capacity() / 8;
+    }
+    return bytes;
+}
+
 } // namespace exaconstit::periodic
