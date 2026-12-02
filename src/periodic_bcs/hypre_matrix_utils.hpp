@@ -16,9 +16,13 @@
  * must be read on that side too (`Read(mfem::HypreUsingGPU())`).
  *
  * The host-side helpers read their input matrices on the host (`HostRead()`), which also tells
- * hypre the matrix lives there. MFEM's products, matrix-vector products, `FNorm()`, `GetDiag()`
- * and hypre solvers move a matrix back to hypre's memory space before they use it (the
- * ExaConstit MFEM fork), so the helpers leave their inputs where they are.
+ * hypre the matrix lives there. The ExaConstit MFEM fork moves a matrix back to hypre's memory
+ * space before these uses, so the helpers leave their inputs where they are:
+ * `HypreParMatrix::Mult()` and `MultTranspose()`, `GetDiag(Vector&)`, `Transpose()`, `FNorm()`,
+ * `EliminateRowsCols(rows_cols)`, `EliminateCols()` and `EliminateRows()`; the functions
+ * `ParMult()`, `RAP()`, `Add()` and `ParAdd()`; `HypreSolver::Setup()` / `Mult()` (BoomerAMG and
+ * the other hypre solvers) and `HypreSmoother::SetOperator()` / `Mult()`. Anything else, raw
+ * hypre calls on the `hypre_ParCSRMatrix` included, needs `HypreRead()` after a host access.
  */
 
 namespace exaconstit::periodic {
