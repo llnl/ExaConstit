@@ -111,6 +111,7 @@ void SaddlePointPreconditioner::SetOperator(const mfem::Operator& op) {
 }
 
 void SaddlePointPreconditioner::Mult(const mfem::Vector& x, mfem::Vector& y) const {
+    CALI_CXX_MARK_SCOPE("periodic_saddle_prec_Mult");
     const int num_lambda = m_inv_schur_diag.Size();
     const int offset = m_num_v;
     const double gamma = m_active_gamma;

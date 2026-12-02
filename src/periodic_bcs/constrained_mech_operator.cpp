@@ -39,8 +39,11 @@ void SaddlePointJacobian::Mult(const mfem::Vector& x, mfem::Vector& y) const {
     CopyFromBlock(x, 0, m_v);
     CopyFromBlock(x, m_num_v, m_lambda);
     m_K->Mult(m_v, m_r_v);
-    C.MultTranspose(1.0, m_lambda, 1.0, m_r_v);
-    C.Mult(m_v, m_r_lambda);
+    {
+        CALI_CXX_MARK_SCOPE("periodic_constraint_apply");
+        C.MultTranspose(1.0, m_lambda, 1.0, m_r_v);
+        C.Mult(m_v, m_r_lambda);
+    }
     CopyIntoBlock(y, 0, m_r_v);
     CopyIntoBlock(y, m_num_v, m_r_lambda);
 }
