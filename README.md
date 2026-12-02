@@ -250,6 +250,11 @@ ExaConstit v0.9 introduces significant improvements to output management and fil
 
 ## Advanced Features
 
+### **Periodic Boundary Conditions**
+- **Representative volume elements** - Periodic boundary conditions on box-shaped RVEs, loaded by a macroscopic velocity gradient
+- **Non-matching meshes** - Opposite faces are tied with the mortar method, so tetrahedral polycrystal meshes need not match across the box
+- **Documentation** - User guide [doc/periodic_bcs.md](doc/periodic_bcs.md), theory manual [doc/periodic_bcs_theory.md](doc/periodic_bcs_theory.md)
+
 ### **Mesh Generation & Processing**
 - **Auto-Generated Meshes** - From grain ID files
 - **Neper Integration** - v4 mesh processing with boundary detection

@@ -1,0 +1,512 @@
+# Periodic Boundary Conditions
+
+ExaConstit can impose periodic boundary conditions on a box-shaped representative volume
+element (RVE). The box is loaded by a macroscopic velocity gradient, and opposite faces are tied
+so that the box deforms like one cell of an infinite, periodic microstructure. The ties use the
+mortar method, so the meshes on opposite faces do not have to match: unstructured tetrahedral
+meshes of polycrystals (Neper, gmsh) work as well as voxel-style hexahedral meshes.
+
+This guide covers what the boundary conditions do, how to set them up, which solver options to
+use, how to check a run, and what is not supported. The mathematics, with every derivation, is
+in the theory manual, [`periodic_bcs_theory.md`](periodic_bcs_theory.md) (cited below as
+"theory §n"). Every option is also listed in `src/options.toml`; the source code is in
+`src/periodic_bcs/` (see the developer guide, `developers_guide.md`).
+
+## Contents
+1. [What the boundary conditions do](#what-the-boundary-conditions-do)
+2. [Requirements and a minimal deck](#requirements-and-a-minimal-deck)
+3. [Choosing the periodic faces and components](#choosing-the-periodic-faces-and-components)
+4. [Solver options](#solver-options)
+5. [Higher order, tetrahedra and B-bar](#higher-order-tetrahedra-and-b-bar)
+6. [Restart and GPU runs](#restart-and-gpu-runs)
+7. [Worked example](#worked-example)
+8. [Diagnostics and troubleshooting](#diagnostics-and-troubleshooting)
+9. [Limits and known open items](#limits-and-known-open-items)
+10. [References](#references)
+
+## What the boundary conditions do
+
+An RVE is a small piece of the material, with enough grains to stand for the whole, that is
+loaded by the macroscopic (average) deformation of a material point in a larger part. The
+question it answers is "what stress does this microstructure carry under that deformation?".
+The boundary conditions decide how the average deformation is applied to the box. Prescribing
+the affine velocity on every face (`[[BCs.velocity_gradient_bcs]]` alone) forces the faces to
+stay flat, and the box comes out too stiff (an upper bound on the effective stiffness).
+Periodic boundary conditions let the faces wrinkle, but in the same way on opposite faces, so
+that copies of the deformed box still fit together. For a given RVE size they give effective
+properties closer to those of the bulk material (theory §1.1, §4; Miehe 2003).
+
+ExaConstit solves for the velocity v. With periodic boundary conditions it is split into the
+affine part of the macroscopic velocity gradient L̄ (`velocity_gradient` of
+`[[BCs.velocity_gradient_bcs]]`) and a fluctuation ṽ that takes the same value at matching
+points of opposite faces:
+
+    v(x) = L̄ (x - x0) + ṽ(x),      ṽ(x on the maximum face) = ṽ(x on the minimum face).
+
+As a consequence, the volume average of the deformation gradient equals the macroscopic one,
+F̄, for any material (theory §15.1). How it is done:
+
+- **The box hierarchy** (theory §10). The boundary splits into 8 corners, 12 edges and
+  6 faces. The corners are fixed to the affine velocity L̄ (x - x0), which removes the rigid
+  translation. The edges are tied in groups of four parallel edges, the faces in pairs of
+  opposite faces. Every boundary node is tied once, by the lowest entity it lies on.
+- **The mortar tie** (theory §6, §7). On each face pair, the face at the minimum coordinate is
+  the *non-mortar* side and the face at the maximum coordinate the *mortar* side. The tie is a
+  weak (integral) condition, C v = g, enforced with one Lagrange multiplier per non-mortar node
+  and velocity component. The multipliers are the tractions that hold the faces together. A
+  dual (biorthogonal) multiplier basis makes the non-mortar side's part of C diagonal, so each
+  non-mortar velocity is a weighted average of the mortar velocities near its image; on matching
+  meshes it is an exact copy.
+- **Non-matching faces** (theory §11.2). Each non-mortar element is clipped against the mortar
+  elements it overlaps, and the overlaps are integrated exactly.
+- **The reference configuration** (theory §3). C is built once from the reference coordinates and
+  never changes during the run; the loading enters only through the right-hand side g, which
+  uses the exact F̄ computed from the corner positions (theory §3.1, (3.8)).
+
+| Concept | Theory manual |
+|---|---|
+| Why periodic BCs, and why the mortar method | §1 |
+| Velocity-primal form and the constraint on the velocity | §3 |
+| The total-velocity convention ExaConstit uses | §5.2 |
+| Weak form, D and A^m, the dual basis | §6, §7 |
+| Order p ≥ 2 (the boundary is refined into linear elements, "LOR") | §9, §9.7 |
+| Corners, edges and faces; crosspoint modification | §10 |
+| Non-matching faces | §11 |
+| Partial periodicity and corner pinning | §12 |
+| The saddle-point system and the warm start | §13 |
+| The condensed solver, the rigid-mode correction, the trust region | §14.7, §14.8, §14.9 |
+| The average theorem and the consistency checks | §15 |
+
+## Requirements and a minimal deck
+
+- **The mesh is an axis-aligned box** in its reference configuration, in 3D. Every boundary
+  attribute must lie on one box face, and all six faces must carry boundary elements; otherwise
+  the run stops at setup with "Periodic boundary conditions need an axis-aligned box RVE: ...".
+  The faces are found from the coordinates, so the attribute numbers can be anything. A face may
+  carry several attributes.
+- **A `[[BCs.velocity_gradient_bcs]]` table** is required: its `velocity_gradient` is L̄ and
+  its `origin` is x0. Its `essential_ids` and `essential_comps` do not apply the affine velocity
+  with periodic BCs, but ExaConstit's check that no boundary attribute and component is fixed by
+  both `velocity_bcs` and `velocity_gradient_bcs` still reads them: with `[[BCs.velocity_bcs]]`
+  on some faces, leave those attributes out of the velocity gradient table.
+- **ExaConstit is built with Axom** (it always is: `AXOM_DIR` is required at configure time).
+  The `AMGF` preconditioner also needs MFEM built with SuperLU_DIST (`MFEM_USE_SUPERLU`).
+- Meshes may be graded, and the length unit is arbitrary: every tolerance is relative to the
+  box or to the element size.
+
+A minimal deck: fully periodic, isochoric extension along z, on an auto-generated 5×5×5 box.
+Everything not shown is as in any other ExaConstit deck.
+
+```toml
+[Mesh]
+    type = "auto"
+    periodicity = true
+    [Mesh.Auto]
+        mxyz = [1.0, 1.0, 1.0]
+        nxyz = [5, 5, 5]
+
+[BCs]
+    [BCs.time_info]
+        cycle_dependent = true
+        cycles = [1]
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]   # do not apply the affine velocity with
+        essential_comps = [7, 7, 7, 7, 7, 7] # periodic BCs (see above)
+        velocity_gradient = [[-0.0005, 0.0, 0.0],
+                             [0.0, -0.0005, 0.0],
+                             [0.0, 0.0, 0.001]]
+        origin = [0.0, 0.0, 0.0]
+
+[Solvers]
+    assembly = "EA"
+    rtmodel = "CPU"
+    [Solvers.Krylov]
+        solver = "CG"
+        preconditioner = "JACOBI"
+```
+
+Without a `[[BCs.periodic_bcs]]` table every face pair is periodic in all three velocity
+components. The solver defaults (`periodic_formulation = "CONDENSED"`) work with every assembly
+type and every Krylov solver.
+
+## Choosing the periodic faces and components
+
+### `[[BCs.periodic_bcs]]`
+
+```toml
+[[BCs.periodic_bcs]]
+    essential_ids   = [2, 3, 5, 6]   # boundary attributes of the periodic faces
+    essential_comps = [7, 7, 7, 7]   # velocity components tied on each, or one code for all
+```
+
+- `essential_ids`: boundary attributes of the periodic faces. **Both faces of a pair must be
+  listed with the same code**; a face pair that is not listed is not periodic. With the auto
+  mesh the attributes are 1 / 4 for the z faces (minimum / maximum), 2 / 5 for x and 3 / 6
+  for y.
+- `essential_comps`: the velocity components tied on each listed face, with the component codes
+  of every ExaConstit boundary condition: 0 none, 1 x, 2 y, 3 z, 4 xy, 5 yz, 6 xz, 7 xyz. One
+  integer applies to every listed face. Leaving the key out means 7.
+- Checked when the options are read: the two lists have the same, non-zero length, the codes are
+  0 to 7, the attributes are positive, and `[Mesh] periodicity = true`. Checked at setup (the run
+  stops with a message): every listed attribute is on a box face, a face is not listed with two
+  codes, and both faces of a pair have the same code.
+
+What follows from the codes (theory §12):
+
+- A face pair ties component c when its code contains c. A box edge ties c when both face pairs
+  that meet there tie c; otherwise the face ties run along the edge themselves.
+- **Corner pins.** The corner at the minimum of every axis (the *anchor*) is fixed in all three
+  components; the other seven corners are fixed in every component that some face pair ties.
+  They follow the affine velocity L̄ (x - x0).
+- **Rotation pins.** If a rigid rotation is still free (for instance only x is periodic and
+  nothing fixes y or z), one more corner component is fixed for each free rotation, again to its
+  affine value (a 3-2-1 support of the remaining rigid motion, theory §12.3). This is automatic.
+- **Ordinary BCs on the other components.** `[[BCs.velocity_bcs]]` may fix the components that
+  are *not* periodic on a face, for example v_z on the z faces of a box periodic in x and y.
+  Fixing a periodic component of a periodic face stops the run ("BCs.velocity_bcs on boundary
+  attribute ... fixes velocity component ..., which is periodic on that face"). A
+  `velocity_bcs` value on a corner takes precedence over the corner pin.
+- Faces and components that are neither periodic nor fixed are traction free.
+
+Example, uniaxial loading along z with the z faces held by ordinary BCs and x and y periodic
+(the test deck `test/periodic_bcs/data/periodic_partial.toml.in`):
+
+```toml
+[[BCs.periodic_bcs]]
+    essential_ids = [2, 3, 5, 6]
+    essential_comps = 7
+[[BCs.velocity_bcs]]
+    essential_ids = [1, 4]
+    essential_comps = [3, 3]
+    essential_vals = [0.0, 0.0, 0.0, 0.0, 0.0, 0.001]
+```
+
+### Changing the periodic faces during a run
+
+Give one `[[BCs.periodic_bcs]]` table for the whole run, or one table per entry of
+`BCs.update_steps`: table k is active from step `update_steps[k]` on (`time_info` with
+`cycle_dependent = true` sets `update_steps`, as for every other ExaConstit BC). At a change the
+constraint is re-assembled from the integrals computed at setup (no new search or integration),
+the multipliers of the ties that remain are kept, and the step starts from a warm start through
+the previous tangent (theory §12.4, §13.4). Any other number of tables is an error. The test
+deck `periodic_mask_change.toml.in` goes from fully periodic to periodic in x and y.
+
+### `[Mesh]` options
+
+| Key | Default | Meaning |
+|---|---|---|
+| `periodicity` | `false` | Turn periodic BCs on. |
+| `periodic_tolerance` | `1.0e-10` | A node lies on a box face, edge or corner when its distance from the box plane(s) is below this fraction of the box diagonal; the same test assigns the boundary attributes to faces. Must be in (0, 1e-3). Raise it only for meshes whose boundary nodes are off the box planes by the round-off of a mesh writer. |
+
+## Solver options
+
+### Two ways to solve each Newton step
+
+`[Solvers.Krylov] periodic_formulation` chooses how the linear system of each Newton iteration
+is solved. Both give the same Newton iterates (to the Krylov tolerance).
+
+- **`"CONDENSED"` (default; theory §14.7).** The non-mortar velocities are computed from the
+  constraint instead of being solved for, which removes the multipliers from the linear solve.
+  What is left is a symmetric positive definite system of the velocity's size, so **every
+  Krylov solver (CG included) and every preconditioner the assembly type allows** works on it,
+  as without periodic BCs. The constraint holds to round-off whatever the Krylov tolerance.
+  Use this unless you have a reason not to.
+- **`"SADDLE_POINT"`.** The velocities and the multipliers are solved together. The system is
+  indefinite, so `solver` must be `"GMRES"`, `"MINRES"` or `"BICGSTAB"` (CG is refused at
+  validation). GMRES gets a block upper-triangular preconditioner, MINRES a symmetric block
+  diagonal one (`src/periodic_bcs/saddle_point_preconditioner.hpp`). It is needed only for
+  `AMGF`.
+
+The other `[Solvers.Krylov]` keys (`rel_tol`, `abs_tol`, `iter`, `adaptive_rel_tol`) mean what
+they mean without periodic BCs; with `"CONDENSED"` they apply to the condensed solve.
+
+### Preconditioners
+
+The usual rules of the assembly type apply (see `src/options.toml`; any other choice is replaced
+by `JACOBI` with a warning):
+
+| Assembly / device | Allowed `preconditioner` | Notes with periodic BCs |
+|---|---|---|
+| `EA` or `PA` (CPU or GPU) | `JACOBI`, `BLOCK_JACOBI` | Condensed: Jacobi or node-block Jacobi of the condensed matrix, built without assembling it. Saddle point: Jacobi or node-block Jacobi of K. |
+| `FULL`, CPU | `JACOBI`, `AMG`, `ILU`, `L1GS`, `CHEBYSHEV`, `AMGF` | Condensed: the preconditioner acts on the assembled condensed matrix. `AMGF` only with `"SADDLE_POINT"`. |
+| `FULL`, GPU (hypre built for the GPU) | `JACOBI`, `AMG`, `CHEBYSHEV` | `AMGF` is refused on a GPU. |
+
+- **`AMG` settings for periodic runs** (automatic; `src/solvers/systems_amg.hpp`,
+  `SetPeriodicCoarsening()`). The ties across the box make the default AMG hierarchy larger than
+  for the same mesh without periodic BCs. With hypre on the CPU, periodic runs use aggressive
+  coarsening on the finest level, at most 3 interpolation entries per row and a strength
+  threshold of 0.25. With hypre on a GPU only the threshold 0.25 is changed (MFEM's GPU AMG
+  defaults stay; hypre's GPU interpolation on an aggressive level differs from the CPU one).
+- **The rigid-mode correction** (automatic, no option; theory §14.8). A periodic box is held
+  against rigid motion only by its pinned corners, so the six rigid body modes are nearly free
+  and point-wise preconditioners (Jacobi) cannot represent them; AMG does only approximately.
+  Both formulations wrap the chosen preconditioner in a coarse correction that solves exactly for
+  the rigid part of every residual. It costs two global reductions of at most 6 numbers per
+  Krylov iteration and 13 velocity-sized vectors per rank. For a symmetric positive definite
+  system and preconditioner (the condensed formulation) it does not increase the effective
+  condition number (Tang et al. 2009).
+- **`periodic_augmentation`** (default `3.0`; `"SADDLE_POINT"` with `FULL` only). The
+  velocity-block preconditioner is built from the augmented matrix
+  K + γ Cᵀ Ŝ⁻¹ C, γ = `periodic_augmentation`, which adds the ties across the box that the
+  material stiffness K alone lacks (Ŝ: the diagonal approximation of the multiplier Schur
+  complement, which gives the added term the local scale of K). γ is dimensionless; 3 had the
+  fewest Krylov iterations overall in the preconditioner study; larger values help `ILU`
+  slightly and slow `JACOBI`, `L1GS` and `CHEBYSHEV`; 0 turns it off. It must be ≥ 0. It has no
+  effect with `"CONDENSED"` or with `EA` / `PA`.
+- **`AMGF`** (AMG with filtering; Petrides et al. 2025; theory §14.3). AMG plus an exact
+  SuperLU_DIST solve on the velocity DOFs the constraint couples, i.e. the box surface. Needs
+  `"SADDLE_POINT"`, `FULL`, a CPU `rtmodel` and MFEM with SuperLU_DIST; every other combination
+  is refused at validation. The surface is about 6/n of the DOFs of an n³ hex mesh (45 % at
+  n = 10), and its direct solve is the part of the run whose time and memory grow fastest with
+  the mesh. Without ParMETIS, SuperLU_DIST gathers the subspace's sparsity pattern on every rank
+  to order it, so its memory does not scale with the rank's share of the boundary. In the solver
+  study it needed few iterations but was slower and larger than condensed CG + AMG at every
+  size. It is kept for experiments; it is not recommended.
+
+**Which to pick.** With `FULL` on the CPU, `"CONDENSED"` with CG and `AMG` was the fastest
+choice in the solver study from 20³ elements on. With `EA` or `PA` (the GPU path), use
+`"CONDENSED"` with CG and `JACOBI` or `BLOCK_JACOBI`. On the saddle-point formulation, `ILU`,
+`CHEBYSHEV` and `JACOBI` stall on large polycrystals.
+
+### Nonlinear solvers and failed steps
+
+- `nl_solver = "NR"` and `"NRLS"` work with both formulations. `"NRLS"` (Newton with a line
+  search) helps on hard first steps, such as a large plastic step from an elastic start with
+  B-bar at p = 2 (see below).
+- `nl_solver = "TRDOG"` (trust-region dogleg) works only with `"CONDENSED"` (refused otherwise).
+  It runs on the residual with the constraint eliminated, which is a force residual as without
+  periodic BCs, so its trust region does not depend on the length unit (theory §14.9). As
+  without periodic BCs, `adaptive_rel_tol` is ignored with a warning.
+- **Failed steps** are retried with a smaller dt exactly as without periodic BCs (see `[Time]`
+  in `src/options.toml`): `[Time.Auto]` continues from the smaller dt, fixed and custom steps
+  finish the step in sub-steps. Every attempt starts from the last converged velocities and the
+  multipliers of the start of the step; on a step where the boundary conditions change, the warm
+  start is repeated at the smaller dt.
+- The monotonic z-loading BC (`BCs.expt_mono_def_flag`) cannot be combined with periodic BCs.
+
+## Higher order, tetrahedra and B-bar
+
+- **Order p = 2** (`p_refinement = 2`) works on hexahedra and tetrahedra, with matching and
+  non-matching faces, with both formulations. The boundary of each order-p face element is
+  refined into p² linear elements ("low-order refined", LOR), the multipliers live on that
+  refined boundary, and they are made biorthogonal to the order-p shape functions, so that a
+  uniform traction is balanced with the consistent nodal forces on both sides (theory §9.7,
+  marked there as a proposal pending review). A homogeneous RVE is then solved exactly by the
+  affine field on non-matching faces too (the patch test). Order 3 passes the same patch test in
+  the unit tests but has no regression deck.
+- **Tetrahedral meshes with non-matching faces** at p = 2 are the case this was built for: the
+  regression deck `periodic_tet_p2` runs a gmsh tetrahedral cube whose opposite faces do not
+  match, and its derived decks run it with B-bar and with the saddle-point formulation.
+- **Setup warnings at p ≥ 2** (the run continues, but the patch test is no longer exact on the
+  elements concerned): boundary elements whose nodes are not at the straight-sided positions of
+  their vertices, and box faces meshed with both triangles and quadrilaterals.
+- **B-bar** (`integ_model = "BBAR"`) works with periodic BCs at p = 1 and p = 2. On the hex
+  p = 2 B-bar decks, plain Newton (`"NR"`) diverged on the first, strongly plastic step with
+  periodic and with affine Dirichlet BCs alike; `"NRLS"` converges it. The average deformation
+  gradient written by ExaConstit is weighted by the current volume, so with B-bar at p = 2 it
+  differs from F̄ by a few 1e-6 (the reference-volume average matches F̄ to round-off).
+- The velocity space must be ExaConstit's usual H1 space with Gauss-Lobatto nodes (always the
+  case) and order-p shape functions whose integrals are not negative (true for every order
+  ExaConstit builds).
+
+## Restart and GPU runs
+
+**Restart** works with periodic BCs (see [`restart.md`](restart.md)). The checkpoint stores the
+multipliers of the last converged step; everything else (the constraint, the corner pins, the
+solver objects) is rebuilt from the restored mesh. `[[BCs.periodic_bcs]]`, `velocity_bcs` on
+non-periodic faces, the steps at which they change and `Mesh.periodic_tolerance` must stay as
+they were up to the restart step; a checkpoint of a periodic run cannot be restarted without
+periodicity, nor the other way round. A restart on the same number of ranks continues bitwise,
+also with AMGF, the trust region, retried steps and on a GPU (the restart tests listed in
+`restart.md`).
+
+**GPU** (`rtmodel = "GPU"`): the periodic setup (finding the box, pairing the faces, assembling
+C) runs once on the host; every per-iteration operation (C v, Cᵀ λ, the right-hand side, the
+condensation, the preconditioners, the rigid-mode correction) runs on the device.
+
+- `EA` and `PA` with `"CONDENSED"` and `JACOBI` or `BLOCK_JACOBI` is the matrix-free GPU path.
+- `FULL` needs hypre built for the GPU (validation refuses it otherwise). With `FULL` the
+  periodic solver keeps only the matrix it preconditions with (the condensed matrix, or the
+  augmented matrix for `"SADDLE_POINT"`) and not K as well. The device memory peak was within
+  4 % of the same run without periodic BCs in the measurements (up to 50³ elements on one GPU).
+- `AMGF` is CPU only.
+- `FULL` + `AMG` on a GPU needed 1.5 to 1.8 times the Krylov iterations of the CPU on a
+  periodic uniaxial deck; without periodic BCs, MFEM's GPU AMG defaults needed about 4.4 times
+  the CPU iterations on the matching deck. The GPU AMG relaxation has not been tuned.
+
+## Worked example
+
+The regression deck `test/periodic_bcs/data/periodic_voce_ea.toml.in` is a 5×5×5 box of 125
+FCC Voce grains (one grain per element), fully periodic, under isochoric extension along z at
+1e-3 /s for 5 steps of dt = 1 (into the elastic-plastic transition). It uses element assembly,
+the condensed formulation with MINRES and Jacobi, and writes the volume-average stress and
+deformation gradient.
+
+**Through the test suite** (in a configured build directory):
+
+```bash
+ctest -R "periodic_voce_ea_" --output-on-failure
+```
+
+This runs the deck on 1 and 2 ranks and checks that the average stress matches the stored
+reference (`data/periodic_voce_ea_avg_stress.txt`, to 1e-6 relative), that 1 and 2 ranks agree,
+and that the average deformation gradient equals (I + dt L̄)ⁿ to 1e-6. `ctest -R periodic` runs
+every periodic test, including the variants of this deck with other solvers.
+
+**By hand**, from the deck CMake writes into the build directory:
+
+```bash
+cp <build>/test/periodic_bcs/periodic_voce_ea/np1/periodic_voce_ea.toml .
+mpirun -np 2 <build>/bin/mechanics -opt periodic_voce_ea.toml
+```
+
+What to look for in the output (2 ranks; the numbers are those of this deck):
+
+```text
+  Linear solver:
+    Type: MINRES
+    Preconditioner: Jacobi
+    Periodic formulation: condensed
+...
+Periodic BCs: 0 boundary elements without a multiplier, 0 covered by an extended neighbouring multiplier
+...
+Changing boundary conditions this step: 1
+Newton iteration  0 : ||r|| = 0.0248902
+...
+Newton iteration  4 : ||r|| = 4.73706e-07, ||r||/||r_0|| = 1.90318e-05
+Periodic BCs: memory per rank after the first step (min / mean / max over 2 ranks; MB = MiB):
+  velocity true DOFs: 258 / 324 / 390
+  surface nodes: 87 / 87 / 87
+  constraint rows: 123 / 126 / 129
+  ...
+```
+
+The first step starts from a warm start (it changes the boundary conditions, from none to
+these); the five steps converge in 4, 4, 3, 2 and 2 Newton iterations. The results are in
+`results/periodic_voce_ea/`: `avg_stress_global.txt` (Cauchy stress, Voigt order xx yy zz yz xz
+xy) and `avg_def_grad_global.txt` (F, column by column: F11 F21 F31 F12 ...). After step 1,
+F11 = F22 = 0.9995 and F33 = 1.001 = 1 + dt L̄₃₃, and the off-diagonal entries are at the
+Newton tolerance (about 1e-9). To check the average deformation gradient of your own run:
+
+```bash
+python3 test/periodic_bcs/check_average_deformation.py results 1.0 \
+    "-0.0005 0 0 0 -0.0005 0 0 0 0.001" 012 1e-6
+# largest |<F> - (I + dt L)^n| over 5 steps, columns [0, 1, 2]: 1.325e-08 (tolerance 1.0e-06)
+```
+
+The last two arguments are the columns of F whose face pairs are periodic ("01" for x and y
+only) and the tolerance; `auto` instead of the dt reads each step's dt from the time column.
+
+## Diagnostics and troubleshooting
+
+### What a periodic run prints
+
+- In the options summary: `Periodicity: Enabled` and `Periodic formulation: condensed` (or
+  `saddle point`).
+- After setup, on rank 0:
+  - `Periodic BCs: N boundary elements without a multiplier, M covered by an extended
+    neighbouring multiplier`. M counts non-mortar elements all of whose nodes are tied at a lower
+    level (edges, corners, ordinary BCs); a neighbouring multiplier is extended over them. N
+    should be 0: those elements have no multiplier testing their area.
+  - `Periodic BCs: AMGF subspace of S of T velocity DOFs` (AMGF only).
+  - The two p ≥ 2 warnings of [Higher order, tetrahedra and B-bar](#higher-order-tetrahedra-and-b-bar).
+- The Newton lines are the usual ones. With NR or NRLS, ‖r‖ is the norm of the whole residual:
+  the force residual and the constraint violation C v − g. With TRDOG it is the force residual
+  with the constraint eliminated.
+- Once, after the first converged step, the **memory report**: minimum, mean and maximum over the
+  ranks of
+  - the rank's velocity true DOFs, surface nodes and constraint rows;
+  - the bytes of the constraint (C and its lists and integrals), the operator's work vectors,
+    the condensation or saddle-point preconditioner, the rigid-mode correction, the assembled
+    condensed or augmented matrix (with `FULL` it replaces K, which the periodic run never
+    assembles), and the multipliers;
+  - the peak resident memory of the process and its growth during the periodic setup (the
+    boundary submesh, its refinement and the pairing scratch; a lower bound, since a peak only
+    grows above the earlier peak).
+
+  Everything except the work vectors and the peak is proportional to the rank's share of the
+  boundary: a rank without a periodic face reports no surface nodes and no constraint rows. Not
+  counted: AMGF and its SuperLU_DIST factors, the Krylov solvers' own vectors, the trust-region
+  objects, hypre's communication buffers, and device memory.
+- Output files: periodic runs write the same volume averages as any run
+  (`[PostProcessing.volume_averages]`). There is no separate periodic output file; the check of
+  the average deformation gradient above is the main consistency test (theory §15.1). The
+  multipliers are not written.
+
+### How to spot a bad setup
+
+| Symptom | Likely cause |
+|---|---|
+| Setup stops with "need an axis-aligned box RVE: boundary attribute a has k boundary elements that do not lie on a face of the axis-aligned box ..." | The mesh is not a box, is rotated, or one attribute covers a curved or interior surface. The message gives the largest distance from a face plane: if it is round-off of the mesh writer, raise `periodic_tolerance`. |
+| "... covers more than one box face" or "no boundary element lies on box face f" | An attribute spans two faces, or a face has no boundary elements; give each face its own attribute(s). |
+| "BCs.periodic_bcs: both faces of the pair normal to axis a must be listed, with the same component code" | Only one face of a pair is listed, or the two have different codes. |
+| "BCs.velocity_bcs ... fixes velocity component c, which is periodic on that face" | A `velocity_bcs` table fixes a periodic component; make that component non-periodic on the pair or drop the BC. |
+| Validation error "the periodic saddle-point system is indefinite; CG cannot solve it" | `"SADDLE_POINT"` with CG; use `"CONDENSED"` or GMRES / MINRES / BICGSTAB. |
+| Validation error on `AMGF` | It needs `"SADDLE_POINT"`, `FULL`, a CPU `rtmodel` and MFEM with SuperLU_DIST. |
+| `<F>` differs from (I + dt L̄)ⁿ by much more than the Newton tolerance in a periodic column | The run did not converge, or that column's face pair is not periodic (columns of non-periodic pairs are free). |
+| `RigidModeCorrection: a coarse mode without energy (the operator is not positive definite on the selected DOFs)` | The tangent lost positive definiteness at a far Newton iterate (seen when plain NR walked away on a hard plastic step); try `"NRLS"` or a smaller first step. |
+| Many Krylov iterations with `FULL` on the saddle-point path | Use `"CONDENSED"` with CG + AMG, or check `periodic_augmentation` (0 turns the augmentation off). |
+
+## Limits and known open items
+
+**Not supported:**
+- Boxes that are not aligned with the coordinate axes, and RVEs that are not boxes.
+- Fluctuation-only formulations, uniform-traction boundary conditions, and stabilized
+  multipliers (theory §9.3 R3); the theory manual describes them, the code does not implement
+  them.
+- Restart on a different number of ranks (as for every restart).
+- `AMGF` on a GPU.
+
+**Performance and memory** (from the scaling study on one workstation, 1 to 12 ranks and up
+to 128 oversubscribed ranks; not yet measured on a large machine):
+- The periodic objects added 1.6 % to 4 % to the peak memory of the same run without periodic
+  BCs on the CPU; with `FULL` the condensed path's peak was lower than the non-periodic one,
+  since the condensed matrix takes the place of K.
+- Messages and bytes per rank and per Krylov iteration grew less than twofold from 16 to 128
+  ranks. The constraint products exchange data only with the ranks that own face partners;
+  BoomerAMG's coarse levels talk to many more ranks, with or without periodic BCs.
+- Every rank, including ranks without a periodic face, holds the rigid-mode correction's 13
+  velocity-sized vectors and the periodic solver's work vectors (inside the memory budget).
+- The rigid-mode correction's two reductions per Krylov iteration are a larger share of a cheap
+  EA + Jacobi iteration than of an AMG iteration; how they behave on a large machine has not been
+  measured.
+
+**Open items:**
+- The order-p multipliers of theory §9.7 are a proposal pending review; the box-edge ties stay
+  linear at p ≥ 2, and the convergence rates under refinement at p = 2 have not been measured.
+- The consistency diagnostics η_F and η_HM and the stress recovered from the multipliers (theory
+  §15) are not printed; the average deformation gradient check is done by the tests.
+- `FULL` + `AMG` on a GPU needs more Krylov iterations than on the CPU (above).
+- Tested on NVIDIA GPUs (CUDA) only, not on AMD GPUs (HIP).
+
+## References
+
+The mathematics and its sources are in the theory manual, §18. The works this guide refers to
+directly:
+
+- Wohlmuth, B. I. (2000). A mortar finite element method using dual spaces for the Lagrange
+  multiplier. *SIAM Journal on Numerical Analysis* 38(3), 989–1012.
+  doi:10.1137/S0036142999350929. (The dual multiplier basis.)
+- Miehe, C. (2003). Computational micro-to-macro transitions for discretized micro-structures of
+  heterogeneous materials at finite strains based on the minimization of averaged incremental
+  energy. *Computer Methods in Applied Mechanics and Engineering* 192(5–6), 559–591.
+  doi:10.1016/S0045-7825(02)00564-9. (Periodic boundary conditions in computational
+  homogenization.)
+- Rodrigues Lopes, I. A., Ferreira, B. P. & Andrade Pires, F. M. (2021). On the efficient
+  enforcement of uniform traction and mortar periodic boundary conditions in computational
+  homogenisation. *Computer Methods in Applied Mechanics and Engineering* 384, 113930.
+  doi:10.1016/j.cma.2021.113930. (Mortar periodic boundary conditions; the total-velocity
+  convention.)
+- Benzi, M., Golub, G. H. & Liesen, J. (2005). Numerical solution of saddle point problems.
+  *Acta Numerica* 14, 1–137. doi:10.1017/S0962492904000212. (Saddle-point solvers, the
+  null-space method behind the condensed formulation.)
+- Tang, J. M., Nabben, R., Vuik, C. & Erlangga, Y. A. (2009). Comparison of two-level
+  preconditioners derived from deflation, domain decomposition and multigrid methods. *Journal
+  of Scientific Computing* 39(3), 340–370. doi:10.1007/s10915-009-9272-6. (The rigid-mode
+  correction.)
+- Petrides, S., Hartland, T., Kolev, T., Lee, C. S., Puso, M., Solberg, J., Chin, E. B.,
+  Wang, J. & Petra, C. (2025). Algebraic multigrid with filtering: an efficient preconditioner
+  for interior point methods in large-scale contact mechanics optimization. arXiv:2505.18576.
+  (AMGF.)
+- Nocedal, J. & Wright, S. J. (2006). *Numerical Optimization* (2nd ed.). Springer.
+  doi:10.1007/978-0-387-40065-5. (Trust-region methods.)
