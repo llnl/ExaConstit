@@ -1030,7 +1030,7 @@ TEST(PeriodicPatchWarmStart, CondensedSolveIsExact) {
     CheckWarmStart(true, true);
 }
 
-#if defined(MFEM_USE_nmUPERLU)
+#if defined(MFEM_USE_SUPERLU)
 TEST(PeriodicPatchAmgf, SolvesHeterogeneousRve) {
     // AMGF on the augmented velocity block (SuperLU_DIST on the constraint DOFs) must solve the
     // heterogeneous patch problems to the same answer as AMG, on any rank count
