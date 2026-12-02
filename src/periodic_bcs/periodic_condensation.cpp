@@ -104,6 +104,29 @@ int AddToDiagonalEntries(mfem::HypreParMatrix& A,
     return missing;
 }
 
+/// delta[i] on every row i of A's diag block with mask[i] != 0 that stores no diagonal entry, 0 on
+/// every other row (in hypre's memory and execution space)
+void MissingDiagonalEntries(mfem::HypreParMatrix& A,
+                            const mfem::Vector& mask,
+                            const mfem::Vector& delta,
+                            mfem::Vector& out) {
+    A.HypreRead();
+    const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(static_cast<hypre_ParCSRMatrix*>(A));
+    const HYPRE_Int* row_start = hypre_CSRMatrixI(diag);
+    const HYPRE_Int* col = hypre_CSRMatrixJ(diag);
+    const bool on_device = mfem::HypreUsingGPU();
+    const auto M = mask.Read(on_device);
+    const auto D = delta.Read(on_device);
+    auto O = out.Write(on_device);
+    mfem::hypre_forall(A.Height(), [=] MFEM_HOST_DEVICE(int i) {
+        bool found = false;
+        for (HYPRE_Int k = row_start[i]; k < row_start[i + 1] && !found; k++) {
+            found = col[k] == i;
+        }
+        O[i] = (M[i] == 0.0 || found) ? 0.0 : D[i];
+    });
+}
+
 } // namespace
 
 CondensedSaddlePointSolver::CondensedSaddlePointSolver(
@@ -390,41 +413,24 @@ void CondensedSaddlePointSolver::ApplyZt(const mfem::Vector& x, mfem::Vector& y)
 
 void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
     // Pi_nm Delta on the non-mortar rows of the condensed matrix, in place on the diagonal entries
-    // hypre keeps in every row of a square product, without moving the matrix out of hypre's
-    // memory space; a new matrix (a full copy) only if one is missing
+    // when every such row stores one, without moving the matrix out of hypre's memory space.
+    // hypre's host product stores a diagonal entry in every row of a square product; its device
+    // product does not store one in the rows it leaves empty, which are the non-mortar rows of Z^T
+    // K_e Z, so on a GPU the sum below runs at every Newton step.
     mfem::HypreParMatrix& A = *m_A_full;
     int missing = AddToDiagonalEntries(A, m_nonmortar_mask, m_nonmortar_diag, m_count_work);
     MPI_Allreduce(MPI_IN_PLACE, &missing, 1, MPI_INT, MPI_SUM, A.GetComm());
     if (missing == 0) {
         return;
     }
-    // Some non-mortar row had no diagonal entry: add the non-mortar block as a matrix. The rows
-    // that did have one already hold Delta, so the block only carries the missing ones. This
-    // path is not expected in practice and runs on the host (see hypre_matrix_utils.hpp).
+    // Some non-mortar row had no diagonal entry: add the diagonal matrix of the missing ones (0 on
+    // every other row, as before: the rows that did have one already hold Delta) into a new matrix
     mfem::Vector missing_delta(m_nonmortar_diag.Size());
-    {
-        A.HostRead();
-        const hypre_CSRMatrix* diag = hypre_ParCSRMatrixDiag(static_cast<hypre_ParCSRMatrix*>(A));
-        const HYPRE_Int* I = hypre_CSRMatrixI(diag);
-        const HYPRE_Int* J = hypre_CSRMatrixJ(diag);
-        const double* mask = m_nonmortar_mask.HostRead();
-        const double* delta = m_nonmortar_diag.HostRead();
-        double* m_h = missing_delta.HostWrite();
-        for (int i = 0; i < A.Height(); i++) {
-            m_h[i] = 0.0;
-            if (mask[i] == 0.0) {
-                continue;
-            }
-            bool found = false;
-            for (HYPRE_Int k = I[i]; k < I[i + 1] && !found; k++) {
-                found = J[k] == i;
-            }
-            m_h[i] = found ? 0.0 : delta[i];
-        }
-    }
+    MissingDiagonalEntries(A, m_nonmortar_mask, m_nonmortar_diag, missing_delta);
     std::unique_ptr<mfem::HypreParMatrix> D = DiagonalMatrix(
         A.GetComm(), missing_delta, A.RowPart(), A.GetGlobalNumRows());
-    m_A_full.reset(mfem::Add(1.0, A, 1.0, *D));
+    // Without hypre's sum workspace: on a GPU that is the largest transient of the step
+    m_A_full = AddMatrices(A, 1.0, *D);
 }
 
 void CondensedSaddlePointSolver::KeepEntries(const mfem::Vector& x, mfem::Vector& y) const {

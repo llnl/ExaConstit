@@ -117,6 +117,30 @@ foreach(_np 1 2 4)
 endforeach()
 list(APPEND _periodic_unit_suites "*PeriodicPatch*")
 
+# Memory and communication per rank (plan §7.4): ranks without a boundary vertex hold no
+# constraint and send nothing in it, and the periodic objects' bytes per surface node and per
+# velocity DOF stay under bounds that hold at any size (suite PeriodicScaling)
+foreach(_np 1 2 4)
+    if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+        blt_add_test(NAME          test_periodic_scaling_np${_np}
+                     COMMAND       exaconstit_tests --gtest_filter=PeriodicScaling.*
+                     NUM_MPI_TASKS ${_np})
+    endif()
+endforeach()
+list(APPEND _periodic_unit_suites "PeriodicScaling.*")
+
+# The hypre matrix helpers: AddMatrices equals mfem::Add bit for bit (its own sum with hypre on a
+# GPU, without hypre's sum workspace), and MatrixBytes (suite PeriodicMatrixUtils)
+exaconstit_add_test_sources(test_hypre_matrix_utils.cpp)
+foreach(_np 1 2 3)
+    if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+        blt_add_test(NAME          test_periodic_matrix_utils_np${_np}
+                     COMMAND       exaconstit_tests --gtest_filter=PeriodicMatrixUtils.*
+                     NUM_MPI_TASKS ${_np})
+    endif()
+endforeach()
+list(APPEND _periodic_unit_suites "PeriodicMatrixUtils.*")
+
 # All the suites above with a device configured (exaconstit_tests --device): MFEM's debug device
 # in every build, which faults on host access to data that is valid on the "device" only
 # (host/device validity bugs, without a GPU), on one rank (it runs every suite, and is the slowest

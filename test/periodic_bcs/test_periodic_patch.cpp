@@ -21,8 +21,14 @@
  * C u - g, and runs on hex and tet meshes of order 1 and 2 (the old values only exist for hex
  * order 1).
  *
+ * The suite PeriodicScaling uses the same solves for the memory and communication per rank of
+ * plan §7.4: ranks without a boundary vertex hold and send nothing in the constraint, and the
+ * periodic objects' bytes per surface node and per velocity DOF stay under bounds that do not
+ * depend on the mesh size or the number of ranks.
+ *
  * In exaconstit_tests (test/exaconstit_tests.hpp):
  *     mpirun -np 2 exaconstit_tests --gtest_filter='*PeriodicPatch*'
+ *     mpirun -np 4 exaconstit_tests --gtest_filter='PeriodicScaling.*'
  */
 #include "solvers/systems_amg.hpp"
 #include "solvers/trust_region_solver.hpp"
@@ -226,6 +232,19 @@ struct PatchResult {
     int nonlinear_iterations = 0;
     /// Rigid body modes of the coarse correction in the solve (§14.8)
     int rigid_modes = -1;
+    /// Memory per rank (plan §7.2 / 7.4), the largest over the ranks: the constraint's bytes per
+    /// surface node (ranks with surface nodes), and per velocity true DOF the bytes of the
+    /// periodic operator and solver (or preconditioner) and of the rigid-mode correction
+    double constraint_bytes_per_surface_node = 0.0;
+    double solver_bytes_per_dof = 0.0;
+    double rigid_bytes_per_dof = 0.0;
+    /// interior_rank only, the largest over the ranks other than 0 (no boundary vertex): the
+    /// constraint's bytes, its rows, and the ranks C_e's communication package sends to
+    double interior_constraint_bytes = -1.0;
+    int interior_rows = -1;
+    int interior_sends = -1;
+    /// The ranks C_e's communication package sends to, the largest over all ranks
+    int max_sends = -1;
 };
 
 /// The 4^3 patch RVE: mesh, order-p vector H1 space (byNODES) and reference coordinates
@@ -605,6 +624,44 @@ PatchResult RunPatch(mfem::Element::Type type,
     mfem::Vector du(u);
     du -= u_lin;
     result.fluctuation = mfem::GlobalLpNorm(mfem::infinity(), du.Normlinf(), MPI_COMM_WORLD);
+
+    // Memory and communication per rank (the counted objects, as SystemDriver reports them)
+    {
+        std::size_t solver_bytes = op.MemoryBytes();
+        std::size_t rigid_bytes = 0;
+        if (auto* condensed_solver = dynamic_cast<CondensedSaddlePointSolver*>(linear.get())) {
+            solver_bytes += condensed_solver->MemoryBytes();
+            rigid_bytes = condensed_solver->RigidModeBytes();
+        } else if (prec) {
+            solver_bytes += prec->MemoryBytes();
+            rigid_bytes = prec->RigidModeBytes();
+        }
+        const double dofs = std::max(1, fes.GetTrueVSize());
+        hypre_ParCSRMatrix* C_e = constraints.GetJacobianBlock();
+        if (hypre_ParCSRMatrixCommPkg(C_e) == nullptr) {
+            hypre_MatvecCommPkgCreate(C_e);
+        }
+        const int sends = hypre_ParCSRCommPkgNumSends(hypre_ParCSRMatrixCommPkg(C_e));
+        const bool interior = variant.interior_rank && mfem::Mpi::WorldRank() > 0;
+        double local_max[7] = {constraints.NumSurfaceNodes() > 0
+                                   ? static_cast<double>(constraints.MemoryBytes()) /
+                                         constraints.NumSurfaceNodes()
+                                   : 0.0,
+                               solver_bytes / dofs,
+                               rigid_bytes / dofs,
+                               interior ? static_cast<double>(constraints.MemoryBytes()) : -1.0,
+                               interior ? static_cast<double>(constraints.NumRows()) : -1.0,
+                               interior ? static_cast<double>(sends) : -1.0,
+                               static_cast<double>(sends)};
+        MPI_Allreduce(MPI_IN_PLACE, local_max, 7, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+        result.constraint_bytes_per_surface_node = local_max[0];
+        result.solver_bytes_per_dof = local_max[1];
+        result.rigid_bytes_per_dof = local_max[2];
+        result.interior_constraint_bytes = local_max[3];
+        result.interior_rows = static_cast<int>(local_max[4]);
+        result.interior_sends = static_cast<int>(local_max[5]);
+        result.max_sends = static_cast<int>(local_max[6]);
+    }
 
     // <F> = I + (1/V) int grad u dV
     mfem::ParGridFunction u_gf(&fes);
@@ -1337,6 +1394,74 @@ TEST(PeriodicCondensation, RankWithoutBoundary) {
         EXPECT_LT(c.constraint_res, 1e-9);
         EXPECT_NEAR(c.fluctuation, a.fluctuation, 1e-8 * a.fluctuation);
         EXPECT_NEAR(c.lambda_norm, a.lambda_norm, 1e-7 * a.lambda_norm);
+    }
+}
+
+TEST(PeriodicScaling, InteriorRanksHoldAndSendNothing) {
+    // Plan §7.1 and §7.4 item 3. 6^3 box; with 2 or more ranks, rank 1 owns only elements without
+    // a boundary vertex and ranks 2 and up own nothing. Those ranks hold no constraint row and
+    // only the empty constraint objects (a few hundred bytes), and C_e's communication package
+    // sends nothing from them. Every rank sends to at most its 26 neighbours of a 3D partition
+    // (the testable form of "messages per rank flat in P", §7.4 item 1).
+    if (mfem::Mpi::WorldSize() < 2) {
+        GTEST_SKIP() << "needs 2 or more ranks";
+    }
+    for (const auto solve : {MeshVariant::Solve::CONDENSED_AMG, MeshVariant::Solve::AMG}) {
+        MeshVariant v;
+        v.cells = 6;
+        v.interior_rank = true;
+        v.solve = solve;
+        const PatchResult r = RunPatch(mfem::Element::HEXAHEDRON,
+                                       1,
+                                       Pattern::STRIP,
+                                       false,
+                                       PeriodicityMask::Full(),
+                                       nullptr,
+                                       v);
+        SCOPED_TRACE(solve == MeshVariant::Solve::AMG ? "saddle point" : "condensed");
+        EXPECT_LT(r.constraint_res, 1e-9);
+        EXPECT_EQ(r.interior_rows, 0);
+        EXPECT_LT(r.interior_constraint_bytes, 1024.0);
+        EXPECT_EQ(r.interior_sends, 0);
+        EXPECT_LE(r.max_sends, 26);
+    }
+}
+
+TEST(PeriodicScaling, MemoryPerSurfaceNodeAndPerDof) {
+    // Plan §7.2 as densities that hold at any mesh size and rank count, so a test-size mesh can
+    // check them: the constraint is sized by the rank's surface nodes, the periodic operator and
+    // solver by its velocity DOFs (a container sized by the global boundary or by the number of
+    // ranks, or a growing set of velocity-sized vectors, breaks them). Here the constraint holds
+    // 0.9-1.0 kB per surface node (0.7 kB on the larger meshes of the phase 10 study), the
+    // operator and solver 100-240 bytes per DOF (more on small meshes, where the solvers'
+    // boundary-sized matrices weigh more per DOF), the rigid-mode correction its 2 k + 1 = 13
+    // vectors (104 bytes per DOF) and a few k x k blocks. A container of the global boundary
+    // shows at 4 ranks as about 4 times the constraint density, and a second set of the solver's
+    // work vectors (about 25) as 200 more bytes per DOF.
+    for (const int cells : {4, 8}) {
+        for (const auto solve : {MeshVariant::Solve::CONDENSED_AMG, MeshVariant::Solve::AMG}) {
+            MeshVariant v;
+            v.cells = cells;
+            v.solve = solve;
+            const PatchResult r = RunPatch(mfem::Element::HEXAHEDRON,
+                                           1,
+                                           Pattern::STRIP,
+                                           false,
+                                           PeriodicityMask::Full(),
+                                           nullptr,
+                                           v);
+            SCOPED_TRACE(std::to_string(cells) + "^3, " +
+                         (solve == MeshVariant::Solve::AMG ? "saddle point" : "condensed"));
+            if (mfem::Mpi::Root()) {
+                std::cout << "  " << cells << "^3: constraint "
+                          << r.constraint_bytes_per_surface_node << " B per surface node, solver "
+                          << r.solver_bytes_per_dof << " B per DOF, rigid-mode "
+                          << r.rigid_bytes_per_dof << " B per DOF\n";
+            }
+            EXPECT_LT(r.constraint_bytes_per_surface_node, 1536.0);
+            EXPECT_LT(r.solver_bytes_per_dof, 400.0);
+            EXPECT_LT(r.rigid_bytes_per_dof, 120.0);
+        }
     }
 }
 

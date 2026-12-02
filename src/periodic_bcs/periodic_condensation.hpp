@@ -160,8 +160,9 @@ public:
      */
     std::size_t MemoryBytes() const;
 
-    /// Bytes of the condensed matrix Z^T K_e Z + Pi_nm Delta (full assembly; 0 otherwise). It takes
-    /// the place of K, which the deferred full assembly never forms.
+    /// Bytes of the condensed matrix Z^T K_e Z + Pi_nm Delta (full assembly; 0 otherwise). With the
+    /// deferred full assembly (the default for FULL) it takes the place of K, which is then never
+    /// formed; given an assembled K, both exist.
     std::size_t CondensedMatrixBytes() const;
 
     /// Bytes of the rigid-mode correction (RigidModeCorrection::MemoryBytes(); 0 before Setup())

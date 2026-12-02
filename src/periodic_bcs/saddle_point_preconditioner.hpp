@@ -117,8 +117,9 @@ public:
     /// (squared, transposed), the diagonals and work vectors (memory diagnostics)
     std::size_t MemoryBytes() const;
 
-    /// Bytes of K_gamma (full assembly; 0 otherwise). It takes the place of K, which the deferred
-    /// full assembly never forms.
+    /// Bytes of K_gamma (full assembly; 0 otherwise). With the deferred full assembly (the default
+    /// for FULL) it takes the place of K, which is then never kept; given an assembled K, both
+    /// exist.
     std::size_t TangentMatrixBytes() const {
         return MatrixBytes(m_K_gamma.get());
     }

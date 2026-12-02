@@ -124,6 +124,7 @@ set(EXACONSTIT_SOURCES
     periodic_bcs/periodic_condensation.cpp
     periodic_bcs/rigid_mode_correction.cpp
     periodic_bcs/condensed_mech_operator.cpp
+    periodic_bcs/hypre_matrix_utils.cpp
     sim_state/simulation_state.cpp
     sim_state/microstructure_hook.cpp
     sim_state/exa_sidre_parmesh.cpp

@@ -99,7 +99,9 @@ void SaddlePointPreconditioner::SetOperator(const mfem::Operator& op) {
             });
             CtSC.reset(mfem::ParMult(m_C_transpose.get(), &C_scaled, true));
         }
-        m_K_gamma.reset(mfem::Add(1.0, *K_hypre, m_active_gamma, *CtSC));
+        // Without hypre's sum workspace: on a GPU that is the largest transient of the step
+        m_K_gamma = AddMatrices(*K_hypre, m_active_gamma, *CtSC);
+        CtSC.reset();
         K_assembled.reset();
         m_rigid->SetOperator(*m_K_gamma);
     } else if (K_assembled) {

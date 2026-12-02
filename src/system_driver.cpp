@@ -16,8 +16,10 @@
 
 #include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
+#include <utility>
 
 #include <sys/resource.h>
 
@@ -597,44 +599,39 @@ void SystemDriver::ReportPeriodicMemory() {
         solver = m_periodic_condensed->MemoryBytes();
         rigid = m_periodic_condensed->RigidModeBytes();
         tangent = m_periodic_condensed->CondensedMatrixBytes();
-    }
-    if (m_periodic_prec) {
+    } else if (m_periodic_prec) {
         solver = m_periodic_prec->MemoryBytes();
         rigid = m_periodic_prec->RigidModeBytes();
         tangent = m_periodic_prec->TangentMatrixBytes();
     }
-    constexpr double MB = 1024.0 * 1024.0;
-    const char* names[] = {"velocity true DOFs",
-                           "surface nodes",
-                           "constraint rows",
-                           "constraint C, lists, integrals (MB)",
-                           "operator work vectors (MB)",
-                           "condensation / saddle preconditioner (MB)",
-                           "rigid-mode correction (MB)",
-                           "matrix held in place of K (MB)",
-                           "lambda and its copies (MB)",
-                           "peak resident memory (MB)",
-                           "peak growth in the periodic setup (MB)"};
-    constexpr int N = 11;
-    double local[N] = {
-        static_cast<double>(m_sim_state->GetMeshParFiniteElementSpace()->GetTrueVSize()),
-        static_cast<double>(m_periodic->NumSurfaceNodes()),
-        static_cast<double>(m_periodic->NumRows()),
-        m_periodic->MemoryBytes() / MB,
-        m_periodic_operator->MemoryBytes() / MB,
-        solver / MB,
-        rigid / MB,
-        tangent / MB,
-        (exaconstit::periodic::VectorBytes(m_lambda) +
-         exaconstit::periodic::VectorBytes(m_lambda_start) +
-         exaconstit::periodic::VectorBytes(m_lambda_before_corrector)) /
-            MB,
-        PeakResidentKb() / 1024.0,
-        m_periodic_setup_peak_growth_kb / 1024.0};
-    double lo[N], hi[N], sum[N];
-    MPI_Comm comm = MPI_COMM_WORLD;
-    MPI_Reduce(local, lo, N, MPI_DOUBLE, MPI_MIN, 0, comm);
-    MPI_Reduce(local, hi, N, MPI_DOUBLE, MPI_MAX, 0, comm);
+    constexpr double MB = 1024.0 * 1024.0; // MiB
+    auto fe_space = m_sim_state->GetMeshParFiniteElementSpace();
+    const std::pair<const char*, double> lines[] = {
+        {"velocity true DOFs", static_cast<double>(fe_space->GetTrueVSize())},
+        {"surface nodes", static_cast<double>(m_periodic->NumSurfaceNodes())},
+        {"constraint rows", static_cast<double>(m_periodic->NumRows())},
+        {"constraint C, lists, integrals (MB)", m_periodic->MemoryBytes() / MB},
+        {"operator work vectors (MB)", m_periodic_operator->MemoryBytes() / MB},
+        {"condensation / saddle preconditioner (MB)", solver / MB},
+        {"rigid-mode correction (MB)", rigid / MB},
+        {"assembled condensed / augmented matrix, replaces K (MB)", tangent / MB},
+        {"lambda and its copies (MB)",
+         (exaconstit::periodic::VectorBytes(m_lambda) +
+          exaconstit::periodic::VectorBytes(m_lambda_start) +
+          exaconstit::periodic::VectorBytes(m_lambda_before_corrector)) /
+             MB},
+        {"peak resident memory (MB)", PeakResidentKb() / 1024.0},
+        {"peak growth in the periodic setup, lower bound (MB)",
+         m_periodic_setup_peak_growth_kb / 1024.0}};
+    constexpr int N = static_cast<int>(std::size(lines));
+    // One MAX over [x, -x] gives the maximum and the minimum, one SUM the mean
+    double local[2 * N], extremes[2 * N], sum[N];
+    for (int i = 0; i < N; i++) {
+        local[i] = lines[i].second;
+        local[N + i] = -lines[i].second;
+    }
+    MPI_Comm comm = fe_space->GetComm();
+    MPI_Reduce(local, extremes, 2 * N, MPI_DOUBLE, MPI_MAX, 0, comm);
     MPI_Reduce(local, sum, N, MPI_DOUBLE, MPI_SUM, 0, comm);
     if (m_sim_state->GetMPIID() != 0) {
         return;
@@ -642,10 +639,10 @@ void SystemDriver::ReportPeriodicMemory() {
     int num_ranks = 1;
     MPI_Comm_size(comm, &num_ranks);
     std::cout << "Periodic BCs: memory per rank after the first step (min / mean / max over "
-              << num_ranks << " ranks):\n";
+              << num_ranks << " ranks; MB = MiB):\n";
     for (int i = 0; i < N; i++) {
-        std::cout << "  " << names[i] << ": " << lo[i] << " / " << sum[i] / num_ranks << " / "
-                  << hi[i] << "\n";
+        std::cout << "  " << lines[i].first << ": " << -extremes[N + i] << " / "
+                  << sum[i] / num_ranks << " / " << extremes[i] << "\n";
     }
     std::cout << std::flush;
 }

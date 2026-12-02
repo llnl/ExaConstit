@@ -206,7 +206,7 @@ public:
      *
      * Counts the lists this class holds, all sized by the rank's surface nodes and elements. The
      * boundary submesh, its spaces and the LOR mesh belong to MFEM and are not counted; the memory
-     * report covers them through the peak memory of the setup.
+     * report bounds them from below by the growth of the peak memory during the setup.
      */
     std::size_t MemoryBytes() const;
 

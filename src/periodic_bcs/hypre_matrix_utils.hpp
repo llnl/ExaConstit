@@ -290,10 +290,35 @@ inline std::unique_ptr<mfem::HypreParMatrix> ComponentShiftMatrix(
 }
 
 /**
+ * @brief A + beta B with hypre's result, using only the memory of the result
+ *
+ * The same matrix as `mfem::Add(1.0, A, beta, B)` (`hypre_ParCSRMatrixAdd`), entry for entry and
+ * in the same order: on a GPU, rows sorted by column, entries in the same place summed as a +
+ * beta b, and the offd column map the sorted union of A's and B's. hypre's device sum
+ * (hypreDevice_CSRSpAdd) expands both matrices into (row, column, value) triplets, sorts them and
+ * compacts them into a copy: 32 bytes of workspace per entry of A and B, besides the 12 per entry
+ * of the result, so for K_e-sized matrices about three more K_e alive at once. Here each row is
+ * merged and sorted in place in the result, so only the result is allocated (and one integer per
+ * row). With hypre on the host this calls `mfem::Add()` (hypre's host sum orders the entries
+ * differently and needs no such workspace).
+ *
+ * Every row of A and of B holds each column at most once, as hypre's products and sums do. B
+ * is scaled by beta in place (it is a temporary at the callers). A and B have the same row and
+ * column partitions. Per Newton step: the periodic solvers' K_gamma = K_e + gamma C^T S^-1 C and
+ * the condensed matrix's missing non-mortar diagonal.
+ */
+std::unique_ptr<mfem::HypreParMatrix>
+AddMatrices(const mfem::HypreParMatrix& A, double beta, mfem::HypreParMatrix& B);
+
+/**
  * @brief Bytes a hypre matrix holds on this rank: the diag and offd CSR arrays (values, column
- *        indices, row offsets), the offd column map and the send map of the communication package
+ *        indices, row offsets), the local transposes of both that hypre keeps once the matrix
+ *        has been applied transposed on a GPU (`hypre_ParCSRMatrixLocalTranspose()`, through
+ *        `HypreParMatrix::EnsureMultTranspose()`), the offd column map and the send map of the
+ *        communication package
  *
  * Reads only sizes, so the matrix may live in either memory space. A null pointer counts 0.
+ * Not counted: the communication package's receive-side arrays and hypre's device buffers.
  * Memory diagnostics only (SystemDriver's periodic memory report).
  */
 inline std::size_t MatrixBytes(const mfem::HypreParMatrix* A) {
@@ -302,7 +327,13 @@ inline std::size_t MatrixBytes(const mfem::HypreParMatrix* A) {
     }
     hypre_ParCSRMatrix* h = *const_cast<mfem::HypreParMatrix*>(A);
     std::size_t bytes = 0;
-    for (hypre_CSRMatrix* block : {hypre_ParCSRMatrixDiag(h), hypre_ParCSRMatrixOffd(h)}) {
+    for (hypre_CSRMatrix* block : {hypre_ParCSRMatrixDiag(h),
+                                   hypre_ParCSRMatrixOffd(h),
+                                   hypre_ParCSRMatrixDiagT(h),
+                                   hypre_ParCSRMatrixOffdT(h)}) {
+        if (block == nullptr) {
+            continue;
+        }
         const std::size_t nnz = static_cast<std::size_t>(hypre_CSRMatrixNumNonzeros(block));
         const std::size_t rows = static_cast<std::size_t>(hypre_CSRMatrixNumRows(block));
         bytes += nnz * (sizeof(HYPRE_Complex) + sizeof(HYPRE_Int)) + (rows + 1) * sizeof(HYPRE_Int);

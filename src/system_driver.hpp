@@ -147,7 +147,9 @@ private:
     /// Build the periodic constraint and switch the Newton solver to the periodic formulation
     void SetupPeriodic();
 
-    /// Growth of this rank's peak resident memory during SetupPeriodic() (kB)
+    /// Growth of this rank's peak resident memory during SetupPeriodic() (kB): a lower bound on
+    /// what the setup allocates, 0 when an earlier phase (such as building the serial mesh on
+    /// every rank) set a higher peak
     long m_periodic_setup_peak_growth_kb = 0;
     /// ReportPeriodicMemory() ran
     bool m_periodic_memory_reported = false;
@@ -157,10 +159,19 @@ private:
      *        once, after the first solved step (when the step's matrices exist; collective)
      *
      * Reports the constraint and its lists, the solver's extra matrices and vectors, the
-     * rigid-mode correction, the matrix the periodic solvers hold in place of K, the peak resident
-     * memory and its growth during the periodic setup (which covers the boundary submesh and the
-     * pairing scratch). Everything but the peak is sized by the rank's boundary, apart from the
-     * velocity-sized work vectors. AMGF's SuperLU_DIST factors are not counted.
+     * rigid-mode correction, the assembled matrix the periodic solvers hold instead of K (with the
+     * deferred full assembly, the default for FULL), the peak resident memory and its growth during
+     * the periodic setup. That growth stands for the boundary submesh, its spaces, the LOR mesh and
+     * the pairing scratch, which MFEM cannot size, and is only a lower bound: a high-water mark
+     * grows only above the process's earlier peak, so it reads 0 when an earlier phase (the serial
+     * mesh built on every rank, for instance) set the peak. Everything but the peak is sized by
+     * the rank's boundary, apart from the velocity-sized work vectors.
+     *
+     * Not counted: AMGF and its SuperLU_DIST factors; the Krylov solvers' own vectors (the
+     * condensed solve's CG or GMRES, J_solver); the trust-region pieces (CondensedMechOperator,
+     * CondensedStepSolver); hypre's communication packages beyond their send maps, and its device
+     * buffers. The cached transposes hypre keeps after a transposed product on a GPU are counted
+     * (MatrixBytes()). Host memory only: device memory on a GPU is not measured here.
      */
     void ReportPeriodicMemory();
 
