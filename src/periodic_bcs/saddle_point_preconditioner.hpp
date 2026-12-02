@@ -74,6 +74,9 @@
 
 namespace exaconstit::periodic {
 
+/**
+ * @brief Block preconditioner of the periodic saddle-point Jacobian (see the file documentation)
+ */
 class SaddlePointPreconditioner : public mfem::Solver {
 public:
     /// Default augmentation weight: best overall in a study on a periodic FCC RVE (fewest Krylov
@@ -136,6 +139,7 @@ public:
 
 private:
     PeriodicConstraints& m_constraints;
+    /// The velocity-block preconditioner M (ExaConstit's J_prec, or PeriodicAMGF)
     std::shared_ptr<mfem::Solver> m_tangent_prec;
     /// Rigid-mode coarse correction around m_tangent_prec (theory manual §14.8)
     std::unique_ptr<RigidModeCorrection> m_rigid;
@@ -153,9 +157,13 @@ private:
     mfem::Vector m_inv_schur_diag;
     /// Work vectors
     mutable mfem::Vector m_work_v, m_work_v_out, m_work_lambda;
+    /// Number of velocity true DOFs (the offset of the multiplier block)
     int m_num_v = 0;
+    /// Block upper-triangular form (GMRES) instead of block diagonal (MINRES)
     bool m_upper_triangular = false;
+    /// The augmentation weight asked for (`periodic_augmentation`)
     double m_gamma = DEFAULT_GAMMA;
+    /// The weight in use for the current operator (GetActiveGamma())
     double m_active_gamma = 0.0;
 };
 

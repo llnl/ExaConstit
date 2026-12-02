@@ -34,8 +34,10 @@
  *
  * ExaNewtonSolver and ExaNewtonLSSolver use this operator unchanged. ExaTrustRegionSolver works on
  * the condensed residual instead (CondensedMechOperator, theory manual §14.9). The
- * Jacobian (SaddlePointJacobian) is symmetric indefinite, so the Krylov solver must be MINRES or
- * GMRES; CG cannot be used (§13.2).
+ * Jacobian (SaddlePointJacobian) is symmetric indefinite (for a symmetric K_e), so a Krylov solver
+ * applied to it directly (`periodic_formulation = "SADDLE_POINT"`) must be MINRES, GMRES or
+ * BiCGSTAB, not CG (§13.2). The default condensed formulation (periodic_condensation.hpp) solves
+ * the same Newton step through a symmetric positive definite system, with any Krylov solver.
  *
  * Neither operator views blocks of its vectors (no `mfem::BlockOperator`, `MakeRef` or
  * `BlockVector::GetBlock()`): the blocks are copied with device kernels
@@ -79,11 +81,18 @@ public:
 
 private:
     PeriodicConstraints& m_constraints;
+    /// The velocity block K_e (not owned)
     const mfem::Operator* m_K = nullptr;
+    /// Number of velocity true DOFs (the offset of the multiplier block)
     int m_num_v = 0;
+    /// Work copies of the blocks of x and y (velocity, multipliers)
     mutable mfem::Vector m_v, m_lambda, m_r_v, m_r_lambda;
 };
 
+/**
+ * @brief The periodic residual R(v, lambda) on [v; lambda], with SaddlePointJacobian as its
+ *        gradient (see the file documentation)
+ */
 class ConstrainedMechOperator : public mfem::Operator {
 public:
     /**
@@ -121,8 +130,10 @@ public:
     mfem::Operator& GetGradient(const mfem::Vector& x) const override;
 
 private:
+    /// The mechanics operator (NonlinearMechOperator)
     mfem::Operator& m_mech;
     PeriodicConstraints& m_constraints;
+    /// Block offsets of [v; lambda] (GetBlockOffsets())
     mfem::Array<int> m_offsets;
     /// Constraint right-hand side g (multiplier-sized)
     mfem::Vector m_g;

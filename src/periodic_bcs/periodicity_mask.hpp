@@ -26,6 +26,8 @@
 
 namespace exaconstit::periodic {
 
+/// Active face pairs and components of the periodic constraint, with the rules derived from them
+/// (see the file documentation)
 struct PeriodicityMask {
     /// face_pair[axis][c]: face pair normal to `axis` ties velocity component c
     std::array<std::array<bool, 3>, 3> face_pair = {

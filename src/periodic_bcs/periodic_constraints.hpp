@@ -45,8 +45,9 @@
  * every element are kept, so no quadrature or rendezvous is repeated; the rows are re-formed with
  * the new drops and the parallel matrix is rebuilt.
  *
- * Memory per rank: the surface, the pairing and C, all proportional to this rank's share of the
- * boundary; three multiplier-sized vectors G_k. Nothing global.
+ * Memory per rank: the surface, the geometric integrals kept from the assembly (SurfaceIntegrals)
+ * and C, all proportional to this rank's share of the boundary; three multiplier-sized vectors G_k.
+ * The pairing's partner copies are freed once the integrals exist. Nothing global.
  */
 
 namespace exaconstit::periodic {
@@ -65,6 +66,10 @@ std::unique_ptr<mfem::HypreParMatrix> RowSelection(MPI_Comm comm,
                                                    HYPRE_BigInt global_cols,
                                                    const HYPRE_BigInt* col_starts);
 
+/**
+ * @brief The periodic constraint C v = g of a box RVE: its matrices, corner pins, right-hand side
+ *        and F_bar (see the file documentation)
+ */
 class PeriodicConstraints {
 public:
     /**
@@ -80,6 +85,7 @@ public:
                         const PeriodicityMask& mask = PeriodicityMask::Full(),
                         double relative_tolerance = 1.0e-10);
 
+    /// Frees the setup communicator
     ~PeriodicConstraints();
 
     /// Change the active face pairs and components: re-assembles C (collective)
@@ -231,6 +237,7 @@ public:
     }
 
 private:
+    /// Extra corner pins against free rigid rotations (NumRotationPins())
     int m_num_rotation_pins = 0;
     /// Assemble C for m_mask and build every derived quantity (collective)
     void Assemble();
@@ -238,7 +245,7 @@ private:
     mfem::ParFiniteElementSpace& m_velocity_fes;
     const mfem::ParGridFunction& m_ref_coords;
     PeriodicityMask m_mask;
-    /// Communicator reserved for the setup exchanges
+    /// Communicator of the setup exchanges and of the reductions of this class (a duplicate)
     MPI_Comm m_comm;
     std::unique_ptr<PeriodicBox> m_box;
     std::unique_ptr<PeriodicSurface> m_surface;
@@ -251,10 +258,13 @@ private:
     std::unique_ptr<mfem::HypreParMatrix> m_C_c;
     /// Rows of C applied to the reference coordinate k in every component, k = 0, 1, 2
     std::array<mfem::Vector, 3> m_G;
+    /// \f$\int \tilde M_i\f$ of each row of this rank (GetRowIntegrals())
     mfem::Vector m_row_integrals;
+    /// Velocity component of each row of this rank (GetRowComponents())
     mfem::Array<int> m_row_component;
     /// Global velocity true DOF of each row's own node and component (host only)
     mfem::Array<HYPRE_BigInt> m_row_nonmortar_tdofs;
+    /// Local velocity true DOFs pinned at the corners, rotation pins included (GetCornerTrueDofs())
     mfem::Array<int> m_corner_tdofs;
     /// Velocity true DOFs of the other BC tables
     mfem::Array<int> m_other_essential_tdofs;
@@ -268,8 +278,11 @@ private:
     /// Velocity L-DOFs of the anchor corner and of the corners at +L_k (index [corner][comp]); -1
     /// where the corner is not on this rank. Only the owner of the true DOF contributes.
     std::array<std::array<int, 3>, 4> m_reference_corner_vdofs;
+    /// Work: the current coordinates of the four reference corners, gathered for F_bar (12 values)
     mutable mfem::Vector m_corner_values;
+    /// NumExtendedElements()
     long long m_num_extended_elements = 0;
+    /// NumElementsWithoutMultiplier()
     long long m_num_elements_without_multiplier = 0;
 };
 

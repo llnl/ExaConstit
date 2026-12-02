@@ -56,11 +56,13 @@ namespace exaconstit::periodic {
  */
 class SuperLUOnHypre : public mfem::Solver {
 public:
+    /// @param comm Communicator of the matrices to factor
     explicit SuperLUOnHypre(MPI_Comm comm) : m_comm(comm) {}
 
     /// Converts op (a HypreParMatrix); the factorization happens at the next Mult()
     void SetOperator(const mfem::Operator& op) override;
 
+    /// y = A^-1 x; factors first if SetOperator() was called since the last factorization
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
 
     /// The next SetOperator() computes a new column ordering (also for an unchanged pattern)
@@ -70,7 +72,9 @@ public:
 
 private:
     MPI_Comm m_comm;
+    /// The matrix in SuperLU_DIST's row-distributed format
     std::unique_ptr<mfem::SuperLURowLocMatrix> m_matrix;
+    /// The SuperLU_DIST solver and its factors
     std::unique_ptr<mfem::SuperLUSolver> m_solver;
     /// Local nonzeros of the last matrix (pattern-reuse check)
     long long m_nnz = -1;
@@ -102,6 +106,7 @@ public:
     /// A (a HypreParMatrix); the AMG setup and the subspace factorization happen at the first Mult
     void SetOperator(const mfem::Operator& op) override;
 
+    /// y = M x, one AMGF cycle (collective)
     void Mult(const mfem::Vector& x, mfem::Vector& y) const override;
 
     /**

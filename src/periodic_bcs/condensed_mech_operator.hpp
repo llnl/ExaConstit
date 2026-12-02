@@ -32,6 +32,10 @@
 
 namespace exaconstit::periodic {
 
+/**
+ * @brief The condensed residual R(w) = Z^T F(v_p + Z w) for the trust-region solver (see the file
+ *        documentation)
+ */
 class CondensedMechOperator : public mfem::Operator {
 public:
     /**
@@ -88,8 +92,11 @@ private:
     /// v = v_p + Z w
     void Velocity(const mfem::Vector& w, mfem::Vector& v) const;
 
+    /// The saddle-point residual operator: F, the tangent and C v - g
     ConstrainedMechOperator& m_full;
+    /// The condensed solver: Z, Q and the condensed Krylov solve
     CondensedSaddlePointSolver& m_condensed;
+    /// The Jacobian returned by GetGradient()
     mutable Jacobian m_jacobian;
     /// v_p, the base point that satisfies the constraint (velocity-sized)
     mfem::Vector m_v_base;
@@ -106,6 +113,7 @@ private:
  */
 class CondensedStepSolver : public mfem::IterativeSolver {
 public:
+    /// @param condensed The condensed solver whose Krylov solve and preconditioner are used
     explicit CondensedStepSolver(CondensedSaddlePointSolver& condensed);
 
     /// op: CondensedMechOperator::Jacobian (the trust-region step), or a SaddlePointJacobian (the
@@ -117,6 +125,7 @@ public:
     void Mult(const mfem::Vector& R, mfem::Vector& dw) const override;
 
 private:
+    /// The condensed solver (not owned)
     CondensedSaddlePointSolver& m_condensed;
     /// The last operator was a SaddlePointJacobian
     bool m_saddle = false;

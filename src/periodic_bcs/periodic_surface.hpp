@@ -20,7 +20,9 @@
  * - the boundary submesh, `mfem::ParSubMesh::CreateFromBoundary` over the box faces;
  * - the multiplier space: a vector H1 space of the velocity space's order p on that submesh. Its
  *   true DOFs are the rows of the constraint matrix C, owned by MFEM's owner of each boundary node,
- *   which is also the owner of the node's velocity true DOF (checked in the phase 0 spikes);
+ *   which is also the owner of the node's velocity true DOF (MFEM's submesh and parent spaces
+ *   agree on the owners of shared nodes, checked at 1-4 ranks on hex and tet meshes when this
+ *   code was designed);
  * - for p >= 2, the low-order refined (LOR) submesh: each boundary element split into p^2 (p per
  *   direction) linear elements whose vertices are exactly the order-p nodes (theory manual
  *   `doc/periodic_bcs_theory.md`, §9.1). For H1, MFEM numbers the LOR vertices like the order-p

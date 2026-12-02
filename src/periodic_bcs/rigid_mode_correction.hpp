@@ -43,6 +43,10 @@ namespace exaconstit::periodic {
 
 class PeriodicConstraints;
 
+/**
+ * @brief The balanced coarse correction M = P + (I - P A) B (I - A P) with the rigid body modes
+ *        (see the file documentation)
+ */
 class RigidModeCorrection : public mfem::Solver {
 public:
     /// Largest number of coarse modes (the rigid body modes of a 3D body)
@@ -115,7 +119,9 @@ private:
     /// reduction kernel and one global reduction)
     void InnerProducts(const mfem::Vector& basis, const mfem::Vector& v, double* x) const;
 
+    /// Communicator of the operator's rows (the reductions of the k dot products)
     MPI_Comm m_comm;
+    /// The preconditioner B (not owned; SetPreconditioner())
     mfem::Solver* m_B = nullptr;
     /// Number of kept modes k
     int m_k = 0;

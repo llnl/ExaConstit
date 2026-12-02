@@ -35,8 +35,7 @@
  * (\f$C_R\f$: the kept columns of \f$C_e\f$; \f$\Pi_R\f$: the identity on the kept DOFs; this
  * is \f$I - Q C_e\f$, since the non-mortar columns of \f$C_{\mathcal{N}}^{-1} C_e\f$ are the
  * identity).
- * \f[
- * \f]
+ *
  * \f$C_e Z = 0\f$: Z keeps the \f$R\f$ entries of a vector and fills the non-mortar entries so that
  * the constraint holds. Only \f$E_{\mathcal{N}}^T\f$, \f$C_{\mathcal{N}}^{-1}\f$, \f$Y\f$ and the
  * Jacobi weights are stored, each with one row per constraint; Z and Q are applied in factored
@@ -78,6 +77,10 @@ class MechOperatorJacobiSmoother;
 
 namespace exaconstit::periodic {
 
+/**
+ * @brief The Newton step of the periodic saddle-point system, solved exactly by condensing the
+ *        non-mortar velocities (the default formulation; see the file documentation)
+ */
 class CondensedSaddlePointSolver : public mfem::IterativeSolver {
 public:
     /// The node blocks of K_e (three shifted diagonals, MechOperatorJacobiSmoother::SetupBlocks
@@ -201,13 +204,18 @@ private:
     };
 
     PeriodicConstraints& m_constraints;
+    /// The user's Krylov solver (ExaConstit's J_solver), run on the condensed system
     std::shared_ptr<mfem::IterativeSolver> m_krylov;
     /// Full assembly: the user's preconditioner; EA / PA: m_jacobi
     std::shared_ptr<mfem::Solver> m_prec;
+    /// EA / PA: Jacobi or block Jacobi of the condensed diagonal / node blocks
     std::shared_ptr<MechOperatorJacobiSmoother> m_jacobi;
     /// Coarse correction with the rigid body modes around m_prec or m_jacobi (§14.8)
     std::unique_ptr<RigidModeCorrection> m_rigid;
+    /// K_e of the current Newton iteration (the velocity block of the saddle-point Jacobian)
     const mfem::Operator* m_K = nullptr;
+    /// Number of powers of L in the finite series \f$(I - L)^{-1} = I + L + \dots\f$ (0 when
+    /// L = 0, 1 for the face / edge / corner hierarchy)
     int m_series_length = 0;
 
     /// Pi_nm Delta on the non-mortar rows of m_A_full (in place when the diagonal entries exist)
@@ -221,6 +229,7 @@ private:
     /// Shifted diagonal s of the condensed node blocks (s = 0: the diagonal) from that of K_e
     void CondensedDiagonal(int shift, const mfem::Vector& t, mfem::Vector& t_condensed) const;
 
+    /// The constraint-sized matrices below exist for the current constraint rows
     bool m_built = false;
     /// \f$C_{\mathcal{N}}^{-1}\f$ and its transpose (constraint rows x constraint rows)
     std::unique_ptr<mfem::HypreParMatrix> m_Cnm_inv, m_Cnm_inv_T;
@@ -234,6 +243,7 @@ private:
     std::array<std::unique_ptr<mfem::HypreParMatrix>, 3> m_V;
     /// m_keep_mask[s] at (n, c): 1 if neither (n, c) nor (n, c + s) is a non-mortar DOF
     std::array<mfem::Vector, 3> m_keep_mask;
+    /// EA / PA block Jacobi: the node blocks of K_e (empty otherwise)
     NodeBlocks m_node_blocks;
     /// Velocity true DOFs ordered byVDIM (from the constraints)
     bool m_by_vdim;
@@ -243,14 +253,19 @@ private:
     std::unique_ptr<mfem::HypreParMatrix> m_nonmortar_selection;
     /// Full assembly: Z^T K_e Z + Pi_nm Delta
     std::unique_ptr<mfem::HypreParMatrix> m_A_full;
+    /// EA / PA: the condensed matrix applied in factored form, Z^T K_e Z + Pi_nm Delta
     CondensedTangent m_A_operator;
 
+    /// 1 on the non-mortar DOFs, 0 elsewhere (velocity-sized)
     mfem::Vector m_nonmortar_mask;
     /// Pi_nm Delta: diag(K_e) on the non-mortar DOFs, 0 elsewhere
     mfem::Vector m_nonmortar_diag;
+    /// diag(K_e) (velocity-sized)
     mfem::Vector m_diag_K;
     /// Reduction workspace of AddNonmortarDiagonal()
     mfem::Array<int> m_count_work;
+    /// Work: the blocks of the residual and of the solution, d_p, the condensed right-hand side
+    /// and solution w (velocity- or multiplier-sized, as their names say)
     mutable mfem::Vector m_r_v, m_r_lambda, m_d_v, m_d_lambda, m_d_p, m_work, m_rhs, m_w;
     mutable mfem::Vector m_work_lambda, m_work_lambda2;
 };

@@ -46,6 +46,7 @@ namespace exaconstit::periodic {
 /// Location of a point relative to the box: for each axis 0 (on the minimum face), 1 (on the
 /// maximum face) or -1 (strictly between)
 struct BoxLocation {
+    /// side[axis]: 0, 1 or -1 as above
     std::array<int, 3> side = {-1, -1, -1};
 
     /// Number of box faces the point lies on: 0 inside, 1 on a face, 2 on an edge, 3 at a corner

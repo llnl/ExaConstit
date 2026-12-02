@@ -787,8 +787,10 @@ bool ExaOptions::validate() {
 /**
  * @brief Periodic BC options against the rest: a periodic table needs periodicity; periodicity
  * needs a velocity gradient BC, valid tables (one, or one per update step), a sane box tolerance
- * and augmentation weight, TRDOG only with the condensed formulation, no monotonic-z BC, no
- * restarts; no CG on the saddle-point formulation, no AMGF on the condensed one.
+ * and augmentation weight, TRDOG only with the condensed formulation, no monotonic-z BC; no CG on
+ * the saddle-point formulation, no AMGF on the condensed one. AMGF also needs periodicity, FULL
+ * assembly and MFEM with SuperLU_DIST. (Restarts are checked when the checkpoint is read,
+ * SystemDriver::RestoreSolverState().)
  */
 bool ExaOptions::validate_periodic_bcs() const {
     const auto& bcs = boundary_conditions;

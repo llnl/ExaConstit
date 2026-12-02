@@ -76,7 +76,9 @@ struct MortarPartner {
     /// Face elements: rank and index (PeriodicSurface::GetFaceParents()) of the order-p element
     /// this linear element is part of, and the position of each vertex in that element's nodes
     int parent_rank = -1;
+    /// Index of the parent in its rank's PeriodicSurface::GetFaceParents()
     int parent_index = -1;
+    /// Position of each vertex among the parent's nodes (SurfaceParent::nodes)
     std::array<int, 4> parent_local = {-1, -1, -1, -1};
     /// Face elements: index of the parent's copy in MortarPairing::mortar_parents (set on the
     /// receiving rank)

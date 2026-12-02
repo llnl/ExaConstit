@@ -241,8 +241,8 @@ struct MeshOptions {
     int order = 1;
 
     /**
-     * @brief Whether to enforce periodic boundary conditions (mortar method, see
-     * doc/periodic_bcs_theory.md); the mesh must be an axis-aligned box
+     * @brief Whether to enforce periodic boundary conditions (mortar method; user guide
+     * doc/periodic_bcs.md, theory doc/periodic_bcs_theory.md); the mesh must be an axis-aligned box
      */
     bool periodicity = false;
 
@@ -1261,7 +1261,7 @@ struct PeriodicBC {
     /// Component code per attribute (the input may also give one code for all; default 7)
     std::vector<int> essential_comps;
 
-    /// Sizes match and codes are in 0..7
+    /// The lists are non-empty and of the same size, the codes are 0..7, the attributes positive
     bool validate() const;
 
     static PeriodicBC from_toml(const toml::value& toml_input);
@@ -2072,7 +2072,7 @@ private:
     bool validate_microstructure_hook() const;
 
     /**
-     * @brief Check the periodic BC options against the rest (mesh, BCs, solvers, restart)
+     * @brief Check the periodic BC options against the rest (mesh, BCs, solvers)
      * @return true if the options can run; every problem is printed on rank 0
      */
     bool validate_periodic_bcs() const;

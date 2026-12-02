@@ -119,7 +119,7 @@ void SaddlePointPreconditioner::Mult(const mfem::Vector& x, mfem::Vector& y) con
     const double gamma = m_active_gamma;
     // Multiplier block: w = S^-1 x_lambda and y_lambda = scale * w
     // MINRES: gamma S^-1 (Golub, Greif and Varah); (1 + gamma) S^-1 was tried and was worse for
-    // Chebyshev, ILU and Jacobi at the default gamma (phase 5 review response)
+    // Chebyshev, ILU and Jacobi at the default gamma
     const double scale = m_upper_triangular ? -(1.0 + gamma) : (gamma > 0.0 ? gamma : 1.0);
     {
         const auto X = x.Read();

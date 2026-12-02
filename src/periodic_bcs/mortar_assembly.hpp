@@ -127,11 +127,13 @@ struct ElementIntegrals {
 struct SurfaceIntegrals {
     /// Per face parent (PeriodicSurface::GetFaceParents())
     std::vector<ElementIntegrals> faces;
+    /// Per box-edge segment (PeriodicSurface::GetEdgeSegments())
     std::vector<ElementIntegrals> edges;
 };
 
 /**
- * @brief Integrate M^E, s and B of this rank's non-mortar elements (local, no communication)
+ * @brief Integrate X, the phi and shape integrals and B of this rank's non-mortar elements (local,
+ *        no communication)
  *
  * Done once: the integrals depend only on the reference geometry and the pairing, not on the
  * periodicity mask, so a mask change only re-runs AssembleMortarConstraints(), and the pairing is

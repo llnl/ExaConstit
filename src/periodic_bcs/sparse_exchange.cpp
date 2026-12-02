@@ -11,7 +11,7 @@ std::map<int, std::vector<char>> SparseExchange(MPI_Comm parent_comm,
     CALI_CXX_MARK_SCOPE("periodic_sparse_exchange");
     // A private communicator per call. Without it, a rank whose barrier has completed can start
     // the next exchange and send while a slower rank is still probing in this one, which would then
-    // receive the next exchange's message here (found in the phase 3 review, reproduced at np 4).
+    // receive the next exchange's message here (seen at 4 ranks).
     MPI_Comm comm;
     MPI_Comm_dup(parent_comm, &comm);
     constexpr int TAG = 0;

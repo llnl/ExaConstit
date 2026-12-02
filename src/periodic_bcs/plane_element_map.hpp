@@ -45,6 +45,8 @@ inline const mfem::FiniteElement& LinearFaceElement(mfem::Geometry::Type geom) {
  */
 class PlaneElementMap {
 public:
+    /// @param geom Triangle or square
+    /// @param pts  Plane coordinates of the vertices, in MFEM's vertex order
     PlaneElementMap(mfem::Geometry::Type geom, const std::array<std::array<double, 2>, 4>& pts)
         : m_fe(LinearFaceElement(geom)), m_inverse(&m_trans), m_origin(pts[0]) {
         const int nv = m_fe.GetDof();
@@ -93,6 +95,7 @@ public:
         return {x(0) + m_origin[0], x(1) + m_origin[1]};
     }
 
+    /// MFEM's linear element of the geometry (LinearFaceElement())
     const mfem::FiniteElement& Element() const {
         return m_fe;
     }
@@ -107,7 +110,9 @@ private:
     static constexpr double NEWTON_TOLERANCE = 1.0e-8;
 
     const mfem::FiniteElement& m_fe;
+    /// The (bi)linear map, relative to m_origin
     mfem::IsoparametricTransformation m_trans;
+    /// MFEM's Newton inverse of m_trans (quadrilaterals)
     mfem::InverseElementTransformation m_inverse;
     std::array<double, 2> m_origin;   ///< The first vertex; the map works relative to it
     bool m_affine = false;            ///< Triangle: exact affine inverse
