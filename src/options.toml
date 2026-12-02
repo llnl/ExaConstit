@@ -535,6 +535,7 @@ grain_file = "grains.txt"
         origin = [0.0, 0.0, 0.0]
 
     # ===== Periodic Boundary Conditions (needs [Mesh] periodicity = true) =====
+    # User guide: doc/periodic_bcs.md.
     # Optional. Lists the box faces that are periodic and in which velocity
     # components, with the usual component codes:
     #   0 = none, 1 = X, 2 = Y, 3 = Z, 4 = XY, 5 = YZ, 6 = XZ, 7 = XYZ.
@@ -553,10 +554,15 @@ grain_file = "grains.txt"
     # Without this table every face is periodic in all three components.
     # The box corners follow v = Lbar (x - x0) in every periodic component (and
     # the corner at the box minimum in all components; a velocity_bcs value on
-    # a corner takes precedence); this removes the rigid body translation.
+    # a corner takes precedence); this removes the rigid body translation. A
+    # rigid rotation that nothing else holds (e.g. only x periodic, nothing on
+    # y and z) gets one more corner component pinned, automatically.
     # With periodic BCs the essential_ids / essential_comps of
-    # [[BCs.velocity_gradient_bcs]] are not used: only its velocity_gradient
-    # (Lbar) and origin are; Lbar drives the corners and the periodic constraint.
+    # [[BCs.velocity_gradient_bcs]] do not apply the affine velocity: only its
+    # velocity_gradient (Lbar) and origin are used; Lbar drives the corners and
+    # the periodic constraint. They are still checked against [[BCs.velocity_bcs]]
+    # (one attribute and component may not be fixed by both), so leave the
+    # velocity_bcs attributes out of the velocity gradient table.
     # [[BCs.periodic_bcs]]
     #     # Example: periodic in x and y, the z faces carry other BCs. Auto mesh
     #     # attributes: 1 / 4 = z min / max, 2 / 5 = x min / max, 3 / 6 = y min / max
@@ -1485,11 +1491,12 @@ grain_file = "grains.txt"
     # Opposite faces of the box are tied with the mortar method, so the meshes on
     # opposite faces do NOT have to match (Neper tet meshes, voxel meshes, ...).
     # The velocity is v = Lbar (x - x0) + a periodic fluctuation, where Lbar is the
-    # velocity gradient of [[BCs.velocity_gradient_bcs]] (required). Theory and
-    # equations: doc/periodic_bcs_theory.md.
+    # velocity gradient of [[BCs.velocity_gradient_bcs]] (required). User guide:
+    # doc/periodic_bcs.md; theory and equations: doc/periodic_bcs_theory.md.
     # Requirements:
     #   - the mesh is an axis-aligned box, every boundary attribute lies on one
-    #     box face (otherwise the run aborts);
+    #     box face and all six faces carry boundary elements (otherwise the run
+    #     aborts at setup);
     #   - [Solvers.Krylov] periodic_formulation (default "CONDENSED"): the velocities
     #     on one face of each periodic pair are computed from the opposite face
     #     through the constraint (theory manual §14.7), so the Krylov solver sees a
@@ -1504,14 +1511,18 @@ grain_file = "grains.txt"
     #     preconditioner is built from the augmented matrix K + gamma C^T S^-1 C
     #     (periodic_augmentation); "AMGF" (needs SuperLU_DIST) is available only
     #     here. "ILU", "CHEBYSHEV" and "JACOBI" stall on large polycrystals.
-    #   - With "AMG", periodic runs coarsen aggressively on the finest level and keep at
-    #     most two interpolation entries per row: the periodic coupling across the box
-    #     makes the usual hierarchy larger, and with these settings the run needs about
-    #     the memory of the same mesh without periodic BCs (more, cheaper iterations).
+    #   - With "AMG", periodic runs use a strength threshold of 0.25 and, with hypre on
+    #     the CPU, also coarsen aggressively on the finest level and keep at most three
+    #     interpolation entries per row: the periodic coupling across the box makes the
+    #     usual hierarchy larger. With hypre on a GPU only the threshold changes (MFEM's
+    #     GPU AMG defaults stay).
     #   - The TRDOG nonlinear solver works with periodic_formulation = "CONDENSED" (the
     #     default): it runs on the residual with the constraint eliminated, a force residual
     #     as without periodic BCs (theory manual section 14.9). Not with "SADDLE_POINT".
-    #   - Not available yet: restarts.
+    #   - Restarts work (doc/restart.md): [[BCs.periodic_bcs]], periodic_tolerance and
+    #     the steps at which the BCs change must stay as they were up to the restart.
+    #   - On the GPU the periodic BCs take the preconditioners that rtmodel = "GPU" allows
+    #     (see [Solvers.Krylov] preconditioner); "AMGF" is CPU only.
     # Which faces / components are periodic: [[BCs.periodic_bcs]] (default: all).
     # periodicity = false
 

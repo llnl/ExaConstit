@@ -247,9 +247,11 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - Comprehensive validation and error reporting
 
 #### `periodic_bcs/`
-**Purpose**: Periodic boundary conditions for RVEs, by the mortar method (theory and equations:
-`doc/periodic_bcs_theory.md`; namespace `exaconstit::periodic`)
+**Purpose**: Periodic boundary conditions for RVEs, by the mortar method (user guide:
+`doc/periodic_bcs.md`; theory and equations: `doc/periodic_bcs_theory.md`; namespace
+`exaconstit::periodic`; how the pieces fit together: [Periodic Boundary Conditions](#periodic-boundary-conditions))
 - **`periodic_box.hpp/cpp`**: Box bounds, boundary attributes to faces, face / edge / corner numbering
+- **`periodicity_mask.hpp`**: Active face pairs and components, and the edge-tie, corner-pin and multiplier-drop rules derived from them
 - **`periodic_surface.hpp/cpp`**: Boundary submesh, multiplier space and node maps (MFEM's own maps)
 - **`mortar_pairing.hpp/cpp`**, **`sparse_exchange.hpp/cpp`**: Opposite-face element pairs from a tile rendezvous with neighbour-only messages
 - **`plane_polygon.hpp/cpp`**, **`mortar_dual_basis.hpp/cpp`**: Overlap clipping (Axom) and dual multiplier bases
@@ -261,7 +263,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`condensed_mech_operator.hpp/cpp`**: The periodic residual on the constraint manifold, for the TRDOG solver, and its linear solver (theory §14.9)
 - **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
 - **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
-- **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why) and small hypre matrix kernels
+- **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp/cpp`**: Block copies of [v; lambda] (no views; see the file for why), small hypre matrix kernels, `AddMatrices()` (a sum without hypre's device workspace) and the byte counts of the memory report
 
 **Used by**: `SystemDriver` when `[Mesh] periodicity = true`
 
@@ -443,6 +445,93 @@ Singleton pattern manager for boundary conditions:
 - Manages multiple BC types (velocity, velocity gradient)
 - Provides BC data to SystemDriver and operators
 
+### Periodic Boundary Conditions
+`SystemDriver` owns the periodic objects when `[Mesh] periodicity = true` (code in
+`src/periodic_bcs/`, theory in `doc/periodic_bcs_theory.md`, user guide in
+`doc/periodic_bcs.md`). The unknowns of the Newton solve become [v; lambda], the velocity
+and one multiplier per constraint row.
+
+**Setup** (`SystemDriver::SetupPeriodic()`, once, host only):
+1. `PeriodicConstraints` builds the `PeriodicBox` (bounds and attribute-to-face map from the
+   reference coordinates), the `PeriodicSurface` (the boundary `ParSubMesh`, the multiplier
+   space, the LOR boundary at p >= 2 and MFEM's index maps), pairs every non-mortar element with
+   the mortar elements it overlaps (`PairMortarElements()`: a tile rendezvous over
+   `SparseExchange()`), integrates once (`IntegrateSurface()`, kept as `SurfaceIntegrals`) and
+   assembles C_e and C_c as `HypreParMatrix` objects for the active `PeriodicityMask`.
+2. `ConstrainedMechOperator` wraps `NonlinearMechOperator` into the residual on [v; lambda];
+   its gradient is a `SaddlePointJacobian`.
+3. The linear solver: `CondensedSaddlePointSolver` (default, `periodic_formulation =
+   "CONDENSED"`), which replaces Newton's linear solver; or `SaddlePointPreconditioner`
+   (`"SADDLE_POINT"`) around the user's Krylov solver, optionally with `PeriodicAMGF`. Both wrap
+   their preconditioner in a `RigidModeCorrection`. With TRDOG, `CondensedMechOperator` and
+   `CondensedStepSolver` replace the Newton operator and its linear solver.
+4. With FULL assembly the mechanics operator defers its assembly (`DeferredGradient`): only the
+   matrix the periodic solver preconditions with is assembled, never K as well.
+
+**Per step**: `Solve()` sets g = C (Lbar F_bar X) from the exact F_bar of the corners
+(`PeriodicRightHandSide()`), then runs Newton on [v; lambda]. A step that changes the BCs
+starts with `SolveInit()`, which calls `SolvePeriodicWarmStart()`. A new `[[BCs.periodic_bcs]]`
+entry or new `velocity_bcs` DOFs go through `UpdatePeriodicBCs()`, which re-assembles C from
+the kept integrals and carries lambda over to the rows that remain. `ReportPeriodicMemory()`
+prints the memory report once, after the first converged step.
+
+**Extending it:**
+- *A new preconditioner* reaches the periodic solvers as `J_prec`, like any other: the condensed
+  solver applies it to the assembled condensed matrix (FULL), the saddle-point preconditioner to
+  K_gamma. EA / PA get their Jacobi or block Jacobi from the condensation itself
+  (`CondensedSaddlePointSolver::CondensedDiagonal()`). Add any refusal to
+  `ExaOptions::validate_periodic_bcs()`, with a `periodic_refuse_*` test in
+  `test/periodic_bcs/CMakeLists.txt`.
+- *A new face geometry* needs its linear element in `LinearFaceElement()`
+  (`plane_element_map.hpp`), its edges in `LinearElementEdges()` and the surface code's element
+  lists; *a new order* only needs order-p shape functions with non-negative integrals (checked at
+  setup) and a patch test.
+- *A new rule on which DOFs are tied* belongs in `PeriodicityMask`; everything downstream reads
+  it from there.
+- Keep the theory manual's section numbers in comments current, and derive any new numerics in
+  the comments, with the theory's symbols.
+
+**Rules every periodic change follows** (they are what keeps the code scaling to thousands of
+ranks; the `PeriodicScaling.*` tests check them at test size):
+- **No global-sized containers.** Nothing on a rank is sized by the global boundary, the global
+  mesh or the number of ranks. Containers are sized by the rank's boundary entities, its velocity
+  DOFs or its neighbour count, and each member's doxygen says which.
+- **No collectives with large payloads.** Only `Allreduce`s of a few numbers, and point-to-point
+  exchanges with the ranks that actually share data (`SparseExchange()`, the non-blocking
+  consensus exchange of Hoefler, Siebert & Lumsdaine 2010).
+- **Ranks without a periodic face hold empty periodic objects** and do no periodic work beyond
+  the collectives they must join. Recorded exceptions: the rigid-mode correction's 13
+  velocity-sized vectors and its two reductions per Krylov iteration (theory §14.8). The
+  periodic solvers' velocity-sized work vectors are held on those ranks too (inside the memory
+  budget; whether to record them as an exception or trim them is still open).
+- **Setup is local** (work proportional to the rank's boundary elements and their partners), and
+  scratch such as the partner copies is freed once the integrals exist. Nothing is rebuilt per
+  step except at a change of the periodic BCs.
+- **Memory is reported.** A new member that holds data gets counted in its class's
+  `MemoryBytes()` (use `VectorBytes()` / `MatrixBytes()` from `hypre_matrix_utils.hpp`), and a
+  new class in `SystemDriver::ReportPeriodicMemory()`. The budget is 10 % of the peak memory of
+  the same run without periodic BCs, on the host and on the device.
+- **Host setup, device iterations.** Setup runs on the host; everything per Krylov or Newton
+  iteration runs on the device (RAJA views or `mfem::Reshape` in kernels). Arrays used on both
+  sides are read on the host through `HostRead()`. `test_periodic_unit_debug_np1` runs every
+  periodic unit test on MFEM's debug device, which catches host/device validity bugs without a
+  GPU.
+- **Restart.** State that carries from one step to the next and is not rebuilt from the restored
+  mesh and options goes through `SimulationState::SetSolverCheckpointVector()` (today only the
+  multipliers) and is listed in the doxygen of `SystemDriver::RestoreSolverState()`; see
+  [Keeping New State Restartable](#keeping-new-state-restartable). A checkpoint's periodic state
+  must be rejected on every rank when it does not match the rebuilt constraint rows.
+- Caliper regions of periodic code are named `periodic_*`.
+
+**Tests** (`test/periodic_bcs/`, all in the default suite; `ctest -R periodic`): gtest suites
+per class (box, dual basis, plane map, pairing, assembly, constraints, rigid-mode correction,
+sparse exchange, matrix helpers, scaling) at 1 to 6 ranks; patch tests of the whole saddle-point
+system on hex and tet meshes, matching and non-matching, order 1 to 3; the regression decks
+`periodic_*` with their derived solver variants, each checked against a stored average stress,
+between 1 and 2 ranks, and for <F> = (I + dt Lbar)^n; the option refusals; and the periodic
+restart tests (`doc/restart.md`). GPU builds add device runs of the unit suites and a set of
+decks.
+
 ## Configuration System
 
 ExaConstit uses TOML-based configuration files for all simulation parameters:
@@ -591,6 +680,11 @@ For **FULL Assembly** (all options available):
 - **ILU**: Incomplete LU factorization  
 - **L1GS**: ℓ¹-scaled Gauss-Seidel
 - **CHEBYSHEV**: Polynomial smoother
+- **AMGF**: AMG with filtering, periodic BCs with the saddle-point formulation only (CPU, MFEM
+  with SuperLU_DIST; see `doc/periodic_bcs.md`)
+
+With periodic BCs (`doc/periodic_bcs.md`) the same choices apply to the condensed system, and
+`AMG` uses a leaner coarsening (`SystemsBoomerAMG::SetPeriodicCoarsening()`).
 
 **Preconditioner Details:**
 

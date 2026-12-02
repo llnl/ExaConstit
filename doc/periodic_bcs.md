@@ -327,8 +327,10 @@ condensation, the preconditioners, the rigid-mode correction) runs on the device
 - `EA` and `PA` with `"CONDENSED"` and `JACOBI` or `BLOCK_JACOBI` is the matrix-free GPU path.
 - `FULL` needs hypre built for the GPU (validation refuses it otherwise). With `FULL` the
   periodic solver keeps only the matrix it preconditions with (the condensed matrix, or the
-  augmented matrix for `"SADDLE_POINT"`) and not K as well. The device memory peak was within
-  4 % of the same run without periodic BCs in the measurements (up to 50³ elements on one GPU).
+  augmented matrix for `"SADDLE_POINT"`) and not K as well. On one GPU, from 20³ to 50³
+  elements, the device memory peak was 1.4 % to 6.2 % (condensed) and 1.9 % to 11 % (saddle
+  point) above that of the same run without periodic BCs (one sampled run per size; 1.5 % and
+  4 % at 50³).
 - `AMGF` is CPU only.
 - `FULL` + `AMG` on a GPU needed 1.5 to 1.8 times the Krylov iterations of the CPU on a
   periodic uniaxial deck; without periodic BCs, MFEM's GPU AMG defaults needed about 4.4 times
