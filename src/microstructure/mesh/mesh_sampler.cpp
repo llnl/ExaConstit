@@ -192,9 +192,12 @@ void BuildPointEvaluator(mfem::Mesh& mesh, const mfem::IntegrationRule& rule, Po
  *   detJ  = det(D)
  * with the same loop order and the same operations as MFEM's non-tensor interpolation kernel
  * (qinterp/eval.hpp, ImplEval3D: value sum b * x, Jacobian sum x * g, kernels::Det<3> on the
- * column-major D), so the result is bitwise what GeometricFactors gives for tets. For hexes
- * GeometricFactors uses the tensor-product (sum-factorized) kernel instead, which adds the same
- * terms in a different order, so the results agree to round-off only.
+ * column-major D), so for tets the result is bitwise what GeometricFactors gives as long as the
+ * compiler emits no fused multiply-add (FMA) instructions. Where it does (e.g. GCC with
+ * -march=native on x86 contracts a * b + c by default), it chooses per kernel which products
+ * to fuse, and the two kernels can differ in the last bit. For hexes GeometricFactors uses the
+ * tensor-product (sum-factorized) kernel instead, which adds the same terms in a different
+ * order, so the results agree to round-off only.
  * MFEM indexes with int, so the range's point count must fit in an int. Host function launching
  * one kernel.
  */

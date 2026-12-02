@@ -30,9 +30,11 @@
  * - Quadrature points (ComputeQuadraturePointSamples, QuadraturePointSampler) are evaluated
  *   *per element range* instead: the element-wise node coordinates and the rule's shape-function
  *   tables (mfem::DofToQuad) are kept, and x_q and detJ_q are computed for one range at a time
- *   with the same arithmetic as MFEM's non-tensor interpolation kernel (bitwise equal to
- *   GeometricFactors for tets; equal to round-off for hexes, where GeometricFactors uses a
- *   sum-factorized kernel that adds the same terms in another order).
+ *   with the same arithmetic as MFEM's non-tensor interpolation kernel (equal to
+ *   GeometricFactors to round-off; bitwise for tets when the compiler emits no fused
+ *   multiply-add instructions, which it may apply to different products in the two kernels;
+ *   for hexes GeometricFactors uses a sum-factorized kernel that adds the same terms in another
+ *   order).
  *
  * **Memory.**
  * - ComputeElementSamples: GeometricFactors covers all local elements at once (it has no element

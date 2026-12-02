@@ -695,11 +695,19 @@ TEST(QuadratureVote, VotingPoints) {
 /**
  * The chunk-by-chunk point evaluation of the shared sampler (QuadraturePointSampler, used by
  * ComputeVotePoints) reproduces what mfem::GeometricFactors computes for all elements at once:
- * bitwise for tets, where GeometricFactors uses the same non-tensor kernel (same sums in the same
- * order), and to round-off (1e-14 relative) for hexes, where GeometricFactors uses a
- * sum-factorized tensor kernel that adds the same terms in another order. Checked on linear
- * meshes (cube_tet, a 3^3 hex box) and curved order-2 meshes with perturbed interior nodes, at
- * levels 1 and 3, and chunk by chunk (2 elements per Sample call) against one call for all.
+ * to round-off (1e-14 relative) for all meshes, and bitwise for tets when the compiler cannot
+ * fuse a multiply and an add into one FMA instruction. For tets GeometricFactors uses the same
+ * non-tensor kernel (same sums in the same order), but where FMA instructions exist (e.g. x86
+ * with -march=native, where GCC contracts a * b + c by default) the compiler decides per
+ * statement, from the shape of the surrounding code, which products it fuses: MFEM's generic
+ * kernel compiled with -O3 -march=native computes some products with packed multiplies and adds
+ * them separately and fuses others, so two loops with the same sums in the same order differ in
+ * the last bit at some points. The compiler predefines __FP_FAST_FMA when it may emit FMA
+ * instructions; the bitwise check runs only without it. For hexes GeometricFactors uses a
+ * sum-factorized tensor kernel that adds the same terms in another order, so they agree to
+ * round-off only. Checked on linear meshes (cube_tet, a 3^3 hex box) and curved order-2 meshes
+ * with perturbed interior nodes, at levels 1 and 3, and chunk by chunk (2 elements per Sample
+ * call) against one call for all.
  */
 TEST(QuadratureVote, ChunkedPointsMatchGeometricFactors) {
     struct Case {
@@ -786,9 +794,11 @@ TEST(QuadratureVote, ChunkedPointsMatchGeometricFactors) {
                     }
                 }
             }
+#ifndef __FP_FAST_FMA
             if (c.tets) {
                 EXPECT_EQ(mismatches, 0) << "levels " << levels;
             }
+#endif
             EXPECT_LT(max_rel, 1e-14) << "levels " << levels;
             if (mfem::Mpi::Root()) {
                 std::cout << "[ " << c.name << ", levels " << levels << " ] values differing from "
