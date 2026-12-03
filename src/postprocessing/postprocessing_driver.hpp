@@ -662,6 +662,9 @@ private:
      */
     void UpdatePeriodicDiagnostics(const int step, const double time);
 
+public:
+    // Public only because it launches an extended __host__ __device__ lambda, which nvcc does not
+    // allow inside a private or protected member function.
     /**
      * @brief Volume average of the deformation gradient over the reference volume (collective)
      *
@@ -675,6 +678,7 @@ private:
      */
     double ReferenceVolumeAverageDefGrad(double F_avg[9]);
 
+private:
     std::vector<VolumeAverageData>
     GatherRegionVolumeResults(const std::function<VolumeAverageData(int)>& region_result,
                               const int data_size);
