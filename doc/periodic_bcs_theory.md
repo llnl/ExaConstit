@@ -3308,6 +3308,64 @@ Hill–Mandel power balance (§4.3) — and gives the multiplier-based stress re
 is the one place the rate form (3.1) is used, and it is used correctly: paired with the
 *exact* previous-step deformation gradient.
 
+**Implementation.** ExaConstit computes these checks when asked
+(`[PostProcessing.volume_averages] periodic_diagnostics = true`; user guide
+[`periodic_bcs.md`](periodic_bcs.md), "Is the result right?"), at the volume averages' output
+steps, for the converged state at the end of the step $t_{n+1}$, on the end-of-step mesh
+$x$ with the converged stresses (code: `src/periodic_bcs/periodic_diagnostics.hpp`,
+`SystemDriver::ComputePeriodicDiagnostics()`). ExaConstit is updated-Lagrangian and its volume
+averages are weighted by the *current* volume, $\langle\cdot\rangle_\Omega=\frac{1}{|\Omega|}
+\sum_e\sum_q w_q\det J_{eq}(\cdot)$ with the current Jacobian, so the checks are stated in the
+current configuration with the Cauchy stress $\sigma$, except $\eta_F$, which keeps the
+reference weighting of (15.1). Precisely:
+
+- $\bar F$ is the exact macroscopic deformation gradient read off the corner positions (§3.1),
+  and $\dot{\bar F}=\bar L\bar F_n$ the rate the step's constraint right-hand side
+  $g=C(\dot{\bar F}X)$ was built from. Since the corners move with the affine velocity,
+  $\bar F_{n+1}=(I+\Delta t\,\bar L)\bar F_n$ exactly. The velocity gradient this imposes on the
+  end-of-step geometry is $\bar L_\text{eff}=\dot{\bar F}\bar F_{n+1}^{-1}=\bar L(I+\Delta
+  t\,\bar L)^{-1}$, not $\bar L$: with $Cx=C(\bar F_{n+1}X)$ (which holds up to the constraint
+  residual accumulated over the steps), the field $\tilde v=v-\bar L_\text{eff}\,x$ satisfies
+  $C\tilde v=Cv-g$, so $\tilde v$ is the discretely periodic fluctuation.
+- $\eta_C=\max_r|(Cv-g)_r|/\max(\max_r|g_r|,\max_r|(Cv)_r|)$, the constraint itself (also per
+  axis, over the rows whose tie spans that period).
+- $\eta_F=\max_{(i,j)}|\langle F\rangle_{\Omega_0}-\bar F|_{ij}/\max_{ij}|\bar F_{ij}|$ over the
+  entries whose face pair $j$ ties component $i$ (the proof of §15.1 cancels exactly those), with
+  $\langle F\rangle_{\Omega_0}$ from (15.1): the weights $w_q\det J_{eq}/\det F_{eq}$ are the
+  reference ones, since $\det J$ (current) $=\det F\,\det J$ (reference) at each point. The
+  current-volume average $\langle F\rangle_\Omega$ (ExaConstit's `def_grad` output) equals
+  $\bar F$ only up to the covariance of $F$ with $\det F$ over the RVE (a few $10^{-6}$ with
+  B-bar at $p=2$ in the tests, round-off otherwise); $\eta_F$ is at round-off in every test.
+- $\eta_\text{HM}=|v\cdot f_\text{int}/|\Omega|-\bar\sigma:\bar L_\text{eff}|/|\bar\sigma:\bar
+  L_\text{eff}|$, with $\bar\sigma=\langle\sigma\rangle_\Omega$ and $f_\text{int}$ the internal
+  force vector of the converged stresses, so $v\cdot f_\text{int}=\sum_q w_q\det J\,\sigma:\nabla
+  v$ ($\bar Bv$ with B-bar): (15.2) in the current configuration. Because the mesh is
+  isoparametric, $\sum_a x_a\otimes\nabla N_a=I$ at every point, hence $(\bar L_\text{eff}x)\cdot
+  f_\text{int}=|\Omega|\,\bar\sigma:\bar L_\text{eff}$ exactly (B-bar included, an affine field's
+  dilatation being constant) and the residual is $\tilde v\cdot f_\text{int}$. With the Newton
+  residual $r=f_\text{int}+C_e^T\lambda$ on the free DOFs this is $-\lambda\cdot C_e\tilde v+
+  \tilde v\cdot r$ plus the power of the reactions on the essential DOFs. The pinned corners
+  contribute nothing ($\tilde v$ is a rigid translation there, and $\sum_a f_{\text{int},a}=0$);
+  `velocity_bcs` on non-periodic faces contribute their power, as they should: the RVE is then
+  not periodic, and the Hill–Mandel condition does not hold. So $\eta_\text{HM}$ is at the level
+  of the Newton and constraint residuals in a periodic run, and at round-off for a homogeneous
+  RVE ($\tilde v=0$).
+- The multiplier stress (15.3) in the current configuration: $\bar\sigma_\lambda=\frac1{|\Omega|}
+  \sum_a b_a\otimes x_a$, with $b=-C_e^T\lambda$ (the multipliers' forces; the residual is
+  $f_\text{int}+C_e^T\lambda$) on the free DOFs and $b=f_\text{int}$ (the reactions) on the
+  essential DOFs, and $\eta_S=\max_{ij}|\bar\sigma_\lambda-\bar\sigma|_{ij}/\max_{ij}|\bar
+  \sigma_{ij}|$. The same isoparametric identity gives $\sum_a f_{\text{int},a}\otimes x_a=
+  |\Omega|\bar\sigma$ exactly, so $\bar\sigma_\lambda-\bar\sigma=-\frac1{|\Omega|}\sum_{a\,
+  \text{free}}r_a\otimes x_a$: it is meaningful for the condensed and the saddle-point
+  formulations alike (the condensed solve recovers $\lambda$), and checks that the multipliers
+  belong to the converged state.
+
+The checks are written per output step, not acted on. The regression tests check them on every
+periodic deck (`test/periodic_bcs/check_periodic_diagnostics.py`): $\bar F=\prod_k(I+\Delta
+t_k\bar L)$ in the periodic columns, $\eta_F$ at round-off, $\eta_C$ at round-off (condensed) or
+the Krylov tolerance (saddle point), $\eta_\text{HM}$ and
+$\eta_S$ at the Newton tolerance's level, and $\eta_\text{HM}$ at round-off on a homogeneous RVE.
+
 ## §15.1 The volume-average deformation gradient, and the proof for periodic BC
 
 The first diagnostic checks step 1 of the homogenization cycle (§4.1): does the

@@ -479,19 +479,21 @@ ranks on the CPU and on 2 ranks on a GPU (the restart tests listed in `restart.m
 The regression deck `test/periodic_bcs/data/periodic_voce_ea.toml.in` is a 5×5×5 box of 125
 FCC Voce grains (one grain per element), fully periodic, under isochoric extension along z at
 1e-3 /s for 5 steps of dt = 1 (into the elastic-plastic transition). It uses element assembly,
-the condensed formulation with MINRES and Jacobi, and writes the volume-average stress and
-deformation gradient.
+the condensed formulation with MINRES and Jacobi, and writes the volume-average stress and the
+periodic diagnostics.
 
 **Through the test suite** (in a configured build directory):
 
 ```bash
-ctest -R "periodic_voce_ea_((clean_|reference_|average_F_)?np|ranks)" --output-on-failure
+ctest -R "periodic_voce_ea_((clean_|reference_|diagnostics_)?np|ranks)" --output-on-failure
 ```
 
 This runs the deck on 1 and 2 ranks (9 tests) and checks that the average stress matches the stored
 reference (`data/periodic_voce_ea_avg_stress.txt`, to 1e-6 relative), that 1 and 2 ranks agree,
-and that the average deformation gradient equals (I + dt L̄)ⁿ to 1e-6. `ctest -R periodic` runs
-every periodic test, including the variants of this deck with other solvers.
+and that the periodic diagnostics are good (`check_periodic_diagnostics.py`: F̄ equals
+(I + dt L̄)ⁿ, η_F and η_C at round-off, η_HM and η_S below 2e-5). `ctest -R periodic` runs every
+periodic test, including the variants of this deck with other solvers and a homogeneous version
+(`periodic_voce_ea_uniform`, one crystal orientation), whose η_HM is at round-off.
 
 **By hand**, from the deck CMake writes into the build directory:
 
@@ -520,14 +522,20 @@ Newton iteration  4 : ||r|| = 4.73706e-07, ||r||/||r_0|| = 1.90318e-05
 The first step starts from a warm start (it changes the boundary conditions, from none to
 these); the five steps converge in 4, 4, 3, 2 and 2 Newton iterations. The results are in
 `results/periodic_voce_ea/`: `avg_stress_global.txt` (Cauchy stress, Voigt order xx yy zz yz xz
-xy) and `avg_def_grad_global.txt` (F, column by column: F11 F21 F31 F12 ...). After step 1,
-F11 = F22 = 0.9995 and F33 = 1.001 = 1 + dt L̄₃₃, and the off-diagonal entries are at the
-Newton tolerance (about 1e-9). In a periodic column (the column of F belonging to a periodic
-face pair) the average deformation gradient should equal Πₖ (I + dtₖ L̄) to about the Newton
-tolerance.
+xy) and the four `periodic_*_global.txt` files of the periodic diagnostics. In
+`periodic_macro_F_global.txt`, after step 1, F11 = F22 = 0.9995 and F33 = 1.001 = 1 + dt L̄₃₃,
+the off-diagonal entries are 0, and η_F is 1e-15. The other files, step 1 and step 5:
 
-*Checking your own run:* periodic diagnostics that check a run from its own output are being
-added; this step will describe them.
+| File | Column | Step 1 | Step 5 |
+|---|---|---|---|
+| `periodic_consistency_global.txt` | eta_C | 1e-16 | 9e-17 |
+| `periodic_hill_mandel_global.txt` | Macro_Power, Internal_Power | 4.21076e-05, 4.21077e-05 | 5.379105e-05, 5.379105e-05 |
+| | eta_HM | 2.0e-6 | 5.1e-9 |
+| `periodic_multiplier_stress_global.txt` | eta_S | 4.2e-6 | 4.0e-8 |
+
+η_HM and η_S follow the Newton residual: step 1 stops at a relative residual of 1.9e-5 (just
+below `rel_tol = 5e-5`), step 5 much further down. [Is the result right?](#is-the-result-right-the-periodic-diagnostics)
+explains the columns.
 
 ## Diagnostics and troubleshooting
 
@@ -557,8 +565,85 @@ added; this step will describe them.
   [Memory Report](../developers_guide.md#memory-report) in the developer's guide.
 - Output files: periodic runs write the same volume averages as any run
   (`[PostProcessing.volume_averages]`): `avg_stress_global.txt` is the current-volume average of
-  the Cauchy stress, the macroscopic stress of the RVE. There is no separate periodic output
-  file, and the multipliers are not written. Periodic diagnostics are being added.
+  the Cauchy stress, the macroscopic stress of the RVE. With `periodic_diagnostics = true` they
+  also write the four files of the next section. The multipliers themselves are not written.
+
+### Is the result right? The periodic diagnostics
+
+A periodic run can converge (the Newton residual falls) and still not do what was asked: a wrong
+face pair, a constraint that does not hold, a macroscopic deformation that is not the one
+imposed. The periodic diagnostics check a run from its own output, at every output step, with
+the identities of theory §15. They are off by default:
+
+```toml
+[PostProcessing.volume_averages]
+    enabled = true                 # needed: the diagnostics are written with the averages
+    periodic_diagnostics = true
+    # optional file names (each gets the usual "_global" suffix)
+    # periodic_consistency_fname = "periodic_consistency.txt"
+    # periodic_macro_F_fname = "periodic_macro_F.txt"
+    # periodic_hill_mandel_fname = "periodic_hill_mandel.txt"
+    # periodic_multiplier_stress_fname = "periodic_multiplier_stress.txt"
+```
+
+The option needs `[Mesh] periodicity = true` and `enabled = true`; a run without them stops at
+validation with an error saying so. The files are written at the volume averages'
+`output_frequency`, in the same folder (or, with `output_format = "hdf5"`, as the groups
+`volume/periodic_consistency/global`, ... of `post_processing.hdf5`). Each row starts with Time
+and Volume (the current volume |Ω|, as in every volume average file). Everything is of the end of
+the step, on the deformed mesh, with the converged stresses. Averages ⟨·⟩ are over the current
+volume with the solver's integration points, as ExaConstit's volume averages, except ⟨F⟩₀, which
+is over the reference volume.
+
+| File | Columns | Meaning | Good values |
+|---|---|---|---|
+| `periodic_consistency_global.txt` | Max_Cv_minus_g, Max_g | largest \|C v − g\| and \|g\| over the constraint rows (velocity × area) | |
+| | eta_C | η_C = Max_Cv_minus_g / max(Max_g, max \|C v\|): how well the constraint holds | round-off (1e-16) with the condensed formulation; about the Krylov tolerance with the saddle-point one |
+| | eta_C_x, eta_C_y, eta_C_z | the same over the rows whose tie spans the x, y or z period (face rows of that pair and their edge rows), same denominator | as eta_C; a large one names the face pair |
+| `periodic_macro_F_global.txt` | F11 F21 F31 F12 F22 F32 F13 F23 F33 | F̄, the macroscopic deformation gradient from the box corners, column by column | exactly Πₖ (I + dtₖ L̄) in the periodic columns |
+| | eta_F | η_F = max \|⟨F⟩₀ − F̄\| over the entries (i, j) whose face pair j ties component i, divided by max \|F̄\|: the average theorem (theory §15.1) | round-off (1e-15), also with B-bar and at p = 2 |
+| `periodic_hill_mandel_global.txt` | Macro_Power | σ̄ : L̄_eff, with σ̄ = ⟨σ⟩ and L̄_eff = Ḟ̄ F̄⁻¹ (below), per unit volume | |
+| | Internal_Power | v · f_int / \|Ω\| = ⟨σ : ∇v⟩, the stress power of the converged solution (B-bar: its B̄ v), per unit volume | |
+| | HM_Residual, eta_HM | their difference, and η_HM = \|HM_Residual\| / \|Macro_Power\|: the Hill–Mandel condition (theory §15.2) | at the level of the Newton tolerance (below 1e-5 in the tests); round-off for a homogeneous RVE |
+| `periodic_multiplier_stress_global.txt` | Sxx Syy Szz Syz Sxz Sxy | σ̄_λ, the stress of the boundary forces (theory §15.3): the first moment Σₐ bₐ ⊗ xₐ / \|Ω\| of the multipliers' forces and of the reactions at the pinned corners and `velocity_bcs` | equal to `avg_stress_global.txt` |
+| | eta_S | η_S = max \|σ̄_λ − σ̄\| / max \|σ̄\| | at the level of the Newton tolerance |
+
+A ratio whose numerator and denominator are both 0 is written as 0 (a zero denominator alone
+gives `inf`).
+
+**L̄_eff.** The constraint ties the velocity jumps across the box to L̄ times the period at the
+*start* of the step, Ḟ̄ = L̄ F̄ₙ. On the end-of-step geometry that is the velocity gradient
+L̄_eff = Ḟ̄ F̄⁻¹ = L̄ (I + dt L̄)⁻¹, which differs from L̄ by O(dt L̄²). The Hill–Mandel check uses
+L̄_eff: it is the one the power balance holds for exactly, so η_HM measures the solver and not
+the time step.
+
+**What the numbers tell you.**
+- η_C large: the constraint does not hold. With the saddle-point formulation, tighten the Krylov
+  tolerance; with the condensed one it is a bug. The per-axis columns show which pair.
+- F̄ not equal to Πₖ (I + dtₖ L̄) in a periodic column: the corners do not follow the imposed
+  velocity gradient (a `velocity_bcs` table fixing a corner, for instance). Columns of
+  non-periodic pairs follow the corners, which the ordinary boundary conditions move.
+- η_F large while η_C is small: the face pairs are periodic in the weak (mortar) sense but the
+  fluctuation is not periodic on average; report it, it is not expected.
+- η_HM or η_S large while the Newton solve converged: the multipliers or the constraint
+  right-hand side do not belong to the converged state. η_HM is expected to be large only when
+  part of the boundary is not periodic and does work: `velocity_bcs` on a non-periodic pair add
+  their power to Internal_Power (η_HM of 1e-3 in the `periodic_partial` deck). Traction-free
+  non-periodic faces add nothing.
+- η_HM and η_S scale with the Newton residual: they are larger at the first step of a loading
+  (where Newton stops just below `rel_tol`) and drop when a step converges further.
+
+**Visualization.** With visualization on, the run also writes the field `Fluctuation Velocity`,
+ṽ = v − L̄_eff (x − x₀), with x₀ the anchor corner (the box minimum), so ṽ is 0 at the corners
+(in the components the face pairs tie) and periodic across the faces. Its size against the velocity shows how heterogeneous the RVE
+response is; it is 0 for a homogeneous RVE. The affine part is `Velocity` − `Fluctuation
+Velocity`.
+
+**Cost.** Nothing is computed when the option is off. When on, at each output step: one
+evaluation of the internal forces from the stored stresses (no material model call), one
+product with Cᵀ and one with C, ten dot products over the velocity DOFs, and one pass
+over the integration points for ⟨F⟩₀. The diagnostics keep no state between steps, so restarts
+need nothing extra.
 
 ### How to spot a bad setup
 
@@ -573,7 +658,8 @@ added; this step will describe them.
 | "`BCs` for update step k has boundary attribute a with the ... component(s) constrained by both `velocity_bcs` (...) and `velocity_gradient_bcs` (...). A DOF may only be constrained by one BC type." | The velocity gradient table lists a face that also carries `velocity_bcs`; give it `essential_ids = []` and `essential_comps = []`. |
 | Validation error "the periodic saddle-point system is indefinite; CG cannot solve it" | `"SADDLE_POINT"` with CG; use `"CONDENSED"` or GMRES / MINRES / BICGSTAB. |
 | Validation error on `AMGF` | It needs `"SADDLE_POINT"`, `FULL`, a CPU `rtmodel` and MFEM with SuperLU_DIST. |
-| `<F>` differs from Πₖ (I + dtₖ L̄) by much more than the Newton tolerance in a periodic column | The run did not converge, or that column's face pair is not periodic (columns of non-periodic pairs are free). A difference of a few 1e-6 with B-bar is the current-volume weighting. |
+| `avg_def_grad_global.txt` differs from Πₖ (I + dtₖ L̄) in a periodic column | That file averages F over the current volume: it equals F̄ only up to the covariance of F with det F (a few 1e-6 with B-bar at p = 2). Use `periodic_diagnostics`: F̄ and η_F (reference-volume average) are exact. |
+| η_C, η_F, η_HM or η_S far above the values of [the periodic diagnostics](#is-the-result-right-the-periodic-diagnostics) | See "What the numbers tell you" there. |
 | `RigidModeCorrection: a coarse mode without energy (the operator is not positive definite on the selected DOFs)` | The tangent lost positive definiteness at a far Newton iterate (seen when plain NR walked away on a hard plastic step); try `"NRLS"` or a smaller first step. |
 | Many Krylov iterations with `FULL` on the saddle-point path | Use `"CONDENSED"` with CG + AMG, or check `periodic_augmentation` (0 turns the augmentation off). |
 
@@ -610,8 +696,6 @@ up to 8 ranks, 2 on a GPU):
 **Open items:**
 - With the order-p multipliers of theory §9.7 the box-edge ties stay linear at p ≥ 2, and the
   convergence rates under refinement at p = 2 have not been measured.
-- Periodic diagnostics (theory §15) are being added; today the average deformation gradient is
-  checked by the regression tests.
 - `FULL` + `AMG` on a GPU needs more Krylov iterations than on the CPU (above).
 - Tested on NVIDIA GPUs (CUDA) only, not on AMD GPUs (HIP).
 

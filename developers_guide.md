@@ -263,6 +263,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`condensed_mech_operator.hpp/cpp`**: The periodic residual on the constraint manifold, for the TRDOG solver, and its linear solver (theory §14.9)
 - **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
 - **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
+- **`periodic_diagnostics.hpp/cpp`**: The opt-in periodic diagnostics (theory §15, "Implementation"): the solver's part (`PeriodicSolverDiagnostics`) and the file rows (`MakePeriodicDiagnosticRows()`)
 - **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why), small hypre matrix kernels and the byte counts of the memory report. Sums of hypre matrices use `mfem::AddLowMemory()` of the ExaConstit MFEM fork (the result of `mfem::Add()` without hypre's device workspace)
 
 **Used by**: `SystemDriver` when `[Mesh] periodicity = true`
@@ -507,6 +508,22 @@ entry or new `velocity_bcs` DOFs go through `UpdatePeriodicBCs()`, which re-asse
 the kept integrals and carries lambda over to the rows that remain. In a performance run (see
 [Memory Report](#memory-report)), `AddPeriodicMemoryLines()` adds the periodic objects to the
 memory report.
+
+**Periodic diagnostics** (`[PostProcessing.volume_averages] periodic_diagnostics = true`, off by
+default; user guide `doc/periodic_bcs.md`, "Is the result right?"): `mechanics_driver.cpp` hands
+`PostProcessingDriver::SetPeriodicDiagnosticsSource()` a callback to
+`SystemDriver::ComputePeriodicDiagnostics()`. At volume-average output steps (and visualization
+steps, for the `Fluctuation Velocity` field) `PostProcessingDriver::UpdatePeriodicDiagnostics()`
+asks the solver for its part (C v - g, F_bar and its rate, v . f_int from
+`NonlinearMechOperator::ComputeInternalForce()`, the first moment of the boundary forces), adds the
+current-volume stress average and the reference-volume F average, and writes the rows of
+`MakePeriodicDiagnosticRows()` through `PostProcessingFileManager::WriteVolumeAverage()` (calc
+types `periodic_consistency`, `periodic_macro_F`, `periodic_hill_mandel`,
+`periodic_multiplier_stress`; column names in `GetVolumeAverageColumnNames()`). Nothing runs when
+the option is off; nothing is kept between steps (no restart state). A new diagnostic: add its
+solver-side numbers to `PeriodicSolverDiagnostics`, its definition and column to
+`MakePeriodicDiagnosticRows()` and the file manager, a check to
+`test/periodic_bcs/check_periodic_diagnostics.py`, and its meaning to the user guide's table.
 
 **Extending it:**
 - *A new preconditioner* reaches the periodic solvers as `J_prec`, like any other: the condensed
