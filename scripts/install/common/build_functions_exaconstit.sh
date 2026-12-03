@@ -441,7 +441,8 @@ build_exaconstit() {
 #   3. I/O stack: HDF5 -> Conduit. Conduit feeds MFEM (the Conduit
 #      visualization output, MFEM_USE_CONDUIT) and Axom's Sidre
 #      component, so it comes before both.
-#   4. MFEM stack: Hypre, METIS, MFEM.
+#   4. MFEM stack: Hypre, METIS, SuperLU_DIST (only with
+#      MFEM_USE_SUPERLU=ON), MFEM.
 #   5. Application stack: SNLS -> ExaCMech -> Axom -> ExaConstit. SNLS
 #      and ExaCMech come first because the SNLS batch solver path is a
 #      hard dependency; Axom is placed before ExaConstit since
@@ -461,6 +462,9 @@ build_all_dependencies() {
   # MFEM stack
   build_hypre
   build_metis
+  if [ "${MFEM_USE_SUPERLU:-OFF}" = "ON" ]; then
+    build_superlu_dist
+  fi
   build_mfem
 
   # Application stack

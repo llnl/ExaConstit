@@ -89,7 +89,7 @@ scripts/install/
 │   ├── build_functions.sh        # Loader that sources the files below
 │   ├── build_helpers.sh          # Logging, cloning, build-dir helpers
 │   ├── build_functions_common.sh # BLT, CAMP, RAJA, Umpire, CHAI
-│   ├── build_functions_mfem.sh   # Hypre, METIS, MFEM (with Conduit)
+│   ├── build_functions_mfem.sh   # Hypre, METIS, SuperLU_DIST (optional), MFEM (with Conduit)
 │   └── build_functions_exaconstit.sh # HDF5, Conduit, SNLS, ExaCMech, Axom, ExaConstit
 ├── configs/
 │   ├── cpu_intel_config.sh       # Intel compiler configuration
@@ -425,6 +425,7 @@ REBUILD=ON MAKE_JOBS=8 CMAKE_GPU_ARCHITECTURES=80 ./unix_gpu_cuda_install.sh
 - `MFEM_HIP_ARCHITECTURES` - MFEM-specific HIP arch (HIP only, default: `gfx942`)
 - `OPENMP_ON` - Enable OpenMP (default: `OFF`)
 - `MFEM_USE_CONDUIT` - Build MFEM with Conduit, for the Conduit visualization output (default: `ON`; `OFF` still builds Conduit, which Axom needs, but leaves it out of MFEM, and runs then skip `[Visualizations] conduit = true` with a note)
+- `MFEM_USE_SUPERLU` - `ON` builds SuperLU_DIST (for the CPU, or for the GPU in the CUDA and HIP scripts) and MFEM with it; ExaConstit needs it only for the `AMGF` preconditioner of periodic runs (default: `OFF`). A GPU SuperLU_DIST needs an MFEM whose `SuperLUSolver` value-initializes its solve structure, and it also factors on the GPU in `rtmodel = "CPU"` runs unless `SUPERLU_ACC_OFFLOAD=0` is set
 - `ENABLE_TESTS_EXACONSTIT` - Build tests (default: `ON`)
 
 ### **Using Different Repositories or Branches**
@@ -509,6 +510,9 @@ your_build_directory/
 │   ├── build_${BUILD_SUFFIX}/
 │   └── src/hypre_${BUILD_SUFFIX}/    # Installed library
 ├── metis-5.1.0/
+│   └── install_${BUILD_SUFFIX}/
+├── superlu_dist/                     # Only with MFEM_USE_SUPERLU=ON
+│   ├── build_${BUILD_SUFFIX}/
 │   └── install_${BUILD_SUFFIX}/
 ├── mfem/
 │   ├── build_${BUILD_SUFFIX}/
@@ -785,12 +789,13 @@ You'll need to manually build all dependencies first:
 5. **CHAI** (v2025.12.0)
 6. **HDF5** (1.14.6) - serial, C library only
 7. **Conduit** (v0.9.7) - with MPI and HDF5
-8. **Hypre** (v3.1.0)
+8. **Hypre** (v3.1.0) - GPU builds enable its CUDA or HIP backend for the same architecture as MFEM (`-DHYPRE_ENABLE_CUDA=ON` / `-DHYPRE_ENABLE_HIP=ON`), so `FULL` assembly keeps its matrices and the AMG setup on the GPU
 9. **METIS** (5.1.0)
-10. **MFEM** (`new_perf_updates` branch of https://github.com/rcarson3/mfem for this development branch; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the optional Conduit visualization output (`[Visualizations] conduit = true`; without it such runs skip the Conduit files with a note), which needs a fork commit newer than `74ded90` (the one that makes `ConduitDataCollection` compile again and write ranks without elements)
-11. **SNLS** (`expt/carson16/no_team` branch; v0.4.4 for v0.10.x) - built with `USE_BATCH_SOLVERS=ON` (CI's CPU-only build, which has no Umpire or CHAI, uses `USE_RAJA_ONLY=ON`)
-12. **ExaCMech** (`expt/carson16/no_team` branch; v0.4.3 for v0.10.x) - built against the standalone SNLS via `SNLS_DIR` (its CMake config is in `share/snls/cmake` of the SNLS install)
-13. **Axom** (v0.14.0) - with Sidre; required (`AXOM_DIR`): periodic boundary conditions (polygon clipping), the microstructure generator and restarts use it
+10. **SuperLU_DIST** (v9.1.0, optional) - for the `AMGF` preconditioner of periodic runs; without ParMETIS, internal BLAS, static; GPU builds enable all precisions and `TPL_ENABLE_CUDALIB` / `TPL_ENABLE_HIPLIB`; MFEM then needs `-DMFEM_USE_SUPERLU=YES -DSuperLUDist_DIR=...`
+11. **MFEM** (`new_perf_updates` branch of https://github.com/rcarson3/mfem for this development branch; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the optional Conduit visualization output (`[Visualizations] conduit = true`; without it such runs skip the Conduit files with a note), which needs a fork commit newer than `74ded90` (the one that makes `ConduitDataCollection` compile again and write ranks without elements)
+12. **SNLS** (`expt/carson16/no_team` branch; v0.4.4 for v0.10.x) - built with `USE_BATCH_SOLVERS=ON` (CI's CPU-only build, which has no Umpire or CHAI, uses `USE_RAJA_ONLY=ON`)
+13. **ExaCMech** (`expt/carson16/no_team` branch; v0.4.3 for v0.10.x) - built against the standalone SNLS via `SNLS_DIR` (its CMake config is in `share/snls/cmake` of the SNLS install)
+14. **Axom** (v0.14.0) - with Sidre; required (`AXOM_DIR`): periodic boundary conditions (polygon clipping), the microstructure generator and restarts use it
 
 See the `scripts/install/common/build_functions_*.sh` files for the exact build commands and CMake options.
 

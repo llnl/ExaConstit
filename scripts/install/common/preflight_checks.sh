@@ -93,6 +93,7 @@ print_build_summary() {
   echo "REBUILD:         ${REBUILD}"
   echo "SYNC_SUBMODULES: ${SYNC_SUBMODULES}"
   echo "MFEM_CONDUIT:    ${MFEM_USE_CONDUIT:-ON}"
+  echo "MFEM_SUPERLU:    ${MFEM_USE_SUPERLU:-OFF}"
   echo ""
   echo "Compilers:"
   echo "  C:             ${CMAKE_C_COMPILER}"
@@ -122,6 +123,9 @@ print_build_summary() {
   echo "  Umpire:        ${UMPIRE_VER}"
   echo "  CHAI:          ${CHAI_VER}"
   echo "  Hypre:         ${HYPRE_VER}"
+  if [ "${MFEM_USE_SUPERLU:-OFF}" = "ON" ]; then
+    echo "  SuperLU_DIST:  ${SUPERLU_DIST_VER}"
+  fi
   echo "  MFEM:          ${MFEM_BRANCH}"
   echo "  SNLS:          ${SNLS_VER}"
   echo "  HDF5:          ${HDF5_VER}"

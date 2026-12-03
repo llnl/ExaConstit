@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MFEM-stack build functions: Hypre, METIS, MFEM.
+# MFEM-stack build functions: Hypre, METIS, SuperLU_DIST (optional), MFEM.
 #
 # Depends on the helpers in build_helpers.sh and the common stack
 # defined in build_functions_common.sh (specifically RAJA / CAMP,
@@ -20,12 +20,41 @@ build_hypre() {
   prepare_build_dir "${BASE_DIR}/hypre/build_${BUILD_SUFFIX}"
   cd "${BASE_DIR}/hypre/build_${BUILD_SUFFIX}"
 
-  run_with_log my_hypre_config cmake ../src \
-    -DCMAKE_INSTALL_PREFIX=../src/hypre_${BUILD_SUFFIX}/ \
-    -DCMAKE_C_COMPILER="${CMAKE_C_COMPILER}" \
-    -DMPI_CXX_COMPILER="${MPI_CXX_COMPILER}" \
-    -DMPI_C_COMPILER="${MPI_C_COMPILER}" \
+  local CMAKE_ARGS=(
+    -DCMAKE_INSTALL_PREFIX=../src/hypre_${BUILD_SUFFIX}/
+    -DCMAKE_C_COMPILER="${CMAKE_C_COMPILER}"
+    -DMPI_CXX_COMPILER="${MPI_CXX_COMPILER}"
+    -DMPI_C_COMPILER="${MPI_C_COMPILER}"
     -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+  )
+
+  # GPU builds: hypre runs on the same GPU backend and architecture as MFEM. FULL
+  # assembly hands MFEM's device-resident sparse matrices to hypre (HypreParMatrix,
+  # BoomerAMG); a host-only hypre would copy them back to the host every solve.
+  # Umpire is off as in MFEM's own GPU builds (MFEM owns the device memory; hypre
+  # would otherwise turn Umpire on by itself for a GPU build).
+  if [ "${BUILD_TYPE}" != "cpu" ]; then
+    CMAKE_ARGS+=(
+      -DCMAKE_CXX_COMPILER="${CMAKE_CXX_COMPILER}"
+      -DHYPRE_ENABLE_UMPIRE=OFF
+    )
+    if [ "${GPU_BACKEND}" = "CUDA" ]; then
+      CMAKE_ARGS+=(
+        -DHYPRE_ENABLE_CUDA=ON
+        -DCMAKE_CUDA_COMPILER="${CMAKE_GPU_COMPILER}"
+        -DCMAKE_CUDA_HOST_COMPILER="${CMAKE_CXX_COMPILER}"
+        -DCMAKE_CUDA_ARCHITECTURES="${CMAKE_GPU_ARCHITECTURES}"
+      )
+    elif [ "${GPU_BACKEND}" = "HIP" ]; then
+      CMAKE_ARGS+=(
+        -DHYPRE_ENABLE_HIP=ON
+        -DCMAKE_HIP_COMPILER="${CMAKE_GPU_COMPILER}"
+        -DCMAKE_HIP_ARCHITECTURES="${MFEM_HIP_ARCHITECTURES}"
+      )
+    fi
+  fi
+
+  run_with_log my_hypre_config cmake ../src "${CMAKE_ARGS[@]}"
 
   run_with_log my_hypre_build make -j "${MAKE_JOBS}"
   run_with_log my_hypre_install make install
@@ -68,6 +97,102 @@ build_metis() {
   METIS_ROOT="${BASE_DIR}/metis-${METIS_VER}/install_${BUILD_SUFFIX}"
   export METIS_ROOT
   echo "METIS installed to: ${METIS_ROOT}"
+  cd "${BASE_DIR}"
+}
+
+###########################################
+# SuperLU_DIST (optional)
+###########################################
+# Opt in with MFEM_USE_SUPERLU=ON: builds SuperLU_DIST for this build type (CPU,
+# CUDA or HIP) and MFEM with MFEM_USE_SUPERLU. ExaConstit needs it only for the
+# AMGF preconditioner of periodic runs. Without ParMETIS (METIS-only stack: its
+# built-in MMD_AT_PLUS_A ordering), with its internal BLAS, static.
+#
+# The GPU builds compile all three precisions: with only double, the GPU code
+# pulled in by pdgssvx3d leaves single and complex symbols undefined. A GPU
+# SuperLU_DIST needs an MFEM whose SuperLUSolver value-initializes its solve
+# structure (SOLVEstruct); without that fix the first solve can crash. It also
+# factors on the GPU in CPU-rtmodel runs unless SUPERLU_ACC_OFFLOAD=0 is set.
+
+# The MPI include flags of the MPI C wrapper (Open MPI --showme, MPICH -show),
+# for the GPU compiler: SuperLU_DIST's GPU sources include mpi.h
+mpi_include_flags() {
+  local dirs flags="" t d
+  if dirs="$("${MPI_C_COMPILER}" --showme:incdirs 2>/dev/null)"; then
+    for d in ${dirs}; do flags+=" -I${d}"; done
+  else
+    for t in $("${MPI_C_COMPILER}" -show 2>/dev/null); do
+      case "${t}" in -I*) flags+=" ${t}" ;; esac
+    done
+  fi
+  echo "${flags# }"
+}
+
+build_superlu_dist() {
+  echo "=========================================="
+  echo "Building SuperLU_DIST"
+  echo "=========================================="
+
+  clone_if_missing "${SUPERLU_DIST_REPO}" "${SUPERLU_DIST_VER}" "${BASE_DIR}/superlu_dist"
+
+  prepare_build_dir "${BASE_DIR}/superlu_dist/build_${BUILD_SUFFIX}"
+  cd "${BASE_DIR}/superlu_dist/build_${BUILD_SUFFIX}"
+
+  local gpu="OFF"
+  if [ "${BUILD_TYPE}" != "cpu" ]; then
+    gpu="ON"
+  fi
+  local CMAKE_ARGS=(
+    -DCMAKE_INSTALL_PREFIX="${BASE_DIR}/superlu_dist/install_${BUILD_SUFFIX}"
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+    -DCMAKE_C_COMPILER="${MPI_C_COMPILER}"
+    -DCMAKE_CXX_COMPILER="${MPI_CXX_COMPILER}"
+    -DMPI_C_COMPILER="${MPI_C_COMPILER}"
+    -DMPI_CXX_COMPILER="${MPI_CXX_COMPILER}"
+    -DCMAKE_C_FLAGS="-O3 -fPIC -std=gnu17"
+    -DCMAKE_CXX_FLAGS="-O3 -fPIC"
+    -DXSDK_ENABLE_Fortran=OFF
+    -DBUILD_SHARED_LIBS=OFF
+    -DXSDK_INDEX_SIZE=32
+    -Denable_double=ON
+    -Denable_single="${gpu}"
+    -Denable_complex16="${gpu}"
+    -Denable_openmp=OFF
+    -Denable_tests=OFF
+    -Denable_examples=OFF
+    -Denable_python=OFF
+    -DTPL_ENABLE_PARMETISLIB=OFF
+    -DTPL_ENABLE_INTERNAL_BLASLIB=ON
+    -DTPL_ENABLE_LAPACKLIB=OFF
+    -DTPL_ENABLE_COMBBLASLIB=OFF
+    -DTPL_ENABLE_CUDALIB=OFF
+  )
+  if [ "${GPU_BACKEND:-}" = "CUDA" ] && [ "${BUILD_TYPE}" != "cpu" ]; then
+    CMAKE_ARGS+=(
+      -DTPL_ENABLE_CUDALIB=ON
+      -DCMAKE_CUDA_COMPILER="${CMAKE_GPU_COMPILER}"
+      -DCMAKE_CUDA_HOST_COMPILER="${CMAKE_CXX_COMPILER}"
+      -DCMAKE_CUDA_ARCHITECTURES="${CMAKE_GPU_ARCHITECTURES}"
+      -DCMAKE_CUDA_FLAGS="$(mpi_include_flags)"
+      -DCUDAToolkit_ROOT="${CUDA_TOOLKIT_ROOT_DIR}"
+      -DCUDA_TOOLKIT_ROOT_DIR="${CUDA_TOOLKIT_ROOT_DIR}"
+    )
+  elif [ "${GPU_BACKEND:-}" = "HIP" ] && [ "${BUILD_TYPE}" != "cpu" ]; then
+    CMAKE_ARGS+=(
+      -DTPL_ENABLE_HIPLIB=ON
+      -DCMAKE_PREFIX_PATH="${ROCM_PATH}"
+      -DHIP_HIPCC_FLAGS="--offload-arch=${MFEM_HIP_ARCHITECTURES} $(mpi_include_flags)"
+    )
+  fi
+
+  run_with_log my_superlu_dist_config cmake ../ "${CMAKE_ARGS[@]}"
+  run_with_log my_superlu_dist_build make -j "${MAKE_JOBS}"
+  run_with_log my_superlu_dist_install make install
+
+  SUPERLU_DIST_ROOT="${BASE_DIR}/superlu_dist/install_${BUILD_SUFFIX}"
+  export SUPERLU_DIST_ROOT
+  echo "SuperLU_DIST installed to: ${SUPERLU_DIST_ROOT}"
   cd "${BASE_DIR}"
 }
 
@@ -209,6 +334,26 @@ build_mfem() {
     )
   else
     CMAKE_ARGS+=(-DMFEM_USE_CONDUIT=NO)
+  fi
+
+  # SuperLU_DIST (MFEM_USE_SUPERLU=ON, built by build_superlu_dist); NO is passed
+  # otherwise so a reused build directory forgets an earlier YES. Its internal BLAS
+  # is linked explicitly; a HIP SuperLU_DIST also needs hipBLAS, rocBLAS and
+  # rocSOLVER (a CUDA one gets cuBLAS and cuSOLVER through the GPU hypre).
+  if [ "${MFEM_USE_SUPERLU:-OFF}" = "ON" ]; then
+    local slu_libs="${SUPERLU_DIST_ROOT}/lib/libblas.a"
+    if [ "${GPU_BACKEND:-}" = "HIP" ] && [ "${BUILD_TYPE}" != "cpu" ]; then
+      slu_libs+=";${ROCM_PATH}/lib/libhipblas.so;${ROCM_PATH}/lib/librocblas.so"
+      slu_libs+=";${ROCM_PATH}/lib/librocsolver.so"
+    fi
+    CMAKE_ARGS+=(
+      -DMFEM_USE_SUPERLU=YES
+      -DSuperLUDist_DIR="${SUPERLU_DIST_ROOT}"
+      -DSuperLUDist_REQUIRED_PACKAGES="MPI"
+      -DSuperLUDist_REQUIRED_LIBRARIES="${slu_libs}"
+    )
+  else
+    CMAKE_ARGS+=(-DMFEM_USE_SUPERLU=NO)
   fi
 
   if [ "${BUILD_TYPE}" = "cpu" ]; then

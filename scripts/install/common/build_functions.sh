@@ -11,7 +11,8 @@
 #                                  sync_submodules, prepare_build_dir).
 #   build_functions_common.sh      BLT, CAMP, RAJA, Umpire, CHAI -- the
 #                                  shared portability stack.
-#   build_functions_mfem.sh        Hypre, METIS, MFEM -- the FEM stack.
+#   build_functions_mfem.sh        Hypre, METIS, SuperLU_DIST (optional),
+#                                  MFEM -- the FEM stack.
 #   build_functions_exaconstit.sh  SNLS, ExaCMech, Axom, ExaConstit,
 #                                  plus the build_all_dependencies
 #                                  orchestrator.

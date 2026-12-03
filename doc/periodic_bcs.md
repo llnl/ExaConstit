@@ -126,8 +126,9 @@ How it is done:
   `velocity_gradient_bcs`, so listing faces there that also carry `[[BCs.velocity_bcs]]` stops
   the run.
 - **ExaConstit is built with Axom** (it always is: `AXOM_DIR` is required at configure time).
-  The `AMGF` preconditioner also needs MFEM built with SuperLU_DIST (`MFEM_USE_SUPERLU`), and
-  `FULL` assembly on a GPU needs hypre built for CUDA or HIP.
+  The `AMGF` preconditioner also needs MFEM built with SuperLU_DIST (`MFEM_USE_SUPERLU`; the
+  install scripts build it with `MFEM_USE_SUPERLU=ON`), and `FULL` assembly on a GPU needs hypre
+  built for CUDA or HIP (the GPU install scripts do this).
 - Meshes may be graded, and the length unit is arbitrary: every tolerance is relative to the
   box or to the element size.
 

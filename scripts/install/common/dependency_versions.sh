@@ -65,6 +65,9 @@ export EXACMECH_BRANCH="expt/carson16/no_team"
 export HYPRE_VER="v3.1.0"
 export METIS_VER="5.1.0"
 export METIS_URL="https://mfem.github.io/tpls/metis-${METIS_VER}.tar.gz"
+# Only built with MFEM_USE_SUPERLU=ON (the AMGF preconditioner of periodic runs)
+export SUPERLU_DIST_REPO="https://github.com/xiaoyeli/superlu_dist.git"
+export SUPERLU_DIST_VER="v9.1.0"
 
 # new_perf_updates of the fork: FULL assembly of vector nonlinear forms, the node-block EA
 # gradient and the PA gradient through the element restriction.
