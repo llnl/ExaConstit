@@ -126,6 +126,10 @@ export MFEM_GEMV_TUNING_LAUNCHER="${MFEM_GEMV_TUNING_LAUNCHER:-}"
 ###########################################
 export OPENMP_ON="OFF"
 export ENABLE_TESTS_EXACONSTIT="ON"
+# SuperLU_DIST with GPU support and MFEM with MFEM_USE_SUPERLU: ON by default in GPU
+# builds (the AMGF preconditioner of periodic runs, with the GPU rtmodel too); set
+# MFEM_USE_SUPERLU=OFF to build without it. CPU builds leave it off unless asked.
+export MFEM_USE_SUPERLU="${MFEM_USE_SUPERLU:-ON}"
 export MAKE_JOBS="${MAKE_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 ###########################################

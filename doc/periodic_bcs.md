@@ -127,8 +127,9 @@ How it is done:
   the run.
 - **ExaConstit is built with Axom** (it always is: `AXOM_DIR` is required at configure time).
   The `AMGF` preconditioner also needs MFEM built with SuperLU_DIST (`MFEM_USE_SUPERLU`; the
-  install scripts build it with `MFEM_USE_SUPERLU=ON`), and `FULL` assembly on a GPU needs hypre
-  built for CUDA or HIP (the GPU install scripts do this).
+  GPU install scripts build it by default, with SuperLU_DIST built for the GPU, and the CPU
+  scripts with `MFEM_USE_SUPERLU=ON`), and `FULL` assembly on a GPU needs hypre built for CUDA or
+  HIP (the GPU install scripts do this).
 - Meshes may be graded, and the length unit is arbitrary: every tolerance is relative to the
   box or to the element size.
 
@@ -363,7 +364,7 @@ by `JACOBI` with a warning):
 |---|---|---|
 | `EA` or `PA` (CPU or GPU) | `JACOBI`, `BLOCK_JACOBI` | Condensed: Jacobi or node-block Jacobi of the condensed matrix, built without assembling it. Saddle point: Jacobi or node-block Jacobi of K. |
 | `FULL`, CPU | `JACOBI`, `AMG`, `ILU`, `L1GS`, `CHEBYSHEV`, `AMGF` | Condensed: the preconditioner acts on the assembled condensed matrix. `AMGF` only with `"SADDLE_POINT"`. |
-| `FULL`, GPU (hypre built for the GPU) | `JACOBI`, `AMG`, `CHEBYSHEV` | `AMGF` is refused on a GPU. |
+| `FULL`, GPU (hypre built for the GPU) | `JACOBI`, `AMG`, `CHEBYSHEV`, `AMGF` | `AMGF` only with `"SADDLE_POINT"` and SuperLU_DIST built with GPU support. |
 
 - **`AMG` settings for periodic runs** (automatic; `src/solvers/systems_amg.hpp`,
   `SetPeriodicCoarsening()`). The ties across the box make the default AMG hierarchy larger than
@@ -391,8 +392,8 @@ by `JACOBI` with a warning):
   effect with `"CONDENSED"` or with `EA` / `PA`.
 - **`AMGF`** (AMG with filtering; Petrides et al. 2025; theory §14.3). AMG plus an exact
   SuperLU_DIST solve on the velocity DOFs the constraint couples, i.e. the box surface. Needs
-  `"SADDLE_POINT"`, `FULL`, a CPU `rtmodel` and MFEM with SuperLU_DIST; every other combination
-  is refused at validation. The surface is 45 % of the DOFs of a 10³ hex mesh and about 6/n of
+  `"SADDLE_POINT"`, `FULL` and MFEM with SuperLU_DIST, and with `rtmodel = "GPU"` a SuperLU_DIST
+  built with GPU support; every other combination is refused at validation. The surface is 45 % of the DOFs of a 10³ hex mesh and about 6/n of
   those of an n³ mesh for large n, and its direct solve is the part of the run whose time and memory grow fastest with
   the mesh. Without ParMETIS, SuperLU_DIST gathers the subspace's sparsity pattern on every rank
   to order it, so its memory does not scale with the rank's share of the boundary. In the solver
@@ -471,10 +472,10 @@ ranks on the CPU and on 2 ranks on a GPU (the restart tests listed in `restart.m
 
 **GPU** (`rtmodel = "GPU"`):
 
-- Everything except `AMGF` runs on the GPU. Tested on the device: both formulations, `NR` and
-  `TRDOG`, `EA` / `PA` / `FULL`, partial periodicity, a change of the periodic faces, and p = 2
-  tetrahedra with and without B-bar (the decks `_pv_gpu_decks` in
-  `test/periodic_bcs/CMakeLists.txt`).
+- Everything runs on the GPU. Tested on the device: both formulations, `NR` and `TRDOG`,
+  `EA` / `PA` / `FULL`, partial periodicity, a change of the periodic faces, p = 2 tetrahedra
+  with and without B-bar, and `AMGF` when SuperLU_DIST is built with GPU support (the decks
+  `_pv_gpu_decks` in `test/periodic_bcs/CMakeLists.txt`).
 - The periodic setup (finding the box, pairing the faces, assembling C) runs once on the host;
   every per-iteration operation (C v, Cᵀ λ, the right-hand side, the condensation, the
   preconditioners, the rigid-mode correction) runs on the device.
@@ -488,8 +489,11 @@ ranks on the CPU and on 2 ranks on a GPU (the restart tests listed in `restart.m
   elements, the device memory peak was 1.4 % to 6.2 % (condensed) and 1.9 % to 11 % (saddle
   point) above that of the same run without periodic BCs (one sampled run per size; 1.5 % and
   4 % at 50³).
-- `AMGF` needs a CPU `rtmodel` (its SuperLU_DIST subspace solve runs on the host; validation
-  refuses it with `rtmodel = "GPU"`).
+- `AMGF` with `rtmodel = "GPU"` needs SuperLU_DIST built with GPU support (`TPL_ENABLE_CUDALIB`
+  or `TPL_ENABLE_HIPLIB`; the GPU install scripts build it so by default): its subspace is then
+  factored on the GPU. With a host-only SuperLU_DIST, validation refuses it. The triangular
+  solves of each AMGF application stay on the host unless the job sets `SUPERLU_ACC_SOLVE=1`
+  (see `developers_guide.md`).
 - `FULL` + `AMG` on a GPU needed 1.5 to 1.8 times the Krylov iterations of the CPU on a
   periodic uniaxial deck; without periodic BCs, MFEM's GPU AMG defaults needed about 4.4 times
   the CPU iterations on the matching deck. The GPU AMG relaxation has not been tuned.
@@ -680,7 +684,7 @@ need nothing extra.
 | "BCs.velocity_bcs ... fixes velocity component 3 (z), which is periodic on that face" | A `velocity_bcs` table fixes a periodic component; make that component non-periodic on the pair or drop the BC. |
 | "`BCs` for update step k has boundary attribute a with the ... component(s) constrained by both `velocity_bcs` (...) and `velocity_gradient_bcs` (...). A DOF may only be constrained by one BC type." | The velocity gradient table lists a face that also carries `velocity_bcs`; give it `essential_ids = []` and `essential_comps = []`. |
 | Validation error "the periodic saddle-point system is indefinite; CG cannot solve it" | `"SADDLE_POINT"` with CG; use `"CONDENSED"` or GMRES / MINRES / BICGSTAB. |
-| Validation error on `AMGF` | It needs `"SADDLE_POINT"`, `FULL`, a CPU `rtmodel` and MFEM with SuperLU_DIST. |
+| Validation error on `AMGF` | It needs `"SADDLE_POINT"`, `FULL` and MFEM with SuperLU_DIST; with `rtmodel = "GPU"`, a SuperLU_DIST built with GPU support. |
 | `avg_def_grad_global.txt` differs from Πₖ (I + dtₖ L̄) in a periodic column | That file averages F over the current volume: it equals F̄ only up to the covariance of F with det F (a few 1e-6 with B-bar at p = 2). Use `periodic_diagnostics`: F̄ and η_F (reference-volume average) are exact. |
 | η_C, η_F, η_HM or η_S far above the values of [the periodic diagnostics](#is-the-result-right-the-periodic-diagnostics) | See "What the numbers tell you" there. |
 | `RigidModeCorrection: a coarse mode without energy (the operator is not positive definite on the selected DOFs)` | The tangent lost positive definiteness at a far Newton iterate (seen when plain NR walked away on a hard plastic step); try `"NRLS"` or a smaller first step. |
@@ -694,7 +698,6 @@ need nothing extra.
   multipliers (theory §9.3 R3); the theory manual describes them, the code does not implement
   them.
 - Restart on a different number of ranks (as for every restart).
-- `AMGF` on a GPU.
 - Driving L̄ from a target macroscopic stress (mixed stress / strain control).
 
 **Performance and memory** (from the scaling study on one workstation, 1 to 12 ranks and up

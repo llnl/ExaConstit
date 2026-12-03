@@ -103,15 +103,18 @@ build_metis() {
 ###########################################
 # SuperLU_DIST (optional)
 ###########################################
-# Opt in with MFEM_USE_SUPERLU=ON: builds SuperLU_DIST for this build type (CPU,
-# CUDA or HIP) and MFEM with MFEM_USE_SUPERLU. ExaConstit needs it only for the
-# AMGF preconditioner of periodic runs. Without ParMETIS (METIS-only stack: its
-# built-in MMD_AT_PLUS_A ordering), with its internal BLAS, static.
+# MFEM_USE_SUPERLU=ON builds SuperLU_DIST for this build type (CPU, CUDA or HIP)
+# and MFEM with MFEM_USE_SUPERLU. The GPU configs (configs/gpu_*_config.sh) turn
+# it on by default, with SuperLU_DIST built for the GPU; CPU builds opt in, and
+# MFEM_USE_SUPERLU=OFF turns it off for any build. ExaConstit needs it only for
+# the AMGF preconditioner of periodic runs. Without ParMETIS (METIS-only stack:
+# its built-in MMD_AT_PLUS_A ordering), with its internal BLAS, static.
 #
 # The GPU builds compile all three precisions: with only double, the GPU code
 # pulled in by pdgssvx3d leaves single and complex symbols undefined. A GPU
 # SuperLU_DIST needs an MFEM whose SuperLUSolver value-initializes its solve
-# structure (SOLVEstruct); without that fix the first solve can crash. It also
+# structure (SOLVEstruct), which the periodic_bcs branch of the ExaConstit MFEM
+# fork (MFEM_BRANCH) has; without that fix the first solve can crash. It also
 # factors on the GPU in CPU-rtmodel runs unless SUPERLU_ACC_OFFLOAD=0 is set.
 
 # The MPI include flags of the MPI C wrapper (Open MPI --showme, MPICH -show),
