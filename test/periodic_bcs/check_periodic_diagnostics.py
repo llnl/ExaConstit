@@ -4,7 +4,7 @@ periodic_diagnostics = true; doc/periodic_bcs.md, "Is the result right?").
 
 Usage: check_periodic_diagnostics.py RESULT_DIR --dt DT --L "L11 L12 L13 L21 ... L33"
            [--columns 012] [--tol-F 1e-6] [--max-eta-C 1e-10] [--max-eta-F 1e-10]
-           [--max-eta-HM X] [--max-eta-S X]
+           [--max-eta-HM X] [--max-eta-S X] [--zero-axes AXES]
 
 Checks, at every output step (every row):
 - periodic_macro_F_global.txt: the corners move with the affine velocity Lbar (x - x0) of the
@@ -15,6 +15,8 @@ Checks, at every output step (every row):
 - eta_F (same file, the average theorem: reference-volume average of F against F_bar on the tied
   entries) <= --max-eta-F.
 - eta_C (periodic_consistency_global.txt, max |C v - g| relative) <= --max-eta-C.
+- eta_C_k == 0 for every axis k in --zero-axes (e.g. "2": no constraint row spans z when only
+  the x and y pairs are periodic), at every row.
 - eta_HM (periodic_hill_mandel_global.txt) <= --max-eta-HM, if given (fully periodic runs, or
   traction-free non-periodic faces: velocity_bcs add their power to the residual).
 - eta_S (periodic_multiplier_stress_global.txt) <= --max-eta-S, if given.
@@ -49,6 +51,7 @@ def main():
     parser.add_argument("--max-eta-F", type=float, default=1.0e-10)
     parser.add_argument("--max-eta-HM", type=float)
     parser.add_argument("--max-eta-S", type=float)
+    parser.add_argument("--zero-axes", default="")
     args = parser.parse_args()
     L = [float(x) for x in args.L.split()]
     columns = [int(c) for c in args.columns]
@@ -82,6 +85,10 @@ def main():
     # Time, Volume, Max_Cv_minus_g, Max_g, eta_C, eta_C_x, eta_C_y, eta_C_z
     consistency = read_rows(args.results, "periodic_consistency_global.txt")
     report("largest eta_C", max(row[4] for row in consistency), args.max_eta_C)
+    for k in (int(c) for c in args.zero_axes):
+        # eta_C_x, eta_C_y, eta_C_z are columns 5, 6, 7: exactly 0 without a row spanning axis k
+        report(f"largest eta_C_{'xyz'[k]} (no row spans this axis)",
+               max(row[5 + k] for row in consistency), 0.0)
 
     if args.max_eta_HM is not None:
         # Time, Volume, Macro_Power, Internal_Power, HM_Residual, eta_HM

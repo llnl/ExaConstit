@@ -419,8 +419,11 @@ if(Python3_Interpreter_FOUND)
                 set(_eta_S 1e-4)
             endif()
             set(_hm_check --max-eta-HM 2e-5)
+            set(_axes_check)
             if(_src STREQUAL "periodic_partial")
                 set(_hm_check)
+                # Periodic in x and y only: no constraint row spans z, so eta_C_z is exactly 0
+                set(_axes_check --zero-axes 2)
             endif()
             blt_add_test(NAME    test_${_deck}_diagnostics_np${_np}
                          COMMAND ${Python3_EXECUTABLE}
@@ -428,7 +431,7 @@ if(Python3_Interpreter_FOUND)
                                  ${_run_dir}/results --dt ${_dt}
                                  --L "-0.0005 0 0 0 -0.0005 0 0 0 0.001" --columns ${_columns}
                                  --tol-F 1e-6 --max-eta-F 1e-12 --max-eta-C ${_eta_C}
-                                 ${_hm_check} --max-eta-S ${_eta_S})
+                                 ${_hm_check} --max-eta-S ${_eta_S} ${_axes_check})
             set_tests_properties(test_${_deck}_diagnostics_np${_np} PROPERTIES
                                  FIXTURES_REQUIRED ${_deck}_np${_np})
         endforeach()

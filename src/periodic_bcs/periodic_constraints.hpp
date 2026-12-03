@@ -190,9 +190,11 @@ public:
     /**
      * @brief Rows of C applied to the reference coordinate k in every component, \f$C X_k\f$
      *
-     * Nonzero exactly on the rows whose jump spans axis k (the face rows of face pair k and the
-     * edge rows of the edges perpendicular to it): the periodic diagnostics group the constraint
-     * residual by axis with it. Rows of this rank; may be valid on the device only.
+     * The row's weight times the box length along k on the rows whose jump spans axis k (the
+     * face rows of face pair k and the edge rows of the edges perpendicular to it), round-off
+     * (not exactly 0 on non-matching faces) on the others: the periodic diagnostics group the
+     * constraint residual by axis with it, relative to the row's largest entry. Rows of this
+     * rank; may be valid on the device only.
      */
     const mfem::Vector& GetCoordinateRows(int k) const {
         return m_G[static_cast<std::size_t>(k)];

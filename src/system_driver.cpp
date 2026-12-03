@@ -827,6 +827,11 @@ void SystemDriver::ComputePeriodicDiagnostics(exaconstit::periodic::PeriodicSolv
         const double* G_h[3] = {m_periodic->GetCoordinateRows(0).HostRead(),
                                 m_periodic->GetCoordinateRows(1).HostRead(),
                                 m_periodic->GetCoordinateRows(2).HostRead()};
+        // A row spans axis k when (C X_k)_r = (the row's jump of X_k) x (its weight) is not
+        // round-off: the spanning entries of a row are its weight times a box length, the others
+        // the round-off of D X_k - M X_k (not exactly 0 on non-matching faces, nor at p >= 2).
+        // Relative to the row's largest entry, so a box aspect ratio below 1e8 is assumed.
+        constexpr double SPAN_TOL = 1.0e-8;
         // residual, rhs, Cv, residual per axis
         double local[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         for (int row = 0; row < r.Size(); row++) {
@@ -834,8 +839,10 @@ void SystemDriver::ComputePeriodicDiagnostics(exaconstit::periodic::PeriodicSolv
             local[0] = std::max(local[0], res);
             local[1] = std::max(local[1], std::abs(g_h[row]));
             local[2] = std::max(local[2], std::abs(r_h[row] + g_h[row]));
+            const double row_scale = std::max(
+                {std::abs(G_h[0][row]), std::abs(G_h[1][row]), std::abs(G_h[2][row])});
             for (int k = 0; k < 3; k++) {
-                if (G_h[k][row] != 0.0) {
+                if (std::abs(G_h[k][row]) > SPAN_TOL * row_scale) {
                     local[3 + k] = std::max(local[3 + k], res);
                 }
             }

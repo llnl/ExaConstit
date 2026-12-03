@@ -50,7 +50,8 @@ struct PeriodicSolverDiagnostics {
     double constraint_rhs_max = 0.0;
     /// \f$\max_r |(Cv)_r|\f$
     double constraint_cv_max = 0.0;
-    /// \f$\max |(Cv - g)_r|\f$ over the rows whose jump spans axis k (\f$(CX_k)_r \neq 0\f$)
+    /// \f$\max |(Cv - g)_r|\f$ over the rows whose jump spans axis k (\f$(CX_k)_r\f$ above
+    /// round-off, PeriodicConstraints::GetCoordinateRows())
     std::array<double, 3> constraint_residual_axis_max{};
     /// Internal power \f$v\cdot f_\mathrm{int} = \sum_q w_q\,\sigma_q : \nabla v_q\f$ (B-bar:
     /// \f$\bar B v\f$ for \f$\nabla v\f$), end-of-step mesh, converged stresses
