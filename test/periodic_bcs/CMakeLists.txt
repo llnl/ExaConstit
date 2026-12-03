@@ -129,8 +129,8 @@ foreach(_np 1 2 4)
 endforeach()
 list(APPEND _periodic_unit_suites "PeriodicScaling.*")
 
-# The hypre matrix helpers: AddMatrices equals mfem::Add bit for bit (its own sum with hypre on a
-# GPU, without hypre's sum workspace), and MatrixBytes (suite PeriodicMatrixUtils)
+# The hypre matrix helpers: MatrixBytes (suite PeriodicMatrixUtils). mfem::AddLowMemory, which
+# the periodic solvers use for their sums, is tested in MFEM (tests/unit/linalg/test_matrix_hypre)
 exaconstit_add_test_sources(test_hypre_matrix_utils.cpp)
 foreach(_np 1 2 3)
     if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)

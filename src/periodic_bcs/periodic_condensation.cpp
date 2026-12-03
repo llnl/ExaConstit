@@ -430,7 +430,7 @@ void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
     std::unique_ptr<mfem::HypreParMatrix> D = DiagonalMatrix(
         A.GetComm(), missing_delta, A.RowPart(), A.GetGlobalNumRows());
     // Without hypre's sum workspace: on a GPU that is the largest transient of the step
-    m_A_full = AddMatrices(A, 1.0, *D);
+    m_A_full.reset(mfem::AddLowMemory(1.0, A, 1.0, *D));
 }
 
 void CondensedSaddlePointSolver::KeepEntries(const mfem::Vector& x, mfem::Vector& y) const {

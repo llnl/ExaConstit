@@ -263,7 +263,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`condensed_mech_operator.hpp/cpp`**: The periodic residual on the constraint manifold, for the TRDOG solver, and its linear solver (theory §14.9)
 - **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
 - **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
-- **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp/cpp`**: Block copies of [v; lambda] (no views; see the file for why), small hypre matrix kernels, `AddMatrices()` (a sum without hypre's device workspace) and the byte counts of the memory report
+- **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why), small hypre matrix kernels and the byte counts of the memory report. Sums of hypre matrices use `mfem::AddLowMemory()` of the ExaConstit MFEM fork (the result of `mfem::Add()` without hypre's device workspace)
 
 **Used by**: `SystemDriver` when `[Mesh] periodicity = true`
 

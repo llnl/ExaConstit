@@ -21,9 +21,14 @@
  * space before these uses, so the helpers leave their inputs where they are:
  * `HypreParMatrix::Mult()` and `MultTranspose()`, `GetDiag(Vector&)`, `Transpose()`, `FNorm()`,
  * `EliminateRowsCols(rows_cols)`, `EliminateCols()` and `EliminateRows()`; the functions
- * `ParMult()`, `RAP()`, `Add()` and `ParAdd()`; `HypreSolver::Setup()` / `Mult()` (BoomerAMG and
- * the other hypre solvers) and `HypreSmoother::SetOperator()` / `Mult()`. Anything else, raw
- * hypre calls on the `hypre_ParCSRMatrix` included, needs `HypreRead()` after a host access.
+ * `ParMult()`, `RAP()`, `Add()`, `AddLowMemory()` and `ParAdd()`; `HypreSolver::Setup()` /
+ * `Mult()` (BoomerAMG and the other hypre solvers) and `HypreSmoother::SetOperator()` /
+ * `Mult()`. Anything else, raw hypre calls on the `hypre_ParCSRMatrix` included, needs
+ * `HypreRead()` after a host access.
+ *
+ * Sums of hypre matrices in the Newton step (K_gamma, the condensed matrix's missing non-mortar
+ * diagonal) use `mfem::AddLowMemory()`: the same matrix as `mfem::Add()`, without the triplet
+ * workspace of hypre's device sum (about 32 bytes per entry of both terms).
  */
 
 namespace exaconstit::periodic {
@@ -288,27 +293,6 @@ inline std::unique_ptr<mfem::HypreParMatrix> ComponentShiftMatrix(
     return std::make_unique<mfem::HypreParMatrix>(
         comm, n, global, global, I.GetData(), J.GetData(), ones.HostRead(), part, part);
 }
-
-/**
- * @brief A + beta B with hypre's result, using only the memory of the result
- *
- * The same matrix as `mfem::Add(1.0, A, beta, B)` (`hypre_ParCSRMatrixAdd`), entry for entry and
- * in the same order: on a GPU, rows sorted by column, entries in the same place summed as a +
- * beta b, and the offd column map the sorted union of A's and B's. hypre's device sum
- * (hypreDevice_CSRSpAdd) expands both matrices into (row, column, value) triplets, sorts them and
- * compacts them into a copy: 32 bytes of workspace per entry of A and B, besides the 12 per entry
- * of the result, so for K_e-sized matrices about three more K_e alive at once. Here each row is
- * merged and sorted in place in the result, so only the result is allocated (and one integer per
- * row). With hypre on the host this calls `mfem::Add()` (hypre's host sum orders the entries
- * differently and needs no such workspace).
- *
- * Every row of A and of B holds each column at most once, as hypre's products and sums do. B
- * is scaled by beta in place (it is a temporary at the callers). A and B have the same row and
- * column partitions. Per Newton step: the periodic solvers' K_gamma = K_e + gamma C^T S^-1 C and
- * the condensed matrix's missing non-mortar diagonal.
- */
-std::unique_ptr<mfem::HypreParMatrix>
-AddMatrices(const mfem::HypreParMatrix& A, double beta, mfem::HypreParMatrix& B);
 
 /**
  * @brief Bytes a hypre matrix holds on this rank: the diag and offd CSR arrays (values, column
