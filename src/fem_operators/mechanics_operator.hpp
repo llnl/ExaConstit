@@ -11,6 +11,7 @@
 
 #include "mfem.hpp"
 
+#include <cstddef>
 #include <memory>
 /**
  * @brief Central nonlinear mechanics operator for updated Lagrangian finite element formulations.
@@ -544,6 +545,21 @@ public:
     void SetOwnPreconditionerSetup(bool setup) {
         m_setup_own_preconditioner = setup;
     }
+
+    /// Bytes of the mechanics operator's data on this rank, by kind (memory report)
+    struct MemoryUsage {
+        /// Element matrices of element and full assembly (ExaParNonlinearForm::GradientBytes())
+        std::size_t element_matrices = 0;
+        /// Full assembly: the local gradient A_l and the parallel K the form keeps
+        std::size_t assembled_matrices = 0;
+        /// The stress integrator's arrays (ExaNLFIntegrator::MemoryBytes())
+        std::size_t integrator = 0;
+        /// The operator's work vectors and node-block vectors
+        std::size_t work_vectors = 0;
+        /// The EA / PA (block) Jacobi preconditioner and its diagonal; 0 with full assembly
+        std::size_t jacobi_preconditioner = 0;
+    };
+    MemoryUsage MemoryBytes() const;
 
     const mfem::Vector& GetNodeBlocks() const {
         MFEM_VERIFY(m_block_jacobi, "GetNodeBlocks: block Jacobi is not in use");

@@ -4,6 +4,7 @@
 #include "models/mechanics_multi_model.hpp"
 #include "utilities/mechanics_kernels.hpp"
 #include "utilities/mechanics_log.hpp"
+#include "utilities/memory_report.hpp"
 #include "utilities/unified_logger.hpp"
 
 #include "mfem/general/forall.hpp"
@@ -384,4 +385,20 @@ void NonlinearMechOperator::ComputeInternalForce(mfem::Vector& y) const {
     y.SetSize(P->Width(), mfem::Device::GetMemoryType());
     y.UseDevice(true);
     P->MultTranspose(py, y);
+}
+NonlinearMechOperator::MemoryUsage NonlinearMechOperator::MemoryBytes() const {
+    using exaconstit::memory::VectorBytes;
+    MemoryUsage bytes;
+    const ExaParNonlinearForm::GradientMemory gradient = h_form->GradientBytes();
+    bytes.element_matrices = gradient.element_matrices;
+    bytes.assembled_matrices = gradient.assembled;
+    bytes.integrator = stress_integrator->MemoryBytes();
+    bytes.work_vectors = VectorBytes(qpts_dshape) + VectorBytes(el_x) + VectorBytes(px) +
+                         VectorBytes(el_y) + VectorBytes(py) + VectorBytes(el_jac) +
+                         VectorBytes(m_node_blocks_e) + VectorBytes(m_node_blocks_l) +
+                         VectorBytes(m_node_blocks_t);
+    if (prec_oper) {
+        bytes.jacobi_preconditioner = prec_oper->MemoryBytes() + VectorBytes(diag);
+    }
+    return bytes;
 }

@@ -2,12 +2,14 @@
 
 #include "sim_state/microstructure_hook.hpp"
 #include "utilities/auto_mesh.hpp"
+#include "utilities/memory_report.hpp"
 #include "utilities/unified_logger.hpp"
 #if defined(EXACONSTIT_USE_AXOM)
 #include "sim_state/restart_checkpoint.hpp"
 #endif
 
 #include <climits>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -1875,4 +1877,47 @@ void SimulationState::FillOrientationData(double* qf_data,
             qf_data[qpt_base_index + k] = orientation_config.data[orient_idx];
         }
     }
+}
+SimulationState::MemoryUsage SimulationState::MemoryBytes() const {
+    using exaconstit::memory::VectorBytes;
+    // Only vectors that own their data: a QuadratureFunction or GridFunction may be a view
+    const auto owned_bytes = [](const mfem::Vector& v) -> std::size_t {
+        return v.OwnsData() ? VectorBytes(v) : 0;
+    };
+    MemoryUsage bytes;
+    bytes.mesh = exaconstit::memory::MeshBytesEstimate(*m_mesh);
+    // The solution space with its parallel maps; the other spaces (by vector dimension) without:
+    // their P may not exist, and counting must not build it
+    bytes.fe_spaces = exaconstit::memory::FiniteElementSpaceBytes(*m_mesh_fes, true);
+    for (const auto& [vdim, fes] : m_map_pfes) {
+        if (fes && fes != m_mesh_fes) {
+            bytes.fe_spaces += exaconstit::memory::FiniteElementSpaceBytes(*fes, false);
+        }
+    }
+    for (const auto* fields : {&m_mesh_nodes, &m_mesh_qoi_nodes}) {
+        for (const auto& [name, gf] : *fields) {
+            bytes.grid_functions += gf ? owned_bytes(*gf) : 0;
+        }
+    }
+    if (m_grains) {
+        bytes.grid_functions += owned_bytes(*m_grains);
+    }
+    for (const auto* vectors :
+         {&m_solver_checkpoint_vectors, &m_restored_solver_checkpoint_vectors}) {
+        for (const auto& [name, vec] : *vectors) {
+            bytes.grid_functions += VectorBytes(vec.values) +
+                                    static_cast<std::size_t>(vec.keys.Capacity()) * sizeof(int);
+        }
+    }
+    for (const auto& [name, qf] : m_map_qfs) {
+        if (!qf) {
+            continue;
+        }
+        if (name.find("state_var") != std::string::npos) {
+            bytes.state_variables += owned_bytes(*qf);
+        } else {
+            bytes.quadrature_data += owned_bytes(*qf);
+        }
+    }
+    return bytes;
 }

@@ -8,6 +8,7 @@
 #include "mfem.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
@@ -882,6 +883,26 @@ public:
             *m_map_qfs.at(name_cur) = *m_map_qfs.at(name_prev);
         }
     }
+
+    /// Bytes SimulationState holds on this rank, by kind (memory report)
+    struct MemoryUsage {
+        /// The mesh (exaconstit::memory::MeshBytesEstimate(), an estimate)
+        std::size_t mesh = 0;
+        /// The finite element spaces: DOF tables, and P, R and the element restriction of the
+        /// solution space
+        std::size_t fe_spaces = 0;
+        /// Nodal fields: coordinates (current, start of step, reference), displacement,
+        /// velocity, grains, and the solver checkpoint vectors
+        std::size_t grid_functions = 0;
+        /// Material state variables at the quadrature points (beginning and end of step)
+        std::size_t state_variables = 0;
+        /// The other quadrature-point data: stresses, tangent stiffness, deformation gradients
+        /// and the other quadrature functions
+        std::size_t quadrature_data = 0;
+    };
+
+    /// MemoryUsage of this rank; reads sizes only (no communication)
+    MemoryUsage MemoryBytes() const;
 
     // =========================================================================
     // MESH AND COORDINATE MANAGEMENT

@@ -152,6 +152,39 @@ foreach(_np 1 2)
     endif()
 endforeach()
 
+# The memory report of performance runs (src/utilities/memory_report.hpp; see the comment at the
+# top of test_memory_report.cpp). In exaconstit_tests (suite MemoryReport).
+exaconstit_add_test_sources(test_memory_report.cpp)
+foreach(_np 1 2)
+    if(NOT _np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+        blt_add_test(NAME          test_memory_report_np${_np}
+                     COMMAND       exaconstit_tests --gtest_filter=MemoryReport.*
+                     NUM_MPI_TASKS ${_np})
+    endif()
+endforeach()
+# With Caliper, mechanics prints the report after the first step only when Caliper runs: one
+# step of voce_ea.toml with CALI_CONFIG=runtime-report prints it, the same step without it not
+if(ENABLE_CALIPER)
+    set(_mr_dir ${CMAKE_CURRENT_BINARY_DIR}/memory_report)
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/voce_ea.toml _mr_text)
+    string(REPLACE "floc = \"" "floc = \"${CMAKE_CURRENT_SOURCE_DIR}/data/" _mr_text "${_mr_text}")
+    string(REPLACE "nsteps = 40" "nsteps = 1" _mr_text "${_mr_text}")
+    foreach(_mode on off)
+        file(MAKE_DIRECTORY ${_mr_dir}/${_mode})
+        file(WRITE ${_mr_dir}/${_mode}/memory_report.toml "${_mr_text}")
+        blt_add_test(NAME              test_memory_report_caliper_${_mode}
+                     COMMAND           $<TARGET_FILE:mechanics> -opt memory_report.toml
+                     NUM_MPI_TASKS     2
+                     WORKING_DIRECTORY ${_mr_dir}/${_mode})
+    endforeach()
+    set_tests_properties(test_memory_report_caliper_on PROPERTIES
+                         ENVIRONMENT "CALI_CONFIG=runtime-report"
+                         PASS_REGULAR_EXPRESSION
+                         "Memory per rank after the first step.*peak resident memory")
+    set_tests_properties(test_memory_report_caliper_off PROPERTIES
+                         FAIL_REGULAR_EXPRESSION "Memory per rank")
+endif()
+
 # Periodic boundary conditions (src/periodic_bcs): see test/periodic_bcs/CMakeLists.txt
 add_subdirectory(periodic_bcs)
 

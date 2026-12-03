@@ -544,8 +544,16 @@ added; this step will describe them.
 - The Newton lines are the usual ones. With NR or NRLS, ‖r‖ is the norm of the whole residual:
   the force residual and the constraint violation C v − g. With TRDOG it is the force residual
   with the constraint eliminated.
-- Once, after the first converged step, a per-rank memory report of the periodic objects (its
-  form is changing, so it is not described here).
+- In a performance run only (ExaConstit built with Caliper and Caliper running, for example
+  `CALI_CONFIG=runtime-report mpirun -np 4 mechanics -opt deck.toml`): once, after the first
+  converged step, `Memory per rank after the first step`, a table of min / mean / max over the
+  ranks in MiB. Besides the lines of every run (mesh, spaces, quadrature-point data, stiffness
+  storage, solvers, peak resident memory, device memory on a GPU) it has a `periodic BCs`
+  section: surface nodes and constraint rows on the rank, the constraint and its integrals, the
+  constrained operator's work vectors, the condensation or saddle-point preconditioner, the
+  rigid-mode correction, the condensed or augmented matrix that replaces K, the multipliers, and
+  the growth of the peak resident memory during the periodic setup (a lower bound). See
+  [Memory Report](../developers_guide.md#memory-report) in the developer's guide.
 - Output files: periodic runs write the same volume averages as any run
   (`[PostProcessing.volume_averages]`): `avg_stress_global.txt` is the current-volume average of
   the Cauchy stress, the macroscopic stress of the RVE. There is no separate periodic output

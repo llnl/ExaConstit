@@ -63,6 +63,7 @@ set(EXACONSTIT_HEADERS
     utilities/kinematics_kernels.hpp
     utilities/mechanics_kernels.hpp
     utilities/mechanics_log.hpp
+    utilities/memory_report.hpp
     utilities/assembly_ops.hpp
     utilities/auto_mesh.hpp
     utilities/rotations.hpp
@@ -131,6 +132,7 @@ set(EXACONSTIT_SOURCES
     solvers/mechanics_solver.cpp
     solvers/trust_region_solver.cpp
     utilities/mechanics_kernels.cpp
+    utilities/memory_report.cpp
     utilities/unified_logger.cpp
     utilities/user_classes.cpp
     )

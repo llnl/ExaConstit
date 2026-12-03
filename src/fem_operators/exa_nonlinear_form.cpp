@@ -1,6 +1,7 @@
 #include "fem_operators/exa_nonlinear_form.hpp"
 
 #include "utilities/mechanics_log.hpp"
+#include "utilities/memory_report.hpp"
 
 namespace {
 // The kernel of LocalGradient lives outside the class: nvcc does not allow an extended
@@ -15,7 +16,38 @@ void CopyEntries(const mfem::Array<int>& dofs, const mfem::Vector& x, mfem::Vect
         Y[I[i]] = X[I[i]];
     });
 }
+
+/**
+ * Reads the local gradient A_l that FANonlinearFormExtension keeps (a protected member with no
+ * getter that does not reassemble it): a pointer to a protected member formed in a derived class
+ * may be applied to any object of the base. Never constructed.
+ */
+struct FullAssemblyMatrixAccess : mfem::FANonlinearFormExtension {
+    static const mfem::SparseMatrix* Get(const mfem::FANonlinearFormExtension& fa) {
+        return fa.*(&FullAssemblyMatrixAccess::mat);
+    }
+};
 } // namespace
+
+ExaParNonlinearForm::GradientMemory ExaParNonlinearForm::GradientBytes() const {
+    GradientMemory bytes;
+    const mfem::ParFiniteElementSpace* fes = ParFESpace();
+    // FANonlinearFormExtension is an EANonlinearFormExtension: both keep the element matrices
+    if (dynamic_cast<const mfem::EANonlinearFormExtension*>(ext) != nullptr && fes->GetNE() > 0) {
+        const std::size_t element_size = static_cast<std::size_t>(fes->GetFE(0)->GetDof()) *
+                                         static_cast<std::size_t>(fes->GetVDim());
+        bytes.element_matrices = static_cast<std::size_t>(fes->GetNE()) * element_size *
+                                 element_size * sizeof(mfem::real_t);
+    }
+    if (const auto* fa = dynamic_cast<const mfem::FANonlinearFormExtension*>(ext)) {
+        bytes.assembled = exaconstit::memory::SparseMatrixBytes(FullAssemblyMatrixAccess::Get(*fa));
+        if (!m_deferred) {
+            bytes.assembled += exaconstit::memory::HypreMatrixBytes(
+                dynamic_cast<const mfem::HypreParMatrix*>(pGrad.Ptr()));
+        }
+    }
+    return bytes;
+}
 
 mfem::Operator& ExaParNonlinearForm::GetGradient(const mfem::Vector& x) const {
     auto* fa = dynamic_cast<mfem::FANonlinearFormExtension*>(ext);

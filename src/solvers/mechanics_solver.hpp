@@ -5,6 +5,7 @@
 #include "mfem.hpp"
 #include "mfem/linalg/solvers.hpp"
 
+#include <cstddef>
 #include <memory>
 /**
  * @brief Newton-Raphson solver for nonlinear solid mechanics problems
@@ -148,6 +149,12 @@ protected:
         int it, double norm, double norm0, bool did_converge, int num_rejected = -1) const;
 
 public:
+    /// Bytes of the Newton work vectors (residual r and correction c) on this rank (memory
+    /// report)
+    std::size_t MemoryBytes() const {
+        return static_cast<std::size_t>(r.Capacity() + c.Capacity()) * sizeof(double);
+    }
+
     /**
      * @brief Default constructor
      *

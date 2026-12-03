@@ -7,6 +7,7 @@
 #include "sim_state/simulation_state.hpp"
 #include "solvers/mechanics_solver.hpp"
 #include "solvers/systems_amg.hpp"
+#include "utilities/memory_report.hpp"
 
 #include "mfem.hpp"
 
@@ -147,33 +148,58 @@ private:
     /// Build the periodic constraint and switch the Newton solver to the periodic formulation
     void SetupPeriodic();
 
-    /// Growth of this rank's peak resident memory during SetupPeriodic() (kB): a lower bound on
-    /// what the setup allocates, 0 when an earlier phase (such as building the serial mesh on
-    /// every rank) set a higher peak
+    /// Growth of this rank's peak resident memory during SetupPeriodic() (kB; measured only
+    /// when m_memory_report is on): a lower bound on what the setup allocates, 0 when an earlier
+    /// phase (such as building the serial mesh on every rank) set a higher peak
     long m_periodic_setup_peak_growth_kb = 0;
-    /// ReportPeriodicMemory() ran
-    bool m_periodic_memory_reported = false;
+    /// Print the memory report after the first converged step: Caliper is running for this run
+    /// (exaconstit::memory::CaliperIsRunning(), decided once in the constructor)
+    bool m_memory_report = false;
+    /// ReportMemory() ran
+    bool m_memory_reported = false;
 
     /**
-     * @brief Print the memory the periodic objects hold per rank (min / mean / max over ranks),
-     *        once, after the first solved step (when the step's matrices exist; collective)
+     * @brief Print the memory each rank holds (min / mean / max over ranks), once, after the
+     *        first converged step (when the step's matrices exist; collective)
      *
-     * Reports the constraint and its lists, the solver's extra matrices and vectors, the
-     * rigid-mode correction, the assembled matrix the periodic solvers hold instead of K (with the
-     * deferred full assembly, the default for FULL), the peak resident memory and its growth during
-     * the periodic setup. That growth stands for the boundary submesh, its spaces, the LOR mesh and
-     * the pairing scratch, which MFEM cannot size, and is only a lower bound: a high-water mark
-     * grows only above the process's earlier peak, so it reads 0 when an earlier phase (the serial
-     * mesh built on every rank, for instance) set the peak. Everything but the peak is sized by
-     * the rank's boundary, apart from the velocity-sized work vectors.
+     * Only in performance-metrics runs: when ExaConstit is built with Caliper and a Caliper
+     * channel is active (m_memory_report; see exaconstit::memory::CaliperIsRunning()). Otherwise
+     * nothing is counted, reduced or printed.
      *
-     * Not counted: AMGF and its SuperLU_DIST factors; the Krylov solvers' own vectors (the
-     * condensed solve's CG or GMRES, J_solver); the trust-region pieces (CondensedMechOperator,
-     * CondensedStepSolver); hypre's communication packages beyond their send maps, and its device
-     * buffers. The cached transposes hypre keeps after a transposed product on a GPU are counted
-     * (MatrixBytes()). Host memory only: device memory on a GPU is not measured here.
+     * Lines (each per rank, in MiB unless a count): the mesh (an estimate from its entity
+     * counts) and the finite element spaces; nodal fields; material state variables and the
+     * other quadrature-point data (SimulationState::MemoryBytes()); the element matrices of
+     * EA / FULL, the assembled matrices of FULL, the integrator's arrays and the operator's work
+     * vectors (NonlinearMechOperator::MemoryBytes()); the Newton work vectors; the Krylov work
+     * vectors (an estimate from the solver type and the operator size); the preconditioner
+     * (the EA / PA Jacobi smoother, the BoomerAMG hierarchy, or "not counted" for hypre's other
+     * smoothers, Euclid ILU and AMGF); the periodic objects when present
+     * (AddPeriodicMemoryLines()); the peak resident memory, and on a GPU run the device memory
+     * in use.
+     *
+     * Not counted: the material models' own work arrays (ExaCMech and UMAT scratch), the
+     * quadrature spaces' index arrays, the post-processing data, MPI and hypre internal buffers.
      */
-    void ReportPeriodicMemory();
+    void ReportMemory();
+
+    /**
+     * @brief Add the periodic objects to the memory report
+     *
+     * The constraint and its lists, the solver's extra matrices and vectors, the rigid-mode
+     * correction, the assembled matrix the periodic solvers hold instead of K (with the deferred
+     * full assembly, the default for FULL), the multipliers, and the growth of the peak resident
+     * memory during the periodic setup. That growth stands for the boundary submesh, its spaces,
+     * the LOR mesh and the pairing scratch, which MFEM cannot size, and is only a lower bound: a
+     * high-water mark grows only above the process's earlier peak, so it reads 0 when an earlier
+     * phase (the serial mesh built on every rank, for instance) set the peak. Everything but the
+     * peak is sized by the rank's boundary, apart from the velocity-sized work vectors.
+     *
+     * Not counted: AMGF and its SuperLU_DIST factors; the trust-region pieces
+     * (CondensedMechOperator, CondensedStepSolver); hypre's communication packages beyond their
+     * send maps, and its device buffers. The cached transposes hypre keeps after a transposed
+     * product on a GPU are counted (MatrixBytes()).
+     */
+    void AddPeriodicMemoryLines(exaconstit::memory::MemoryReport& report) const;
 
     /// Switch to the [[BCs.periodic_bcs]] entry of the current BC step, if it changed: new
     /// constraint rows, essential corner DOFs and sizes; keeps lambda of the rows that remain

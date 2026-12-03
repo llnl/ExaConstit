@@ -1,5 +1,7 @@
 #pragma once
 
+#include "utilities/memory_report.hpp"
+
 #include "mfem.hpp"
 
 #include <cmath>
@@ -294,47 +296,15 @@ inline std::unique_ptr<mfem::HypreParMatrix> ComponentShiftMatrix(
         comm, n, global, global, I.GetData(), J.GetData(), ones.HostRead(), part, part);
 }
 
-/**
- * @brief Bytes a hypre matrix holds on this rank: the diag and offd CSR arrays (values, column
- *        indices, row offsets), the local transposes of both that hypre keeps once the matrix
- *        has been applied transposed on a GPU (`hypre_ParCSRMatrixLocalTranspose()`, through
- *        `HypreParMatrix::EnsureMultTranspose()`), the offd column map and the send map of the
- *        communication package
- *
- * Reads only sizes, so the matrix may live in either memory space. A null pointer counts 0.
- * Not counted: the communication package's receive-side arrays and hypre's device buffers.
- * Memory diagnostics only (SystemDriver's periodic memory report).
- */
+/// Bytes a hypre matrix holds on this rank (exaconstit::memory::HypreMatrixBytes(); memory
+/// diagnostics only)
 inline std::size_t MatrixBytes(const mfem::HypreParMatrix* A) {
-    if (A == nullptr) {
-        return 0;
-    }
-    hypre_ParCSRMatrix* h = *const_cast<mfem::HypreParMatrix*>(A);
-    std::size_t bytes = 0;
-    for (hypre_CSRMatrix* block : {hypre_ParCSRMatrixDiag(h),
-                                   hypre_ParCSRMatrixOffd(h),
-                                   hypre_ParCSRMatrixDiagT(h),
-                                   hypre_ParCSRMatrixOffdT(h)}) {
-        if (block == nullptr) {
-            continue;
-        }
-        const std::size_t nnz = static_cast<std::size_t>(hypre_CSRMatrixNumNonzeros(block));
-        const std::size_t rows = static_cast<std::size_t>(hypre_CSRMatrixNumRows(block));
-        bytes += nnz * (sizeof(HYPRE_Complex) + sizeof(HYPRE_Int)) + (rows + 1) * sizeof(HYPRE_Int);
-    }
-    bytes += static_cast<std::size_t>(hypre_CSRMatrixNumCols(hypre_ParCSRMatrixOffd(h))) *
-             sizeof(HYPRE_BigInt);
-    if (hypre_ParCSRCommPkg* pkg = hypre_ParCSRMatrixCommPkg(h)) {
-        const int sends = hypre_ParCSRCommPkgNumSends(pkg);
-        bytes += static_cast<std::size_t>(hypre_ParCSRCommPkgSendMapStart(pkg, sends)) *
-                 sizeof(HYPRE_Int);
-    }
-    return bytes;
+    return exaconstit::memory::HypreMatrixBytes(A);
 }
 
 /// Bytes of a vector's allocation (memory diagnostics)
 inline std::size_t VectorBytes(const mfem::Vector& v) {
-    return static_cast<std::size_t>(v.Capacity()) * sizeof(double);
+    return exaconstit::memory::VectorBytes(v);
 }
 
 } // namespace exaconstit::periodic

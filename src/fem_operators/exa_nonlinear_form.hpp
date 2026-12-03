@@ -2,6 +2,7 @@
 
 #include "mfem.hpp"
 
+#include <cstddef>
 #include <memory>
 
 /**
@@ -42,6 +43,20 @@ public:
      * @return The parallel matrix, without essential elimination (owned by the caller)
      */
     std::unique_ptr<mfem::HypreParMatrix> AssembleRAP(const mfem::HypreParMatrix& T) const;
+
+    /**
+     * @brief Bytes of the gradient storage on this rank (memory report)
+     *
+     * `element_matrices`: the element matrices of element and full assembly (one dense
+     * 3 n_nodes x 3 n_nodes matrix per element, from the sizes); `assembled`: with full assembly,
+     * the local gradient A_l and the parallel matrix K the form keeps (none with deferred
+     * parallel assembly). Both 0 with partial assembly, whose data the integrator holds.
+     */
+    struct GradientMemory {
+        std::size_t element_matrices = 0;
+        std::size_t assembled = 0;
+    };
+    GradientMemory GradientBytes() const;
 
     /// The prolongation P (L-DOFs x true DOFs) as a parallel matrix
     mfem::HypreParMatrix& GetProlongationMatrix() const {

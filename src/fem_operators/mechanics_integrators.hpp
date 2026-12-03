@@ -5,6 +5,7 @@
 
 #include "mfem.hpp"
 
+#include <cstddef>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -174,6 +175,15 @@ public:
      * @note Working vectors are automatically cleaned up by MFEM Vector destructors
      */
     virtual ~ExaNLFIntegrator() {}
+
+    /**
+     * @brief Bytes of the integrator's arrays on this rank (memory report): the
+     * reference-frame stress dmat, the reference shape derivatives and the element Jacobians
+     */
+    virtual std::size_t MemoryBytes() const {
+        return static_cast<std::size_t>(dmat.Capacity() + grad.Capacity() + jacobian.Capacity()) *
+               sizeof(double);
+    }
 
     /// This doesn't do anything at this point. We can add the functionality
     /// later on if a use case arises.
@@ -684,6 +694,12 @@ public:
      * @note B-bar specific vectors automatically cleaned up by MFEM Vector destructors
      */
     virtual ~ICExaNLFIntegrator() {}
+
+    /// ExaNLFIntegrator::MemoryBytes() and the element-averaged shape derivatives of B-bar
+    std::size_t MemoryBytes() const override {
+        return ExaNLFIntegrator::MemoryBytes() +
+               static_cast<std::size_t>(elem_deriv_shapes.Capacity()) * sizeof(double);
+    }
 
     /// This doesn't do anything at this point. We can add the functionality
     /// later on if a use case arises.

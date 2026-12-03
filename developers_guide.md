@@ -316,6 +316,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 #### `utilities/`
 **Purpose**: Helper functions and utility classes
 - **`mechanics_log.hpp`**: Logging and performance monitoring
+- **`memory_report.hpp/cpp`**: The per-rank memory report of performance runs (see [Memory Report](#memory-report))
 - **`unified_logger.hpp/cpp`**: Unified logging system for all components
 - **`mechanics_kernels.hpp/cpp`**: Computational kernels for mechanics operations
 - **`assembly_ops.hpp`**: Assembly operation utilities
@@ -397,6 +398,37 @@ void SystemDriver::UpdateVelocity();  // Apply velocity boundary conditions
 void SystemDriver::UpdateModel();     // Update material models after convergence
 ```
 
+### Memory Report
+In a performance run, `SystemDriver::ReportMemory()` prints once, after the first converged
+step, a table of the memory each rank holds (min / mean / max over the ranks, in MiB): elements
+and velocity true DOFs; the mesh (an estimate from its entity counts, as MFEM keeps no total),
+the finite element spaces and the nodal fields; the material state variables and the other
+quadrature-point data (`SimulationState::MemoryBytes()`); the element matrices (EA, FULL), the
+assembled matrices (FULL), the integrator's arrays and the operator's work vectors
+(`NonlinearMechOperator::MemoryBytes()`); the Newton work vectors, the Krylov work vectors (an
+estimate from the solver type and the operator size) and the preconditioner (the EA / PA Jacobi
+smoother or the BoomerAMG hierarchy; "not counted" for the other hypre preconditioners and
+AMGF); the periodic objects when present; the peak resident memory and, on a GPU run, the device
+memory in use (`cudaMemGetInfo()` / `hipMemGetInfo()`, the whole GPU).
+
+**When it prints**: only when ExaConstit is built with Caliper (`-DENABLE_CALIPER=ON`) and
+Caliper is running, that is when at least one Caliper channel is active
+(`exaconstit::memory::CaliperIsRunning()`). ExaConstit creates no channel itself, so this means
+the user configured Caliper for the run, for example `CALI_CONFIG=runtime-report mpirun -np 4
+mechanics -opt deck.toml` (or `CALI_SERVICES_ENABLE`, or a `caliper.config` file). Otherwise
+nothing is counted, reduced or printed. The report costs two `MPI_Reduce` calls of one small
+array and runs in the Caliper region `system_driver_memory_report`.
+
+**Extending it**: the generic helpers (byte counts of vectors, sparse and hypre matrices and a
+BoomerAMG hierarchy, the mesh and space estimates, the peak resident and device memory, and the
+`MemoryReport` table) are in `src/utilities/memory_report.hpp`. A class that holds a large array
+counts it in its `MemoryBytes()`, and `ReportMemory()` adds a line for it. Not counted today:
+the material models' own work arrays (ExaCMech and UMAT scratch), the quadrature spaces' index
+arrays, the post-processing data, and MPI and hypre internal buffers. Tests:
+`test_memory_report_np*` (the helpers and the rule) and, in Caliper builds,
+`test_memory_report_caliper_on` / `_off` (one step of `voce_ea.toml` with and without
+`CALI_CONFIG`).
+
 ### NonlinearMechOperator Class
 The finite element operator extending MFEM's NonlinearForm that provides:
 - Residual evaluation for Newton-Raphson iterations
@@ -472,8 +504,9 @@ and one multiplier per constraint row.
 (`PeriodicRightHandSide()`), then runs Newton on [v; lambda]. A step that changes the BCs
 starts with `SolveInit()`, which calls `SolvePeriodicWarmStart()`. A new `[[BCs.periodic_bcs]]`
 entry or new `velocity_bcs` DOFs go through `UpdatePeriodicBCs()`, which re-assembles C from
-the kept integrals and carries lambda over to the rows that remain. `ReportPeriodicMemory()`
-prints the memory report once, after the first converged step.
+the kept integrals and carries lambda over to the rows that remain. In a performance run (see
+[Memory Report](#memory-report)), `AddPeriodicMemoryLines()` adds the periodic objects to the
+memory report.
 
 **Extending it:**
 - *A new preconditioner* reaches the periodic solvers as `J_prec`, like any other: the condensed
@@ -510,7 +543,7 @@ and the `PeriodicScaling.*` tests check the rules at test size):
   step except at a change of the periodic BCs.
 - **Memory is reported.** A new member that holds data gets counted in its class's
   `MemoryBytes()` (use `VectorBytes()` / `MatrixBytes()` from `hypre_matrix_utils.hpp`), and a
-  new class in `SystemDriver::ReportPeriodicMemory()`. The budget is 10 % of the peak memory of
+  new class in `SystemDriver::AddPeriodicMemoryLines()`. The budget is 10 % of the peak memory of
   the same run without periodic BCs, on the host and on the device.
 - **Host setup, device iterations.** Setup runs on the host; everything per Krylov or Newton
   iteration runs on the device (RAJA views or `mfem::Reshape` in kernels). Arrays used on both

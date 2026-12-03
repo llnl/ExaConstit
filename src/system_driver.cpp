@@ -22,8 +22,6 @@
 #include <sstream>
 #include <utility>
 
-#include <sys/resource.h>
-
 /**
  * @brief Dirichlet boundary condition function for MFEM integration
  *
@@ -189,6 +187,7 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
       vgrad_origin_flag(is_vgrad_option_flag(sim_state)),
       mono_def_flag(is_expt_mono_flag(sim_state)), m_sim_state(sim_state) {
     CALI_CXX_MARK_SCOPE("system_driver_init");
+    m_memory_report = exaconstit::memory::CaliperIsRunning();
 
     const auto& options = sim_state->GetOptions();
 
@@ -495,18 +494,11 @@ int SystemDriver::PeriodicEntryOfCurrentStep() const {
 namespace {
 /// Name of the periodic BC multipliers among SimulationState's solver checkpoint vectors
 constexpr const char* PERIODIC_MULTIPLIERS_CHECKPOINT_NAME = "periodic_multipliers";
-
-/// Peak resident memory of this process (kB; getrusage reports kB on Linux)
-long PeakResidentKb() {
-    rusage usage{};
-    getrusage(RUSAGE_SELF, &usage);
-    return usage.ru_maxrss;
-}
 } // namespace
 
 void SystemDriver::SetupPeriodic() {
     CALI_CXX_MARK_SCOPE("system_driver_periodic_setup");
-    const long peak_before_kb = PeakResidentKb();
+    const long peak_before_kb = m_memory_report ? exaconstit::memory::PeakResidentKb() : 0;
     using namespace exaconstit::periodic;
     const auto& options = m_sim_state->GetOptions();
     auto fe_space = m_sim_state->GetMeshParFiniteElementSpace();
@@ -610,11 +602,71 @@ void SystemDriver::SetupPeriodic() {
                          "the patch test is not exact on these faces\n";
         }
     }
-    m_periodic_setup_peak_growth_kb = PeakResidentKb() - peak_before_kb;
+    if (m_memory_report) {
+        m_periodic_setup_peak_growth_kb = exaconstit::memory::PeakResidentKb() - peak_before_kb;
+    }
 }
 
-void SystemDriver::ReportPeriodicMemory() {
-    m_periodic_memory_reported = true;
+void SystemDriver::ReportMemory() {
+    CALI_CXX_MARK_SCOPE("system_driver_memory_report");
+    m_memory_reported = true;
+    using exaconstit::memory::VectorBytes;
+    exaconstit::memory::MemoryReport report;
+    auto fe_space = m_sim_state->GetMeshParFiniteElementSpace();
+    report.AddCount("elements", m_sim_state->GetMesh()->GetNE());
+    report.AddCount("velocity true DOFs", fe_space->GetTrueVSize());
+
+    const SimulationState::MemoryUsage state = m_sim_state->MemoryBytes();
+    report.AddHeading("mesh and fields");
+    report.AddBytes("mesh, estimate", static_cast<double>(state.mesh));
+    report.AddBytes("finite element spaces", static_cast<double>(state.fe_spaces));
+    report.AddBytes("nodal fields", static_cast<double>(state.grid_functions));
+    report.AddHeading("quadrature points");
+    report.AddBytes("material state variables", static_cast<double>(state.state_variables));
+    report.AddBytes("stress, tangent and other data", static_cast<double>(state.quadrature_data));
+
+    const NonlinearMechOperator::MemoryUsage oper = mech_operator->MemoryBytes();
+    report.AddHeading("stiffness and operator");
+    report.AddBytes("element matrices (EA, FULL)", static_cast<double>(oper.element_matrices));
+    report.AddBytes("assembled matrices (FULL)", static_cast<double>(oper.assembled_matrices));
+    report.AddBytes("integrator geometry and stress", static_cast<double>(oper.integrator));
+    report.AddBytes("operator work vectors", static_cast<double>(oper.work_vectors));
+
+    report.AddHeading("solvers");
+    report.AddBytes("Newton work vectors", static_cast<double>(newton_solver->MemoryBytes()));
+    // The Krylov solver's vectors are the size of the operator it solves (with periodic BCs the
+    // condensed or [v; lambda] system)
+    const int krylov_vectors = exaconstit::memory::KrylovWorkVectorCount(J_solver.get());
+    if (krylov_vectors >= 0) {
+        report.AddBytes("Krylov work vectors, estimate",
+                        static_cast<double>(krylov_vectors) * J_solver->Height() * sizeof(double));
+    } else {
+        report.AddNotCounted("Krylov work vectors");
+    }
+    if (oper.jacobi_preconditioner > 0) {
+        report.AddBytes("preconditioner (Jacobi)", static_cast<double>(oper.jacobi_preconditioner));
+    } else if (auto* amg = dynamic_cast<mfem::HypreBoomerAMG*>(J_prec.get())) {
+        report.AddBytes("preconditioner (AMG hierarchy)",
+                        static_cast<double>(exaconstit::memory::BoomerAMGBytes(*amg)));
+    } else {
+        report.AddNotCounted("preconditioner");
+    }
+
+    if (m_periodic) {
+        AddPeriodicMemoryLines(report);
+    }
+
+    report.AddHeading("process");
+    report.AddBytes("peak resident memory", exaconstit::memory::PeakResidentKb() * 1024.0);
+    const double device_bytes = exaconstit::memory::DeviceMemoryInUseBytes();
+    if (device_bytes >= 0.0) {
+        report.AddBytes("device memory in use (whole GPU)", device_bytes);
+    }
+    report.Print(fe_space->GetComm(), std::cout, "Memory per rank after the first step");
+}
+
+void SystemDriver::AddPeriodicMemoryLines(exaconstit::memory::MemoryReport& report) const {
+    using exaconstit::periodic::VectorBytes;
     std::size_t solver = 0, rigid = 0, tangent = 0;
     if (m_periodic_condensed) {
         solver = m_periodic_condensed->MemoryBytes();
@@ -625,47 +677,21 @@ void SystemDriver::ReportPeriodicMemory() {
         rigid = m_periodic_prec->RigidModeBytes();
         tangent = m_periodic_prec->TangentMatrixBytes();
     }
-    constexpr double MB = 1024.0 * 1024.0; // MiB
-    auto fe_space = m_sim_state->GetMeshParFiniteElementSpace();
-    const std::pair<const char*, double> lines[] = {
-        {"velocity true DOFs", static_cast<double>(fe_space->GetTrueVSize())},
-        {"surface nodes", static_cast<double>(m_periodic->NumSurfaceNodes())},
-        {"constraint rows", static_cast<double>(m_periodic->NumRows())},
-        {"constraint C, lists, integrals (MB)", m_periodic->MemoryBytes() / MB},
-        {"operator work vectors (MB)", m_periodic_operator->MemoryBytes() / MB},
-        {"condensation / saddle preconditioner (MB)", solver / MB},
-        {"rigid-mode correction (MB)", rigid / MB},
-        {"assembled condensed / augmented matrix, replaces K (MB)", tangent / MB},
-        {"lambda and its copies (MB)",
-         (exaconstit::periodic::VectorBytes(m_lambda) +
-          exaconstit::periodic::VectorBytes(m_lambda_start) +
-          exaconstit::periodic::VectorBytes(m_lambda_before_corrector)) /
-             MB},
-        {"peak resident memory (MB)", PeakResidentKb() / 1024.0},
-        {"peak growth in the periodic setup, lower bound (MB)",
-         m_periodic_setup_peak_growth_kb / 1024.0}};
-    constexpr int N = static_cast<int>(std::size(lines));
-    // One MAX over [x, -x] gives the maximum and the minimum, one SUM the mean
-    double local[2 * N], extremes[2 * N], sum[N];
-    for (int i = 0; i < N; i++) {
-        local[i] = lines[i].second;
-        local[N + i] = -lines[i].second;
-    }
-    MPI_Comm comm = fe_space->GetComm();
-    MPI_Reduce(local, extremes, 2 * N, MPI_DOUBLE, MPI_MAX, 0, comm);
-    MPI_Reduce(local, sum, N, MPI_DOUBLE, MPI_SUM, 0, comm);
-    if (m_sim_state->GetMPIID() != 0) {
-        return;
-    }
-    int num_ranks = 1;
-    MPI_Comm_size(comm, &num_ranks);
-    std::cout << "Periodic BCs: memory per rank after the first step (min / mean / max over "
-              << num_ranks << " ranks; MB = MiB):\n";
-    for (int i = 0; i < N; i++) {
-        std::cout << "  " << lines[i].first << ": " << -extremes[N + i] << " / "
-                  << sum[i] / num_ranks << " / " << extremes[i] << "\n";
-    }
-    std::cout << std::flush;
+    report.AddHeading("periodic BCs");
+    report.AddCount("surface nodes", m_periodic->NumSurfaceNodes());
+    report.AddCount("constraint rows", m_periodic->NumRows());
+    report.AddBytes("constraint C, lists, integrals",
+                    static_cast<double>(m_periodic->MemoryBytes()));
+    report.AddBytes("constrained operator work vectors",
+                    static_cast<double>(m_periodic_operator->MemoryBytes()));
+    report.AddBytes("condensation / saddle preconditioner", static_cast<double>(solver));
+    report.AddBytes("rigid-mode correction", static_cast<double>(rigid));
+    report.AddBytes("condensed / augmented matrix, replaces K", static_cast<double>(tangent));
+    report.AddBytes("lambda and its copies",
+                    static_cast<double>(VectorBytes(m_lambda) + VectorBytes(m_lambda_start) +
+                                        VectorBytes(m_lambda_before_corrector)));
+    report.AddBytes("peak growth in the periodic setup, lower bound",
+                    m_periodic_setup_peak_growth_kb * 1024.0);
 }
 
 void SystemDriver::UpdatePeriodicBCs() {
@@ -888,8 +914,8 @@ void SystemDriver::Solve() {
         ess_bdr_func->SetTime(m_sim_state->GetTime());
     }
     MFEM_VERIFY_0(converged, "Newton Solver did not converge.");
-    if (m_periodic && !m_periodic_memory_reported) {
-        ReportPeriodicMemory();
+    if (m_memory_report && !m_memory_reported) {
+        ReportMemory();
     }
     if (m_periodic && m_sim_state->GetOptions().restart.write) {
         // The multipliers start the next step's Newton solve; checkpoints keep them

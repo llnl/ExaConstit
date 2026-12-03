@@ -184,6 +184,15 @@ public:
      */
     void SetupBlocks(const mfem::Vector& node_blocks, const bool by_vdim);
 
+    /// Bytes of the smoother's arrays on this rank (memory report): the diagonal or node-block
+    /// inverses, the essential-DOF marker and the work vector
+    std::size_t MemoryBytes() const {
+        return static_cast<std::size_t>(m_block_inverses.Capacity() + dinv.Capacity() +
+                                        residual.Capacity()) *
+                   sizeof(double) +
+               static_cast<std::size_t>(m_ess_mark.Capacity()) * sizeof(int);
+    }
+
 private:
     /** @brief Whether Mult() applies the 3x3 node block inverses (SetupBlocks()) */
     bool m_use_blocks = false;
