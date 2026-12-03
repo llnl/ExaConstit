@@ -69,16 +69,17 @@ export METIS_URL="https://mfem.github.io/tpls/metis-${METIS_VER}.tar.gz"
 export SUPERLU_DIST_REPO="https://github.com/xiaoyeli/superlu_dist.git"
 export SUPERLU_DIST_VER="v9.1.0"
 
-# new_perf_updates of the fork: FULL assembly of vector nonlinear forms, the node-block EA
-# gradient and the PA gradient through the element restriction.
+# periodic_bcs of the fork: new_perf_updates (FULL assembly of vector nonlinear forms, the
+# node-block EA gradient, the PA gradient through the element restriction) plus what the periodic
+# BCs need: device row/column elimination, the fixed-order FULL fill and mfem::AddLowMemory.
 export MFEM_REPO="https://github.com/rcarson3/mfem.git"
-export MFEM_BRANCH="new_perf_updates"
+export MFEM_BRANCH="periodic_bcs"
 
 ###########################################
 # Main application
 ###########################################
 export EXACONSTIT_REPO="https://github.com/llnl/ExaConstit.git"
-export EXACONSTIT_BRANCH="new_perf_updates"
+export EXACONSTIT_BRANCH="periodic_bcs"
 
 ###########################################
 # Build standards

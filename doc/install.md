@@ -357,11 +357,11 @@ export HYPRE_VER="v3.1.0"
 export METIS_VER="5.1.0"
 
 export MFEM_REPO="https://github.com/rcarson3/mfem.git"
-export MFEM_BRANCH="new_perf_updates"           # Change branch if needed
+export MFEM_BRANCH="periodic_bcs"               # Change branch if needed
 
 # Main application
 export EXACONSTIT_REPO="https://github.com/llnl/ExaConstit.git"
-export EXACONSTIT_BRANCH="new_perf_updates"     # Change branch if needed
+export EXACONSTIT_BRANCH="periodic_bcs"         # Change branch if needed
 
 # Build standards
 export CMAKE_CXX_STANDARD="17"
@@ -792,7 +792,7 @@ You'll need to manually build all dependencies first:
 8. **Hypre** (v3.1.0) - GPU builds enable its CUDA or HIP backend for the same architecture as MFEM (`-DHYPRE_ENABLE_CUDA=ON` / `-DHYPRE_ENABLE_HIP=ON`), so `FULL` assembly keeps its matrices and the AMG setup on the GPU
 9. **METIS** (5.1.0)
 10. **SuperLU_DIST** (v9.1.0, optional) - for the `AMGF` preconditioner of periodic runs; without ParMETIS, internal BLAS, static; GPU builds enable all precisions and `TPL_ENABLE_CUDALIB` / `TPL_ENABLE_HIPLIB`; MFEM then needs `-DMFEM_USE_SUPERLU=YES -DSuperLUDist_DIR=...`
-11. **MFEM** (`new_perf_updates` branch of https://github.com/rcarson3/mfem for this development branch; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the optional Conduit visualization output (`[Visualizations] conduit = true`; without it such runs skip the Conduit files with a note), which needs a fork commit newer than `74ded90` (the one that makes `ConduitDataCollection` compile again and write ranks without elements)
+11. **MFEM** (`periodic_bcs` branch of https://github.com/rcarson3/mfem for this development branch, which needs its `mfem::AddLowMemory` and device elimination; v0.10.0 and v0.10.1 were tested with commit `74ded90191cacabfa294b974e7d69d11ea84d364` of `exaconstit-dev`) - with Conduit (`-DMFEM_USE_CONDUIT=YES -DCONDUIT_DIR=... -DHDF5_DIR=...`) for the optional Conduit visualization output (`[Visualizations] conduit = true`; without it such runs skip the Conduit files with a note), which needs a fork commit newer than `74ded90` (the one that makes `ConduitDataCollection` compile again and write ranks without elements)
 12. **SNLS** (`expt/carson16/no_team` branch; v0.4.4 for v0.10.x) - built with `USE_BATCH_SOLVERS=ON` (CI's CPU-only build, which has no Umpire or CHAI, uses `USE_RAJA_ONLY=ON`)
 13. **ExaCMech** (`expt/carson16/no_team` branch; v0.4.3 for v0.10.x) - built against the standalone SNLS via `SNLS_DIR` (its CMake config is in `share/snls/cmake` of the SNLS install)
 14. **Axom** (v0.14.0) - with Sidre; required (`AXOM_DIR`): periodic boundary conditions (polygon clipping), the microstructure generator and restarts use it
