@@ -24,3 +24,10 @@ option(MICROSTRUCTURE_STRICT_FP "Build the microstructure kernels with -ffp-cont
 # Feature, multi-rank and comparison tests beyond the default CI suite (all microstructure tests,
 # the parallel mesh input tests, ...). Off by default so CI stays fast; turn on to run them locally.
 option(EXACONSTIT_ENABLE_EXTENSIVE_TESTS "Build and register the extensive (non-CI) test suite" OFF)
+
+# Periodic BCs: apply the rigid-mode correction (src/periodic_bcs/rigid_mode_correction.hpp) in
+# its one-reduction form, one global reduction per Krylov iteration instead of two, at the cost of
+# k (<= 6) extra preconditioner applications per Newton iteration. The same preconditioner up to
+# round-off. For A/B tests at many ranks; see doc/periodic_bcs.md.
+option(EXACONSTIT_RIGID_MODE_ONE_REDUCTION
+       "Periodic BCs: rigid-mode correction with one global reduction per Krylov iteration" OFF)

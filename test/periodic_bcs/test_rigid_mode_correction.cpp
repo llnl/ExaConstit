@@ -10,13 +10,17 @@
  * - the iteration count and the number of kept modes do not depend on the length unit or on the
  *   DOF ordering;
  * - modes the selection removes are dropped, and M stays symmetric and exact on the kept ones;
- * - the one-reduction application equals the balanced form P r + (I - P A) B (I - A P) r,
- *   computed step by step, for a linear B that is not diagonal;
+ * - an application equals the balanced form P r + (I - P A) B (I - A P) r, computed step by
+ *   step, for a linear B that is not diagonal (the two-reduction form of the default build and
+ *   the one-reduction form of the EXACONSTIT_RIGID_MODE_ONE_REDUCTION build);
+ * - an operator that is not positive definite on the modes makes SetOperator() throw (the
+ *   Newton step then fails and is retried) instead of aborting;
  * - in parallel (suite RigidModeCorrectionParallel, 1, 2 and 4 ranks, a ParMesh and a
  *   HypreParMatrix), M is symmetric and exact on the modes, and CG needs the iterations of the
  *   serial solve of the same problem.
  */
 #include <cmath>
+#include <stdexcept>
 
 #include "periodic_bcs/rigid_mode_correction.hpp"
 #include <gtest/gtest.h>
@@ -194,7 +198,7 @@ private:
     Jacobi m_jacobi;
 };
 
-TEST(RigidModeCorrection, OneReductionFormIsTheBalancedForm) {
+TEST(RigidModeCorrection, ApplicationIsTheBalancedForm) {
     PinnedCube s = MakeCube(1.0, mfem::Ordering::byNODES);
     const auto modes = RigidModeCorrection::RigidBodyModes(
         s.coords, s.select, false, MPI_COMM_SELF);
@@ -247,6 +251,22 @@ TEST(RigidModeCorrection, OneReductionFormIsTheBalancedForm) {
     M.Mult(r, y);
     y -= reference;
     EXPECT_LT(y.Normlinf(), 1e-11 * reference.Normlinf());
+}
+
+TEST(RigidModeCorrection, IndefiniteOperatorThrows) {
+    PinnedCube s = MakeCube(1.0, mfem::Ordering::byNODES);
+    const auto modes = RigidModeCorrection::RigidBodyModes(
+        s.coords, s.select, false, MPI_COMM_SELF);
+    Jacobi jacobi(s.diag);
+    RigidModeCorrection M(MPI_COMM_SELF, modes);
+    M.SetPreconditioner(jacobi);
+    // -A: every mode has negative energy, as with the tangent of a diverging Newton iterate
+    // (an operator, not a scaled copy of the matrix: no host loop under `--device debug`)
+    mfem::ScaledOperator minus_A(&s.A, -1.0);
+    EXPECT_THROW(M.SetOperator(minus_A), std::runtime_error);
+    // The object stays usable: the next operator sets it up again
+    M.SetOperator(s.A);
+    EXPECT_EQ(M.NumKeptModes(), 6);
 }
 
 TEST(RigidModeCorrection, CutsIterationsWithoutChangingTheSolution) {

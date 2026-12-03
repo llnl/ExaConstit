@@ -1467,7 +1467,8 @@ TEST(PeriodicScaling, MemoryPerSurfaceNodeAndPerDof) {
             }
             EXPECT_LT(r.constraint_bytes_per_surface_node, 1536.0);
             EXPECT_LT(r.solver_bytes_per_dof, 400.0);
-            EXPECT_LT(r.rigid_bytes_per_dof, 160.0); // T, A T, B A T: 18 x 8 B
+            EXPECT_LT(r.rigid_bytes_per_dof,
+                      160.0); // T, A T, r1: 13 x 8 B (one-reduction: 18 x 8 B)
         }
     }
 }

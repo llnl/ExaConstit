@@ -236,6 +236,9 @@ endif()
 if(ENABLE_MICROSTRUCTURE)
     list(APPEND EXACONSTIT_DEFINES EXACONSTIT_USE_MICROSTRUCTURE)
 endif()
+if(EXACONSTIT_RIGID_MODE_ONE_REDUCTION)
+    list(APPEND EXACONSTIT_DEFINES EXACONSTIT_RIGID_MODE_ONE_REDUCTION)
+endif()
 #------------------------------------------------------------------------------
 # Includes
 #------------------------------------------------------------------------------
