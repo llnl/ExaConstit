@@ -2042,10 +2042,12 @@ sub-quads) works the same way and is tested.
 
 ## §9.7 Multipliers biorthogonal to the order-$p$ traces
 
-ExaConstit implements this construction (the "order-$p$ dual") for $p\ge2$. The open
-items are listed where they arise: the box-edge rows stay LOR-linear, the convergence
-rates at $p=2$ are not measured, there is no inf-sup proof, and the invertibility of $X$
-on general quadrilaterals is measured, not proved.
+ExaConstit uses this construction, the *order-$p$ dual*, for every $p\ge2$; at $p=1$ it is §7's
+dual. This section gives the construction, shows why it passes the patch test, and reports a
+refinement study of its convergence. In brief: on **matching** faces it converges at the
+optimal rates for $p=1\dots4$, hexahedra and tetrahedra; on **non-matching** faces it is
+optimal for $p\le2$, and for $p\ge3$ the rate is capped near $h^2$ in $H^1$ by an error that
+sits in a band of width $h$ along the box edges. The open items are collected at the end.
 
 **Why: where a uniform traction goes.** Under a uniform pressure the consistent nodal
 loads of a 6-node triangle are **zero at the three corners and a third of the force at
@@ -2063,30 +2065,37 @@ shapes ($D$ and $M$ from $N^{\text{LOR}}$) tests the interpolant, and its forces
 $\int M_iN^{\text{LOR}}_j$ are not the stiffness's consistent nodal forces
 $\int N^{(p)}_j\,t$. LOR as in §9.2 is exact on matching faces only.
 
-**The construction.** Keep the multiplier functions in the LOR space, but make them
-biorthogonal to the *order-$p$* shapes. On each order-$p$ face element $E$ (the
-*parent*, $n$ nodes) let $\phi_k$ be the LOR hat functions restricted to $E$ (one per
-node, piecewise linear on the $p^2$ refined elements) and $N_j$ the order-$p$ shapes.
-With
+### The construction
+
+Keep the multiplier functions in the LOR space, but make them biorthogonal to the
+*order-$p$* shapes. On each order-$p$ face element $E$ (the *parent*, $n$ nodes) let
+$\phi_k$ be the LOR hat functions restricted to $E$ (one per node, piecewise linear on the
+$p^2$ refined elements) and $N_j=N^{(p)}_j$ the order-$p$ shapes. Seek
+$\psi_i=\sum_kA_{ik}\phi_k$ with $\int_E\psi_iN_j=\delta_{ij}d_j$. Testing gives
+$\sum_kA_{ik}X_{kj}=\delta_{ij}d_j$, that is
 $$
 X_{kj}=\int_E\phi_kN_j,\qquad A=\mathrm{diag}(d)\,X^{-1},\qquad
-\psi_i=\sum_kA_{ik}\phi_k ,
+\psi_i=\sum_kA_{ik}\phi_k .
 \tag{9.7a}
 $$
-the multipliers satisfy $\int_E\psi_iN_j=\delta_{ij}d_j$: each multiplier tests exactly
-one node's velocity. The diagonal is the node's consistent load share where it has one,
+$X$ is the $n\times n$ cross (mixed) mass matrix between the two bases of the same node set;
+it is computed per parent from the LOR refinement and is non-symmetric in general. Each
+multiplier then tests exactly one node's velocity, which is what keeps $D$ diagonal.
+
+**The choice of $d$.** Biorthogonality fixes $\psi$ only up to the scaling $d_j>0$. The
+scaling is the node's consistent load share where it has one,
 $$
 d_j=\int_EN_j\ \ \text{if}\ \int_{\hat E}\hat N_j>0\ \ (\text{the unity nodes } U),
 \qquad
 d_j=\int_E\phi_j\ \ \text{if}\ \int_{\hat E}\hat N_j=0 ,
 \tag{9.7b}
 $$
-decided once on the reference element $\hat E$: every node of `quad-9` (and of `quad-4`,
-`tri-3`, i.e. $p=1$, where $\phi=N$ and (9.7a) is §7's dual) is in $U$; the vertices of
-`tri-6` are not. On a `tri-6` of area $A$ this gives $d=A/12$ at the corners and $A/3$ at
-the mid-sides. Any positive value at the corners keeps $D$ diagonal; $\int_E\phi_j$ keeps
-those rows on the scale of the others. Orders whose shape functions have negative
-integrals are rejected. The constraint is then
+decided once on the reference element $\hat E$. Every node of `quad-p` (all $p$), of `tri-3`,
+`tri-10` and `tri-15` is in $U$ (with MFEM's nodes every $\int\hat N_j>0$; checked numerically
+for $p\le4$); the only nodes outside $U$ are the three vertices of `tri-6`. On a `tri-6` of area
+$A$ this gives $d=A/12$ at the corners and $A/3$ at the mid-sides. Any positive value at the
+corners keeps $D$ diagonal; $\int_E\phi_j$ keeps those rows on the scale of the others. Orders
+whose shape functions have negative integrals are rejected. The constraint is then
 $$
 D_{ij}=\int_{\Gamma^-}\psi_iN^{(p)}_j=\delta_{ij}\sum_{E\ni i}d^E_i,\qquad
 M_{im}=\int_{\Gamma^-}\psi_i\,(N^{(p)+}_m\circ\Pi),
@@ -2096,10 +2105,28 @@ is unchanged. $M$ is integrated on the clipped LOR polygons as before (§11.2); 
 functions integrated change (the order-$p$ shapes of the parents, at the parent
 reference point of each quadrature point).
 
-**Constants and the patch test.** Since $\mathrm{span}\,\psi=\mathrm{span}\,\phi\ni1$,
-write $1=\sum_jc_j\psi_j$ on $E$. Testing with $N_k$ and using $\sum_jN_j=1$ gives
-$\int_EN_k=c_kd_k$, so by (9.7b) $c_k=1$ on $U$ and $c_k=0$ off $U$ (where
-$\int_EN_k=0$):
+Why (9.7b) and not $d_j=\int_E\phi_j$ everywhere (which also gives a diagonal $D$): the
+patch test below needs the coefficients $c_j$ of $1=\sum_jc_j\psi_j$ to be the same on every
+element sharing node $j$. With $d_j=\int_E\phi_j$, $c_j=\int_EN_j/\int_E\phi_j$ is a reference
+ratio on affine elements but varies from element to element on non-parallelogram
+quadrilaterals. With (9.7b) every $c_j$ is 0 or 1 on every element. For the same reason a
+box face must not mix triangles and quadrilaterals at $p\ge2$: a node shared by a `tri-6`
+corner ($c=0$) and a `quad-9` ($c=1$) has no single $\lambda_j$ that balances a uniform
+traction, so the patch test is not exact there (setup reports such faces).
+
+**Why no partition of unity.** The classical dual basis (§7) asks for $\sum_i\psi_i=1$
+over *all* nodes, which forces $d_j=\int_EN_j$ at every node. At a `tri-6` corner that is
+$0$: the row would vanish and $D$ would be singular. This is the obstruction to a `tri-6`
+dual that §8.5 removes by a basis transformation of the primal shapes (Popp, Wohlmuth, Gee &
+Wall 2012). Here the primal shapes are left alone and the partition of unity is required
+only over $U$, which is all the patch test needs (next paragraph); the corners get a positive
+$d$ of their own and take no part in reproducing constants.
+
+### Constants and the patch test
+
+Since $\mathrm{span}\,\psi=\mathrm{span}\,\phi\ni1$, write $1=\sum_jc_j\psi_j$ on $E$.
+Testing with $N_k$ and using $\sum_jN_j=1$ gives $\int_EN_k=c_kd_k$, so by (9.7b) $c_k=1$
+on $U$ and $c_k=0$ off $U$ (where $\int_EN_k=0$):
 $$
 \sum_{i\in U}\psi_i=1\quad\text{on every }E .
 \tag{9.7c}
@@ -2113,88 +2140,209 @@ test each node type gets:
 
 | node | multiplier $\lambda_j$ | force on the non-mortar node, $d_j\lambda_j$ |
 |---|---|---|
-| unity node ($U$: all of `quad-9`, `tri-6` mid-sides, all at $p=1$) | $t$ | $t\int N^{(p)}_j$, its consistent share |
+| unity node ($U$: all but the `tri-6` corners) | $t$ | $t\int N^{(p)}_j$, its consistent share |
 | `tri-6` corner (not in $U$) | $0$ | $0=t\int N^{(2)}_j$ |
 | box-edge node (edge rows, below) | $0$ | delivered by the face rows |
 
 On the mortar side the forces are $(M^T\lambda)_m=t\int N^{(p)+}_m\circ\Pi$, again the
-consistent ones, so the homogeneous RVE is solved by the affine field. A partition of
-unity of *all* $\psi$ would force $d_j=\int N_j=0$ at the `tri-6` corners, the classic
-obstruction to a `tri-6` dual that §8.5 removes by a basis transformation (Popp,
-Wohlmuth, Gee & Wall 2012). It is avoided here by not requiring it.
+consistent ones, so the homogeneous RVE is solved by the affine field, on matching and
+non-matching faces alike. The refinement study below confirms (iii) to round-off
+($|\langle F\rangle-\bar F|\le2\times10^{-14}$ in every run).
 
-Why (9.7b) and not $d_j=\int_E\phi_j$ everywhere (which also gives a diagonal $D$): (ii)
-needs the same $c_j$ on every element sharing node $j$; with $d_j=\int\phi_j$,
-$c_j=\int_EN_j/\int_E\phi_j$ is a reference ratio on affine elements but varies from
-element to element on non-parallelogram quadrilaterals. With (9.7b) every $c_j$ is 0 or
-1 on every element. For the same reason a box face must not mix triangles and
-quadrilaterals at $p\ge2$: a node shared by a `tri-6` corner ($c=0$) and a `quad-9`
-($c=1$) has no single $\lambda_j$ that balances a uniform traction, so the patch test
-is not exact there (setup reports such faces).
+### $d>0$ on every valid element
 
-**$d>0$ on every valid element.** Triangles: the map is affine, so
-$\int_EN_j=2|E|\int_{\hat E}\hat N_j$, and $\int_E\phi_j>0$. Quadrilaterals with
-MFEM's Gauss–Lobatto–Legendre (GLL) nodes: $N_j=\ell_a(\xi)\ell_b(\eta)$ with $\ell_a$
-the 1D Lagrange polynomials on the $p+1$ GLL points, and for a planar bilinear map
-$\det J$ is affine in $(\xi,\eta)$. For $p\ge2$ the $(p+1)$-point GLL rule is exact to
-degree $2p-1\ge p+1$ in each direction, so it integrates
-$\ell_a(\xi)\ell_b(\eta)\det J$ exactly, and its points are the nodes, where
-$\ell_a\ell_b$ is 1 at node $j$ and 0 at the others: $\int_EN_j=w_aw_b\det J(\text{node }j)$,
-with $w$ the GLL weights. (At $p=1$ the shapes are non-negative, so $\int_EN_j>0$
-directly.) That is positive whenever $\det J>0$ at the nodes, i.e. on every
-valid (not inverted) element. At $p=2$, $w=(1/6,2/3,1/6)$ on $[0,1]$ gives
-$\det J/36$, $\det J/9$ and $4\det J/9$. So every quadrilateral node is in $U$ and the
+Triangles: the map is affine, so $\int_EN_j=2|E|\int_{\hat E}\hat N_j$, and $\int_E\phi_j>0$.
+Quadrilaterals with MFEM's Gauss–Lobatto–Legendre (GLL) nodes: $N_j=\ell_a(\xi)\ell_b(\eta)$
+with $\ell_a$ the 1D Lagrange polynomials on the $p+1$ GLL points, and for a planar bilinear
+map $\det J$ is affine in $(\xi,\eta)$. For $p\ge2$ the $(p+1)$-point GLL rule is exact to
+degree $2p-1\ge p+1$ in each direction, so it integrates $\ell_a(\xi)\ell_b(\eta)\det J$
+exactly, and its points are the nodes, where $\ell_a\ell_b$ is 1 at node $j$ and 0 at the
+others: $\int_EN_j=w_aw_b\det J(\text{node }j)$, with $w$ the GLL weights. (At $p=1$ the
+shapes are non-negative, so $\int_EN_j>0$ directly.) That is positive whenever $\det J>0$ at
+the nodes, i.e. on every valid (not inverted) element. At $p=2$, $w=(1/6,2/3,1/6)$ on $[0,1]$
+gives $\det J/36$, $\det J/9$ and $4\det J/9$. So every quadrilateral node is in $U$ and the
 setup's check $d_j>0$ can only fail on an inverted element.
 
-**Invertibility of $X$.** On affine triangles $X$ is the reference matrix times the
-area: condition number 11 for `tri-6`, whatever the shape (slivers included). For
-`quad-9`: 27 on parallelograms and on a 1:50 rectangle, 28 on a general convex
-quadrilateral, 32 on a trapezoid. No proof for every valid quadrilateral; the setup
-aborts on a singular $X$.
+### Invertibility and conditioning of $X$
 
-**Crosspoint modification (§10) with $U$, per order-$p$ element.** The modification of
-§10 now acts on each order-$p$ parent as a whole, with the edges of its refined elements
-as the neighbour graph (not on each refined linear element separately). A dropped node $b\in U$ hands $\psi_b$ to the kept $U$-nodes that share
-a refined-element edge with it (else to all kept $U$-nodes of $E$), with equal weights
-summing to 1; a dropped node $b\notin U$ ($c_b=0$) is removed without handing anything
-on. This keeps (9.7c) over the kept nodes and biorthogonality among them: for kept
-$i\ne j$, $\int\tilde\psi_iN_j=0$ exactly, and only couplings into the dropped,
-lower-level columns appear, which keep $L$ nilpotent in §14.7. When $E$ has no kept
-$U$-node, a neighbouring $U$-node's multiplier is extended onto $E$ as the constant 1
-(§10, as at $p=1$). At $p=2$ on tets this hardly happens from the box hierarchy alone (a
-face triangle cannot have all three mid-sides on box edges); it takes ordinary essential
-BCs on the face. A corner `tri-6` with two sides on box edges keeps only its third
-mid-side node, which receives both dropped mid-sides' $\psi$ and becomes the constant 1
-by (9.7c).
+Measured on single surface elements (the code's own assembly of $X$; biorthogonality error
+$\le8\times10^{-16}$ in every case):
 
-**Box edges.** The 1D edge rows stay LOR-linear (§10.1). In the patch test they carry
-no force: the face rows already deliver the consistent forces at every face node,
-including the edge nodes (through the dropped columns, $\sum_i\lambda_i\int\tilde\psi_i
-N_b=t\int N_b$), and affine fields satisfy the edge rows exactly. The edge rows test the
-LOR interpolant of the edge trace: an $O(h^2)$ consistency error in a band of width $h$
-along the non-matching box edges (open item; a refinement study would show whether
-order-$p$ edge rows are needed).
+| face element | $p=1$ | $p=2$ | $p=3$ | $p=4$ |
+|---|---|---|---|---|
+| triangle, any shape (reference, equilateral, 1:100 needle, 170° obtuse) | 4.0 | 11.2 | 23.9 | 45.6 |
+| quadrilateral: square, 1:100 rectangle, 60°/80° parallelogram | 9.0 | 26.9 | 42.2 | 61.7 |
+| quadrilateral: general convex | 9.2 | 27.7 | 45.0 | 67.7 |
+| quadrilateral: trapezoid, top edge 0.5 | 9.7 | 30.1 | 51.7 | 80.2 |
+| quadrilateral: trapezoid, top edge 0.1 | 14.0 | 55.4 | 128 | 230 |
+| quadrilateral: near-triangle (a vertex at 0.95 of the diagonal) | 13.1 | 57.6 | 166 | 371 |
 
-**Assumption.** The order-$p$ shapes are evaluated at the parent reference point
-obtained by mapping the LOR element's reference point through its vertices' parent
-reference nodes. This is exact when the parent's order-$p$ map is the (bi)linear map
-of its vertices (straight-sided faces with nodes at their standard positions, as
-`SetCurvature` produces): the refined element's own (bi)linear map is then the parent's
-map restricted to it. Setup reports the parents for which this does not hold.
+($\mathrm{cond}_2(X)$.) On triangles $X$ is the reference matrix times the area, so its
+condition number depends on $p$ only. On quadrilaterals it is one number per $p$ on every
+parallelogram (constant Jacobian) and grows only as the element degenerates toward a
+triangle. The coefficient matrix $A=\mathrm{diag}(d)X^{-1}$ is better conditioned
+($\mathrm{cond}_2(A)\le11$ on all but the two most degenerate shapes, $\le48$ on those). No
+proof of invertibility for every valid quadrilateral is offered; the setup aborts on a singular
+$X$.
 
-**Accuracy.** What the construction guarantees: constants are reproduced through $U$
-(9.7c), so the patch test is exact on non-matching faces. What it does not: linear
-functions are not reproduced globally ($c_k=\int_ExN_k/d_k$ depends on the element), as
-with the LOR dual of §9.2; the multiplier space per element is the same LOR span, but
-the global space is a different subspace of the broken LOR-$P_1$ space, so §9.3's
-discussion does not carry over by itself. No inf-sup proof is offered, and the
-convergence rates of the fluctuation and the multiplier under refinement at $p=2$ are to
-be measured (open item). Related literature: dual multipliers for quadratic elements by
-basis transformation (Popp, Wohlmuth, Gee & Wall 2012) and the a priori framework for
-quadratic elements (Wohlmuth, Popp, Gee & Wall 2012). The construction (9.7a)–(9.7b),
-LOR-space multipliers made biorthogonal to the order-$p$ shapes without a full partition
-of unity, was not found in the sources checked for this section (their full texts were
-not available; only their bibliographic records and abstracts were).
+### Crosspoint modification (§10) with $U$, per order-$p$ element
+
+The modification of §10 acts on each order-$p$ parent as a whole, with the edges of its
+refined elements as the neighbour graph (not on each refined linear element separately). A
+dropped node $b\in U$ hands $\psi_b$ to the kept $U$-nodes that share a refined-element edge
+with it (else to all kept $U$-nodes of $E$), with equal weights summing to 1; a dropped node
+$b\notin U$ ($c_b=0$) is removed without handing anything on. This keeps (9.7c) over the kept
+nodes and biorthogonality among them: for kept $i\ne j$, $\int\tilde\psi_iN_j=0$ exactly, and
+only couplings into the dropped, lower-level columns appear, which keep $L$ nilpotent in
+§14.7. When $E$ has no kept $U$-node, a neighbouring $U$-node's multiplier is extended onto
+$E$ as the constant 1 (§10, as at $p=1$). At $p=2$ on tets this hardly happens from the box
+hierarchy alone (a face triangle cannot have all three mid-sides on box edges); it takes
+ordinary essential BCs on the face. A corner `tri-6` with two sides on box edges keeps only
+its third mid-side node, which receives both dropped mid-sides' $\psi$ and becomes the
+constant 1 by (9.7c).
+
+### Box edges
+
+The 1D edge rows stay LOR-linear (§10.1). In the patch test they carry no force: the face
+rows already deliver the consistent forces at every face node, including the edge nodes
+(through the dropped columns, $\sum_i\lambda_i\int\tilde\psi_iN_b=t\int N_b$), and affine
+fields satisfy the edge rows exactly. Beyond the patch test the edge rows test the LOR
+interpolant of the edge trace, not the order-$p$ trace. On matching edges that is harmless
+(both sides interpolate the same nodes); on non-matching edges it is a consistency error in
+a band of width $h$ along the box edges. The study below measures its effect.
+
+### Assumption
+
+The order-$p$ shapes are evaluated at the parent reference point obtained by mapping the LOR
+element's reference point through its vertices' parent reference nodes. This is exact when the
+parent's order-$p$ map is the (bi)linear map of its vertices (straight-sided faces with nodes
+at their standard positions, as `SetCurvature` produces): the refined element's own
+(bi)linear map is then the parent's map restricted to it. Setup reports the parents for which
+this does not hold.
+
+### Accuracy: what is guaranteed
+
+Constants are reproduced through $U$ (9.7c), so the patch test is exact on non-matching
+faces. Linear functions are not reproduced globally ($c_k=\int_ExN_k/d_k$ depends on the
+element), as with the LOR dual of §9.2. The multiplier space per element is the same LOR span,
+but the global space is a different subspace of the broken LOR-$P_1$ space, so §9.3's
+discussion does not carry over by itself. In the standard a priori analysis of mortar methods
+(e.g. Wohlmuth 2000) the energy error is bounded by a best-approximation term for the
+displacement plus a consistency term for the multiplier. Our estimate of the latter with
+constants-only reproduction is $O(h^{3/2})$, below the optimal $h^p$ for $p\ge2$. Whether that bound is
+sharp is the question the refinement study answers.
+
+### Convergence
+
+**Set-up.** Small-strain linear elasticity on the unit cube with a manufactured, smooth,
+1-periodic exact solution $u^*=(\bar F-I)X+w(X)$ ($w$ a sum of products of sines, zero at the
+corners and non-zero on every face) and a smoothly heterogeneous isotropic material
+($\lambda,\mu$ varying by $\pm30\,\%$, so $\langle\sigma\rangle$ is not fixed by
+$\langle F\rangle$); the analytic body force makes $u^*$ exact. Production path: order-$p$
+$H^1$ space, the constraint assembly of this section, the condensed solve (§14.7) at relative
+tolerance $10^{-12}$, total-primal convention (§5.2). Two families of straight-sided meshes of
+$n^3$ hexahedra, or tetrahedra from the same $n^3$ cubes, $h=1/n$: *matching* (interior distorted by a periodic map,
+opposite faces identical) and *non-matching* (every box face planar, but the two faces of each
+pair mapped differently, so all face pairs and all twelve box edges are non-matching; the map
+is smooth, so elements tend to parallelograms under refinement). $p=1\dots4$, $n$ up to 64
+($p=1$), 32 ($p=2,3$), 16 ($p=4$); a memory limit left out hex $p=3$, $n=32$ and hex $p=4$
+non-matching, $n=16$. Measured: the $L^2$ and $H^1$-seminorm errors of $u_h-u^*$; the same as
+RMS densities in the *edge band* (elements within $h$ of two box faces) and the rest (*core*);
+and the traction error at the box-edge and face-interior nodes (reaction $Ku_h-f$ against the
+consistent nodal forces of the exact traction). Checks in every run: $|\langle F\rangle-\bar
+F|\le2\times10^{-14}$, $\|Cu_h-g\|_\infty\le2\times10^{-17}$, and the saddle-point solve agrees
+with the condensed one to all printed digits.
+
+**Rates** on the finest pair of levels (optimal: $L^2$ $p+1$, $H^1$ $p$, traction $p$):
+
+| elem | $p$ | levels $n$ | $L^2$ matching | $L^2$ non-matching | $H^1$ matching | $H^1$ non-matching | $H^1$ edge band, non-matching | traction at edge nodes, non-matching |
+|---|---|---|---|---|---|---|---|---|
+| hex | 1 | 32→64 | 2.00 | 2.00 | 1.00 | 1.00 | 1.03 | 1.02 |
+| hex | 2 | 16→32 | 2.99 | 2.98 | 2.00 | 2.01 | 1.90 | 1.24 |
+| hex | 3 | 8→16 | 3.96 | 3.00 | 2.97 | 2.54 | 1.26 | 0.87 |
+| hex | 4 | 8→16 (nm 4→8) | 4.95 | 1.99 | 3.96 | 1.94 | 1.01 | 0.83 |
+| tet | 1 | 32→64 | 1.98 | 1.99 | 1.00 | 1.00 | 1.02 | 1.07 |
+| tet | 2 | 16→32 | 3.02 | 2.96 | 1.98 | 1.98 | 1.91 | 1.82 |
+| tet | 3 | 16→32 | 4.03 | 3.10 | 2.99 | 1.94 | 1.08 | 1.06 |
+| tet | 4 | 8→16 | 5.01 | 3.01 | 3.92 | 2.21 | 1.22 | 1.10 |
+
+![Error against h for p = 1–4, hexahedra (top) and tetrahedra (bottom), H1 seminorm (left) and L2 (right); solid: matching, dashed and open: non-matching; dotted: the optimal slopes](periodic_bcs_figures/order_p_err_vs_h.png)
+
+- **Matching faces: optimal for every $p$ and both element shapes**, in the displacement and
+  in the traction at edge and face nodes alike. This is expected: on matching faces the
+  constraint is strong periodicity and the method is conforming. ExaConstit's generated
+  meshes are of this kind.
+- **Non-matching faces, $p\le2$: optimal in the displacement.** At $p=2$ the error is within
+  4 % ($H^1$) and 17 % ($L^2$) of the matching mesh's at the finest level. The pessimistic
+  $h^{3/2}$ of "Accuracy" is not what happens on these meshes.
+- **Non-matching faces, $p\ge3$: not optimal.** The $H^1$ rate falls from about $p$ on coarse
+  meshes to about 2 on the finest (hex $p=3$ 2.85, 2.83, 2.54; tet $p=3$ 2.11, 2.83, 2.65,
+  1.94), the $L^2$ rate to about 3. At the finest level the non-matching $H^1$ error is 1.5×
+  (hex $p=3$) to 9× (tet $p=4$) the matching one. Higher $p$ still lowers the error per degree
+  of freedom over the measured range, but by less with every refinement.
+- **Tetrahedra are pre-asymptotic on coarse meshes**: tet $p=1$ reaches its $H^1$ rate 1 only
+  on the finest levels (0.78, 0.94, 0.99, 1.00 from $n=4$ on), tet $p=2$ its rate 2 only at
+  $n=32$ (1.53 → 1.98).
+
+**Where the $p\ge3$ loss sits.** The edge-band density converges at rate about 1 for $p\ge3$
+on non-matching meshes, while the hexahedral core keeps close to $p$ (2.95 at $p=3$, 3.40 at
+$p=4$). A local $H^1$ error of order $h$ on a band of measure of order $h^2$ contributes
+$(h^2\cdot h^2)^{1/2}=h^2$ to the global $H^1$ error, which is the cap observed. On matching
+meshes band and core converge together.
+
+![RMS H1 error density in the band along the box edges (dashed, open) and in the core (solid); matching (left) and non-matching (right)](periodic_bcs_figures/order_p_band_vs_core.png)
+
+The traction error says the same: matching, edge and face nodes converge at rate $p$; non-
+matching, the box-edge nodes converge at about 1 for $p\ge3$ (and lag already at hex $p=2$,
+1.24), and the face nodes degrade too (1.0–1.5).
+
+![Traction error at the box-edge nodes (dashed, open) and the face-interior nodes (solid); matching (left) and non-matching (right)](periodic_bcs_figures/order_p_traction_edge_vs_face.png)
+
+The band contains both the LOR-linear edge rows and the crosspoint-modified face multipliers
+next to the box edges; the study locates the loss in the band but does not separate the two.
+For tet $p=3$ the core rate also drops at the last level (2.80 → 1.93), which fits either
+pollution of the whole domain by the band error or a consistency limit of the face
+multipliers (constants-only reproduction).
+
+**Inf-sup evidence.** A discrete inf-sup estimate in the spirit of Chapelle & Bathe (1993):
+$\beta_h^2=\lambda_{\min}(W^{-1/2}C_eA_{H^1}^{-1}C_e^TW^{-1/2})$ with $A_{H^1}$ the $H^1$ norm
+matrix (corners eliminated) and $W=h\,\mathrm{diag}(\int\psi_i)$ a mesh-dependent $H^{-1/2}$
+norm of the multipliers, for the face rows (the edge rows have no natural norm of this kind).
+On matching meshes $\beta_h$ is flat from $n=4$ for every $p$. On non-matching meshes it
+decreases on coarse meshes with the decrease shrinking level by level: at $p=2$ (hex)
+$-0.064,-0.055,-0.009$ from $n=2$ to 16 (0.57 → 0.44), at $p=3$ (hex, $n\le8$) $-0.06,-0.006$;
+hex $p=1$ is still drifting at $n=16$ ($-0.25,-0.11,-0.04$; 1.13 → 0.73), slowing by a factor
+of about 0.4 per level. $\beta_h$ decreases with $p$ (hex matching 0.89, 0.58, 0.40, 0.31 for
+$p=1\dots4$). This is evidence of stability under refinement, not a proof: few levels (two at
+$p=4$), unknown norm constants.
+
+![Face-row inf-sup estimate against n; solid: matching, dashed and open: non-matching](periodic_bcs_figures/order_p_infsup_vs_n.png)
+
+### Open items
+
+1. **Box-edge rows at $p\ge3$ on non-matching faces.** The rate loss is in the edge band. The
+   first remedy to try is order-$p$ edge rows (the 1D version of (9.7a), biorthogonal to the
+   order-$p$ edge traces); if the cap remains, the crosspoint modification next to the box
+   edges, then linear reproduction of the face multipliers. The deciding measurement: the
+   $p=3,4$ non-matching study with order-$p$ edge rows (or on meshes whose box edges match
+   while the face interiors do not). For $p\le2$ no change is needed for the displacement; the
+   edge-node tractions lag at $p=2$.
+2. **Inf-sup.** No proof; the estimate is flat on matching meshes, levelling off at $p\ge2$ on
+   non-matching ones, and still drifting slowly at hex $p=1$ non-matching at $n=16$.
+3. **Invertibility of $X$** on general quadrilaterals is measured (table above), not proved.
+4. **Not measured:** curved faces (excluded by the Assumption), mixed triangle/quadrilateral
+   faces, partial periodicity, finite deformation and plasticity, non-matching meshes whose
+   elements do not tend to parallelograms, hex $p=3$ beyond $n=16$ and hex $p=4$ non-matching
+   beyond $n=8$.
+
+**Related literature.** Dual multipliers for quadratic elements by basis transformation
+(Popp, Wohlmuth, Gee & Wall 2012) and the a priori framework for quadratic elements
+(Wohlmuth, Popp, Gee & Wall 2012); higher-order dual multiplier spaces (Lamichhane & Wohlmuth
+2002; Lamichhane, Stevenson & Wohlmuth 2005); the dual mortar method and its a priori estimate
+(Wohlmuth 2000); the numerical inf-sup test (Chapelle & Bathe 1993). The construction
+(9.7a)–(9.7b), LOR-space multipliers made biorthogonal to the order-$p$ shapes without a full
+partition of unity, was not found in the sources checked for this section (their full texts
+were not available; only their bibliographic records and abstracts were, checked on Crossref).
 
 ---
 
@@ -2429,7 +2577,9 @@ The higher-order non-conforming case is the composition of §9 (LOR) and §11.2
 (clipping): both are present at once. There is one path: the order-$p$ dual (§9.7) is
 integrated on the clipped LOR overlaps. So "higher-order on a non-matching
 grain-resolved mesh," the realistic production case, is handled by the two mechanisms
-acting in series, with no special path.
+acting in series, with no special path. Its measured convergence (§9.7, "Convergence"):
+optimal for $p\le2$ on non-matching faces, capped near $h^2$ in $H^1$ for $p\ge3$ by an error
+along the non-matching box edges.
 
 > **Sources.** Convex polygon clipping for the overlap integration: Sutherland & Hodgman
 > (1974). Segment/segment mortar integration and its accuracy requirements: Puso (2004);
@@ -2709,9 +2859,50 @@ emptying the operator's essential-TDOF list (so the full operator is applied), t
 restoring the list and zeroing the corner entries of the result. The warm-start initial
 iterate is then $v^{(n+1,0)}=v^{(n)}+\delta_F+\Delta\tilde v$, with the corners exactly
 at their new affine values and the free DOFs projected to approximate consistency. For
-a *linear* $K$ this projection is the exact step (Newton then has nothing left to do);
-for a *nonlinear* $K$ it places the iterate inside Newton's basin of attraction,
-typically converging in 2–3 iterations instead of 5–10 from a cold start. Supporting
+a *linear* $K$ this projection is the exact step (Newton then has nothing left to do).
+For a *nonlinear* $K$ it is a first-order predictor built on the previous step's tangent,
+and how much it helps depends on how well that tangent describes the new load.
+
+**When ExaConstit runs it.** `SystemDriver::SolveInit` runs at every step on which the
+boundary conditions change, step 1 (from rest) included; when such a step fails to converge
+and is retried at a smaller $\Delta t$, the warm start is repeated at the retry's $\Delta t$
+(it depends on $\Delta t$) before Newton starts again.
+
+**Measured effect.** Five decks with the same three-change load path (changes at steps 1, 4
+and 7: tension along $z$, $xy$ shear, compression along $z$), each run with the warm start and
+with it switched off (a cold start: the previous converged velocity with the new corner
+values and the previous multipliers; a temporary switch in a scratch build, not an option of
+ExaConstit). Newton iterations at the change steps, summed over all attempts of the step:
+
+| deck | step 1 warm / cold | step 4 warm / cold | step 7 warm / cold |
+|---|---|---|---|
+| $5^3$ RVE, 125 Voce grains, EA, MINRES, condensed | 4 / 17 | 4 / 5 | 8, diverged; retried at $\Delta t/4$: 4, then 3 sub-steps of 3 / 6 |
+| the same, FULL assembly, CG + AMG, condensed | 4 / 17 | 4 / 5 | diverged; run aborted at iteration 18 / 6 |
+| the same, saddle point, GMRES | 4 / 17 | 4 / 5 | 25, diverged; retried at $\Delta t/4$: 4, then 3 sub-steps of 3 / 6 |
+| $20^3$ polycrystal, 1000 grains, 4 ranks | 9 / **6** | 5 / 6 | 10 / **7** |
+| $5^3$ RVE with at most 3 Newton iterations, automatic $\Delta t$ | 6 in 2 attempts / 12 in 4 attempts | 2 / 6 in 2 attempts$^*$ | 2 / 3$^*$ |
+
+$^*$ After step 1 the two runs of the last deck have different $\Delta t$ histories, so these
+two columns do not compare like with like.
+
+So the warm start saved most at step 1 on the small RVEs (4 instead of 17 iterations) and
+one iteration at the tension-to-shear change, but the cold start needed *fewer* iterations on
+the polycrystal at steps 1 and 7. At the shear-to-compression reversal (step 7) the warm
+start's first attempt diverged on all three $5^3$ decks (the same predictor in each: the
+initial residual is identical); the two element-assembly decks recovered through a retry at a
+quarter of the step, the FULL-assembly deck did not: the diverging iterate made the condensed
+operator indefinite and the rigid-mode correction (§14.8) aborted the run before the retry
+could start. The cold start took 6 iterations there, without a retry. Where the two runs
+take the same steps their final average stresses agree to about 8 digits; where a retry
+changed the step sequence they differ by 1–2 % (path-dependent plasticity).
+
+For users: the warm start is not a guaranteed saving. Expect it to help most on the first
+step and at changes that continue the deformation, and to be able to overshoot at a load
+reversal of a plastically deforming RVE, where the previous step's tangent no longer
+describes the response. Every time-step type retries a failed step at a smaller $\Delta t$
+(the `[Time]` options), so a failed first attempt normally costs iterations, not the run; the
+abort in the FULL-assembly case is a robustness defect of the rigid-mode correction (open
+item), not an intended outcome. Supporting
 all of this is a reference-frame discipline: any post-processing or visualization that
 warps the mesh nodes must restore the reference configuration afterward, or the affine
 field $u_{\text{lin}}=(\bar F-I)X$ gets re-applied to already-displaced coordinates and
@@ -3657,19 +3848,21 @@ surveyed in §14.6 (those entries are included even though they are not used inl
   Decomposition*. Lecture Notes in Computational Science and Engineering, Vol. 17.
   Springer. — Book-length treatment of dual mortar and substructuring solvers.
 - Lamichhane, B. P. & Wohlmuth, B. I. (2002). Higher order dual Lagrange multiplier
-  spaces for mortar finite element discretizations. *Calcolo* 39(4), 219–237. — The
+  spaces for mortar finite element discretizations. *Calcolo* 39(4), 219–237.
+  DOI 10.1007/s100920200010. — The
   quadratic (`line-3`) dual (8.2), its discontinuity, and the quartic continuity
   correction.
 - Lamichhane, B. P. & Wohlmuth, B. I. (2004). Mortar finite elements for interface
   problems. *Computing* / serendipity dual analysis; see also *M2AN* 38(1), 73–92. —
   The negative-corner-weight obstruction for serendipity (`quad-8`, `hex-20`) elements.
-- Lamichhane, B. P., Stevenson, R. P. & Wohlmuth, B. I. (2005). Higher order
-  biorthogonal dual Lagrange multiplier spaces for mortar methods. *Numerische
-  Mathematik* 102, 93–121. — The quasi-dual relaxation and $P_{p-1}$-reproducing
+- Lamichhane, B. P., Stevenson, R. P. & Wohlmuth, B. I. (2005). Higher order mortar
+  finite element methods in 3D with dual Lagrange multiplier bases. *Numerische
+  Mathematik* 102(1), 93–121. DOI 10.1007/s00211-005-0636-z. — The quasi-dual relaxation and $P_{p-1}$-reproducing
   crosspoint weights.
 - Lamichhane, B. P. & Wohlmuth, B. I. (2007). Biorthogonal dual basis functions and
-  the feasible construction. *Numerische Mathematik* 107(1), 151–170.
-  DOI 10.1007/s00211-005-0636-z. — Lumped-positivity criterion; the feasible dual; the
+  the feasible construction. *Numerische Mathematik* 107(1), 151–170. (Not found in a
+  Crossref search; the DOI formerly listed here belongs to Lamichhane, Stevenson & Wohlmuth 2005.)
+  — Lumped-positivity criterion; the feasible dual; the
   linear-simplex closed form (7.7) as a special case.
 - Oswald, P. & Wohlmuth, B. I. (2001). On polynomial reproduction of dual FE bases. In
   *Domain Decomposition Methods in Science and Engineering*. — The Gauss–Lobatto nodal
@@ -3680,7 +3873,10 @@ surveyed in §14.6 (those entries are included even though they are not used inl
   matrices $T_e$ (the `tri-6` and `quad-8` forms of §8.5).
 - Wohlmuth, B. I., Popp, A., Gee, M. W. & Wall, W. A. (2012). An abstract framework for
   a priori estimates for contact problems in 3D with quadratic finite elements.
-  *Computational Mechanics* 49, 735–747. — Convergence rates for quadratic dual mortar.
+  *Computational Mechanics* 49(6), 735–747. DOI 10.1007/s00466-012-0704-z. — Convergence rates for quadratic dual mortar.
+- Chapelle, D. & Bathe, K.-J. (1993). The inf-sup test. *Computers & Structures*
+  47(4–5), 537–545. DOI 10.1016/0045-7949(93)90340-J. — The numerical inf-sup estimate
+  behind §9.7's stability evidence.
 - Flemisch, B. & Wohlmuth, B. I. (2007). Stable Lagrange multipliers for quadrilateral
   meshes of curved interfaces in 3D. *Computer Methods in Applied Mechanics and
   Engineering* 196(8), 1589–1602. — Boundary modifications on curved interfaces.

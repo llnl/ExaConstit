@@ -694,8 +694,10 @@ up to 8 ranks, 2 on a GPU):
   measured.
 
 **Open items:**
-- With the order-p multipliers of theory §9.7 the box-edge ties stay linear at p ≥ 2, and the
-  convergence rates under refinement at p = 2 have not been measured.
+- Order p ≥ 3 on non-matching periodic faces converges below the optimal rate (H1 error about
+  h^2 instead of h^p), from an error in a band along the box edges, where the edge ties stay
+  linear (theory §9.7, "Convergence"). Matching faces (p = 1-4 measured) and non-matching faces at p ≤ 2
+  converge at the optimal rates.
 - `FULL` + `AMG` on a GPU needs more Krylov iterations than on the CPU (above).
 - Tested on NVIDIA GPUs (CUDA) only, not on AMD GPUs (HIP).
 
