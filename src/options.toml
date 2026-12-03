@@ -528,7 +528,7 @@ grain_file = "grains.txt"
                            [0.0, 0.0, 0.0],    # dVy/dx, dVy/dy, dVy/dz  
                            [0.0, 0.0, 0.001]]  # dVz/dx, dVz/dy, dVz/dz
         
-        # Reference point for velocity gradient (default: origin)
+        # Reference point for velocity gradient (default: the minimum corner of the mesh)
         # Velocities are: v = L·(x - origin)
         # Currently this is assummed constant over all time steps
         # but in future this could change over time
@@ -561,8 +561,10 @@ grain_file = "grains.txt"
     # [[BCs.velocity_gradient_bcs]] do not apply the affine velocity: only its
     # velocity_gradient (Lbar) and origin are used; Lbar drives the corners and
     # the periodic constraint. They are still checked against [[BCs.velocity_bcs]]
-    # (one attribute and component may not be fixed by both), so leave the
-    # velocity_bcs attributes out of the velocity gradient table.
+    # (one attribute and component may not be fixed by both), so give the velocity
+    # gradient table essential_ids = [] and essential_comps = [].
+    # Uniaxial tension in z: list all six faces with code 3 (periodic in z only;
+    # x and y stay traction free) and use the Lbar of the example above.
     # [[BCs.periodic_bcs]]
     #     # Example: periodic in x and y, the z faces carry other BCs. Auto mesh
     #     # attributes: 1 / 4 = z min / max, 2 / 5 = x min / max, 3 / 6 = y min / max
@@ -1519,8 +1521,9 @@ grain_file = "grains.txt"
     #   - The TRDOG nonlinear solver works with periodic_formulation = "CONDENSED" (the
     #     default): it runs on the residual with the constraint eliminated, a force residual
     #     as without periodic BCs (theory manual section 14.9). Not with "SADDLE_POINT".
-    #   - Restarts work (doc/restart.md): [[BCs.periodic_bcs]], periodic_tolerance and
-    #     the steps at which the BCs change must stay as they were up to the restart.
+    #   - Restarts work (doc/restart.md): [[BCs.periodic_bcs]], velocity_bcs on
+    #     non-periodic faces, periodic_tolerance and the steps at which the BCs change
+    #     must stay as they were up to the restart.
     #   - On the GPU the periodic BCs take the preconditioners that rtmodel = "GPU" allows
     #     (see [Solvers.Krylov] preconditioner); "AMGF" is CPU only.
     # Which faces / components are periodic: [[BCs.periodic_bcs]] (default: all).

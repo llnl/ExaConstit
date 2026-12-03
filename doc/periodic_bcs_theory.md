@@ -2864,8 +2864,8 @@ the conditioning of the stiffness block near the constraint boundary. AMGF
 (Petrides et al. 2025) augments a standard algebraic-multigrid V-cycle with an *exact
 direct solve on a small problematic subspace* — here, the displacement DOFs adjacent to
 the periodicity boundary. In ExaConstit the subspace is every velocity DOF the constraint
-couples (the box surface), about $6/n$ of $n_u$ on an $n^3$ hex mesh (45 % at $n=10$, 5 %
-only from $n\approx120$). Let $\Pi_{\text{sub}}$ be the
+couples (the box surface): 45 % of $n_u$ on a $10^3$ hex mesh, about $6/n$ of $n_u$ on an $n^3$
+mesh for large $n$ (5 % only from $n\approx120$). Let $\Pi_{\text{sub}}$ be the
 Boolean operator that injects that subspace (a tall matrix with one unit entry per
 subspace DOF). The filtered subspace operator $\Pi_{\text{sub}}^TA\,\Pi_{\text{sub}}$ is
 just the *principal submatrix* of $A$ on those DOFs (for the augmented block,
