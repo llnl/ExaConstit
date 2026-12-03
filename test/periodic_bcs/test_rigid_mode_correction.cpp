@@ -11,8 +11,7 @@
  *   DOF ordering;
  * - modes the selection removes are dropped, and M stays symmetric and exact on the kept ones;
  * - an application equals the balanced form P r + (I - P A) B (I - A P) r, computed step by
- *   step, for a linear B that is not diagonal (the two-reduction form of the default build and
- *   the one-reduction form of the EXACONSTIT_RIGID_MODE_ONE_REDUCTION build);
+ *   step, for a linear B that is not diagonal;
  * - an operator that is not positive definite on the modes makes SetOperator() throw (the
  *   Newton step then fails and is retried) instead of aborting;
  * - in parallel (suite RigidModeCorrectionParallel, 1, 2 and 4 ranks, a ParMesh and a

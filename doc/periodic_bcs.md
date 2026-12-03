@@ -376,13 +376,8 @@ by `JACOBI` with a warning):
   and point-wise preconditioners (Jacobi) cannot represent them; AMG does only approximately.
   Both formulations wrap the chosen preconditioner in a coarse correction that solves exactly for
   the rigid part of every residual. It costs two global reductions of at most 6 numbers per
-  Krylov iteration and 13 velocity-sized vectors per rank. ExaConstit built with
-  `-DEXACONSTIT_RIGID_MODE_ONE_REDUCTION=ON` (CMake, default `OFF`) applies the same correction
-  with one reduction of at most 12 numbers per Krylov iteration instead, at the cost of 18
-  vectors per rank and six more applications of the preconditioner per Newton iteration (with
-  AMG, six more V-cycles). That can only pay off where a global reduction is slow compared with
-  those extra applications (many ranks, many Krylov iterations per Newton iteration, a cheap
-  preconditioner); on a single workstation it did not (theory §14.8). For a symmetric positive definite
+  Krylov iteration and 13 velocity-sized vectors per rank (a variant with one reduction was tried
+  and gave no gain; theory §14.8). For a symmetric positive definite
   system and preconditioner (the condensed formulation) it does not increase the effective
   condition number (Tang et al. 2009).
 - **`periodic_augmentation`** (default `3.0`; `"SADDLE_POINT"` with `FULL` only). The
@@ -481,8 +476,7 @@ ranks on the CPU and on 2 ranks on a GPU (the restart tests listed in `restart.m
   every per-iteration operation (C v, Cᵀ λ, the right-hand side, the condensation, the
   preconditioners, the rigid-mode correction) runs on the device.
 - The rigid-mode correction adds two small host synchronizations per Krylov iteration: each
-  copies at most 6 numbers from the device and sums them over the ranks (`MPI_Allreduce`); one
-  of at most 12 numbers with the `EXACONSTIT_RIGID_MODE_ONE_REDUCTION` build.
+  copies at most 6 numbers from the device and sums them over the ranks (`MPI_Allreduce`).
 - `EA` and `PA` with `"CONDENSED"` and `JACOBI` or `BLOCK_JACOBI` is the GPU path without a
   global matrix.
 - `FULL` needs hypre built for CUDA or HIP (validation refuses it otherwise). With `FULL` the
@@ -712,7 +706,7 @@ up to 8 ranks, 2 on a GPU):
 - The constraint, its integrals and the multipliers are proportional to the rank's share of the
   boundary (a rank without a periodic face holds none). The operator's work vectors, the
   condensed solver's (5 to 10) or the saddle-point preconditioner's (2) work vectors and the
-  rigid-mode correction (13 velocity-sized vectors, 18 with the one-reduction build) are proportional to the rank's velocity DOFs,
+  rigid-mode correction (13 velocity-sized vectors) are proportional to the rank's velocity DOFs,
   on every rank, including ranks without a periodic face; the condensation's non-mortar masks
   and diagonal exist only on ranks with non-mortar DOFs.
 - The rigid-mode correction's reductions per Krylov iteration are a larger share of a cheap

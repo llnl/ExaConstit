@@ -123,12 +123,8 @@ RigidModeCorrection::RigidModeCorrection(MPI_Comm comm, std::vector<mfem::Vector
     // Keep the first k columns (the block is column-major, so they are its first n k entries)
     m_T.SetSize(n * m_k);
     m_AT.UseDevice(true);
-#ifdef EXACONSTIT_RIGID_MODE_ONE_REDUCTION
-    m_BAT.UseDevice(true);
-#else
     m_r1.SetSize(height);
     m_r1.UseDevice(true);
-#endif
 }
 
 std::unique_ptr<RigidModeCorrection>
@@ -164,22 +160,16 @@ void RigidModeCorrection::SetOperator(const mfem::Operator& A) {
     mfem::Vector t(n), at(n);
     t.UseDevice(true);
     at.UseDevice(true);
-    // E in the first k^2 entries (column-major, as DenseMatrix); the one-reduction build puts G
-    // in the next k^2 and reduces both together
-    double EG[2 * MAX_MODES * MAX_MODES];
-    int num_reduced = k * k;
+    // E column-major, as DenseMatrix
+    double E_data[MAX_MODES * MAX_MODES];
     for (int j = 0; j < k; j++) {
         CopyFromBlock(m_T, j * n, t);
         A.Mult(t, at);
         CopyIntoBlock(m_AT, j * n, at);
-        LocalModeDots(m_T, k, at, m_dot_work, &EG[j * k]);
+        LocalModeDots(m_T, k, at, m_dot_work, &E_data[j * k]);
     }
-#ifdef EXACONSTIT_RIGID_MODE_ONE_REDUCTION
-    SetupOneReduction(EG + k * k);
-    num_reduced = 2 * k * k;
-#endif
-    MPI_Allreduce(MPI_IN_PLACE, EG, num_reduced, MPI_DOUBLE, MPI_SUM, m_comm);
-    mfem::DenseMatrix E(EG, k, k);
+    MPI_Allreduce(MPI_IN_PLACE, E_data, k * k, MPI_DOUBLE, MPI_SUM, m_comm);
+    mfem::DenseMatrix E(E_data, k, k);
     E.Symmetrize();
     // A diagonal entry <= 0 (or NaN): A is not positive definite on the modes, e.g. the tangent
     // of a diverging Newton iterate. The same on every rank (E is reduced), so every rank throws,
@@ -199,17 +189,7 @@ void RigidModeCorrection::SetOperator(const mfem::Operator& A) {
     if (k > 0) {
         mfem::DenseMatrixInverse(E).GetInverseMatrix(m_E_inv);
     }
-#ifdef EXACONSTIT_RIGID_MODE_ONE_REDUCTION
-    m_G.SetSize(k);
-    for (int j = 0; j < k; j++) {
-        for (int i = 0; i < k; i++) {
-            m_G(i, j) = EG[(k + j) * k + i];
-        }
-    }
-#endif
 }
-
-#ifndef EXACONSTIT_RIGID_MODE_ONE_REDUCTION
 
 void RigidModeCorrection::Mult(const mfem::Vector& r, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("periodic_rigid_mode_apply");
@@ -236,62 +216,6 @@ void RigidModeCorrection::Mult(const mfem::Vector& r, mfem::Vector& y) const {
     }
     AddModes(y, m_T, k, update, y);
 }
-
-#else // EXACONSTIT_RIGID_MODE_ONE_REDUCTION: the one-reduction form (theory manual (14.8b))
-
-void RigidModeCorrection::SetupOneReduction(double* G) {
-    // B A T column by column, and the local part of G = (A T)^T B (A T) (column j =
-    // (A T)^T (B A T)_j), reduced by SetOperator() with E. With hypre's AMG as B, its setup runs
-    // here, at its first application.
-    const int k = m_k;
-    const int n = height;
-    m_BAT.SetSize(n * k);
-    mfem::Vector at(n), bat(n);
-    at.UseDevice(true);
-    bat.UseDevice(true);
-    for (int j = 0; j < k; j++) {
-        CopyFromBlock(m_AT, j * n, at);
-        m_B->Mult(at, bat);
-        CopyIntoBlock(m_BAT, j * n, bat);
-        LocalModeDots(m_AT, k, bat, m_dot_work, &G[j * k]);
-    }
-}
-
-void RigidModeCorrection::Mult(const mfem::Vector& r, mfem::Vector& y) const {
-    CALI_CXX_MARK_SCOPE("periodic_rigid_mode_apply");
-    const int k = m_k;
-    // (14.8b): z0 = B r; c = E^-1 T^T r, the rigid part of the error of r;
-    // d = E^-1 ((A T)^T z0 - G c), the rigid part of B (r - A T c) in the energy norm;
-    // y = z0 - (B A T) c + T (c - d) = P r + (I - P A) B (I - A P) r for a linear B
-    {
-        CALI_CXX_MARK_SCOPE("periodic_rigid_mode_preconditioner");
-        m_B->Mult(r, y);
-    }
-    if (k == 0) {
-        return; // k is the same on every rank
-    }
-    // [T^T r; (A T)^T z0]: both local dot products first, then ONE global reduction of 2 k values
-    double dots[2 * MAX_MODES];
-    LocalModeDots(m_T, k, r, m_dot_work, dots);
-    LocalModeDots(m_AT, k, y, m_dot_work, dots + k);
-    MPI_Allreduce(MPI_IN_PLACE, dots, 2 * k, MPI_DOUBLE, MPI_SUM, m_comm);
-    ModeValues c{}, minus_c{}, c_minus_d{};
-    double Gc[MAX_MODES], d[MAX_MODES];
-    m_E_inv.Mult(dots, c.v);
-    m_G.Mult(c.v, Gc);
-    for (int i = 0; i < k; i++) {
-        dots[k + i] -= Gc[i];
-    }
-    m_E_inv.Mult(dots + k, d);
-    for (int i = 0; i < k; i++) {
-        minus_c.v[i] = -c.v[i];
-        c_minus_d.v[i] = c.v[i] - d[i];
-    }
-    AddModes(y, m_BAT, k, minus_c, y);
-    AddModes(y, m_T, k, c_minus_d, y);
-}
-
-#endif // EXACONSTIT_RIGID_MODE_ONE_REDUCTION
 
 std::vector<mfem::Vector> RigidModeCorrection::RigidBodyModes(const mfem::Vector& coords,
                                                               const mfem::Vector& select,
@@ -363,11 +287,8 @@ std::vector<mfem::Vector> RigidModeCorrection::RigidBodyModes(const mfem::Vector
 }
 
 std::size_t RigidModeCorrection::MemoryBytes() const {
-    return VectorBytes(m_T) + VectorBytes(m_AT) + VectorBytes(m_r1) + VectorBytes(m_BAT) +
-           m_dot_work.MemoryUsage() +
-           static_cast<std::size_t>(m_E_inv.Height() * m_E_inv.Width() +
-                                    m_G.Height() * m_G.Width()) *
-               sizeof(double);
+    return VectorBytes(m_T) + VectorBytes(m_AT) + VectorBytes(m_r1) + m_dot_work.MemoryUsage() +
+           static_cast<std::size_t>(m_E_inv.Height() * m_E_inv.Width()) * sizeof(double);
 }
 
 } // namespace exaconstit::periodic

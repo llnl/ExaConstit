@@ -38,20 +38,8 @@
  * mode j), so the k dot products of a projection are one reduction kernel with one device sync,
  * and each update is one kernel.
  *
- * One-reduction form (opt-in build option EXACONSTIT_RIGID_MODE_ONE_REDUCTION, default OFF). For
- * a linear B that does not change between two SetOperator() calls (all preconditioners the
- * periodic solvers wrap), B (r - A T c) = B r - (B A T) c, so with c = E^-1 T^T r, E = T^T A T
- * and G = (A T)^T B (A T)
- * \f[
- *     M r = z_0 - (B A T)\, c + T\, (c - d), \qquad z_0 = B r, \qquad
- *     d = E^{-1} \big( (A T)^T z_0 - G\, c \big)
- * \f]
- * (theory manual (14.8b)), the same M up to round-off. T^T r and (A T)^T z_0 are then reduced
- * together: ONE global reduction of 2 k values per application instead of two of k. SetOperator()
- * also stores B A T (k more applications of B per operator; with AMG its setup moves there) and G,
- * reduced with E; the work vector is replaced by the k columns of B A T. Worth it only where the
- * latency of a global reduction outweighs k extra applications of B per operator (many ranks,
- * many Krylov iterations per Newton step, a cheap B); see doc/periodic_bcs.md.
+ * A one-reduction variant (T^T r and (A T)^T B r reduced together, at the cost of storing B A T)
+ * was tried and gave no gain; see the theory manual §14.8.
  */
 
 namespace exaconstit::periodic {
@@ -94,16 +82,13 @@ public:
     ForConstraints(const PeriodicConstraints& constraints, const mfem::Vector& select);
 
     /// The preconditioner B (not owned); call before SetOperator(). B always starts from zero.
-    /// With the one-reduction build it must be linear and must not change until the next
-    /// SetOperator() (see the file documentation).
     void SetPreconditioner(mfem::Solver& B) {
         m_B = &B;
         B.iterative_mode = false;
     }
 
     /**
-     * @brief Passes A on to B, then computes A T and the coarse matrix T^T A T (collective; the
-     *        one-reduction build also B A T and (A T)^T B (A T))
+     * @brief Passes A on to B, then computes A T and the coarse matrix T^T A T (collective)
      *
      * @throws std::runtime_error if T^T A T has a diagonal entry that is not positive (A is not
      *         positive definite on the modes, e.g. the tangent of a diverging Newton iterate; the
@@ -111,12 +96,11 @@ public:
      */
     void SetOperator(const mfem::Operator& A) override;
 
-    /// y = M r (collective: two global reductions of NumKeptModes() values, one of
-    /// 2 NumKeptModes() values with the one-reduction build); y must not be r
+    /// y = M r (collective: two global reductions of NumKeptModes() values); y must not be r
     void Mult(const mfem::Vector& r, mfem::Vector& y) const override;
 
-    /// Bytes held on this rank: T, A T and the work vector, 2 k + 1 velocity-sized vectors (T, A T
-    /// and B A T, 3 k, with the one-reduction build) (memory diagnostics)
+    /// Bytes held on this rank: T, A T and the work vector, 2 k + 1 velocity-sized vectors (memory
+    /// diagnostics)
     std::size_t MemoryBytes() const;
 
     /// Number of coarse modes kept at construction (0 to MAX_MODES)
@@ -144,10 +128,6 @@ private:
     /// reduction kernel and one global reduction)
     void InnerProducts(const mfem::Vector& basis, const mfem::Vector& v, double* x) const;
 
-    /// One-reduction build only: computes B A T and this rank's part of G = (A T)^T B (A T) into
-    /// G (k x k, column-major), reduced by SetOperator() together with E
-    void SetupOneReduction(double* G);
-
     /// Communicator of the operator's rows (the reductions of the k dot products)
     MPI_Comm m_comm;
     /// The preconditioner B (not owned; SetPreconditioner())
@@ -160,15 +140,8 @@ private:
     mfem::Vector m_AT;
     /// (T^T A T)^-1 (k x k, host)
     mfem::DenseMatrix m_E_inv;
-    /// Work: the residual with its rigid part removed (one velocity-sized vector; empty with the
-    /// one-reduction build)
+    /// Work: the residual with its rigid part removed (one velocity-sized vector)
     mutable mfem::Vector m_r1;
-    /// One-reduction build only (empty otherwise): B A T of the current operator and
-    /// preconditioner (n x k block, as m_T) and G = (A T)^T B (A T) (k x k, host; not
-    /// symmetrized, B need not be symmetric). Declared in every build so the class layout does not
-    /// depend on the option.
-    mfem::Vector m_BAT;
-    mfem::DenseMatrix m_G;
     /// Work: the per-block partial dot products of a device reduction (mfem::reduce)
     mutable mfem::Array<ModeValues> m_dot_work;
 };

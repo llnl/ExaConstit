@@ -3396,40 +3396,16 @@ of the error of $r$; $r_1 = r - (AT)\,c$; $z = Br_1$; and $Mr = z - T\,E^{-1}(AT
 the rigid part of $z$ replaced by the exact one. That is one application of $B$, two dot kernels
 (over $T$ and over $AT$), two update kernels, and two global reductions of $k\le 6$ values each:
 $(AT)^Tz$ needs $z$, so the second reduction cannot join the first. The correction holds $2k+1$
-velocity-sized vectors ($T$, $AT$ and the work vector $r_1$). This is the default form.
+velocity-sized vectors ($T$, $AT$ and the work vector $r_1$).
 
-**The one-reduction form (build option).** Every preconditioner the correction wraps is linear and
-does not change between two setups (Jacobi and block Jacobi; BoomerAMG, a fixed V-cycle; ILU,
-$\ell_1$-Gauss–Seidel, $\ell_1$-Jacobi and Chebyshev from hypre; AMGF, a fixed product of an AMG
-cycle and an exact subspace solve), so $B(r - ATc) = Br - (BAT)\,c$, and with
-$G = (AT)^T B\,(AT)$
-$$
-Mr = z_0 - (BAT)\,c + T\,(c - d),\qquad z_0 = Br,\qquad
-d = E^{-1}\big((AT)^Tz_0 - G\,c\big) .
-\tag{14.8b}
-$$
-This is the same $M$ (only round-off differs): $(AT)^Tz = (AT)^Tz_0 - Gc$. $T^Tr$ and
-$(AT)^Tz_0$ need nothing from each other, so their local dot products are summed over the ranks
-together: one global reduction of $2k\le 12$ values per application instead of two of $k$. The
-price is at setup: $BAT$ is computed and stored ($k$ more applications of $B$ per Newton
-iteration; with AMG its setup moves there) and $G$ is reduced together with $E$; the work vector
-gives way to the $k$ columns of $BAT$, so the correction holds $3k$ vectors. The local work of an
-application does not shrink: both forms pass over $2k$ stored columns for the dots and $2k$ for
-the updates.
-
-ExaConstit builds the two-reduction form unless CMake is given
-`-DEXACONSTIT_RIGID_MODE_ONE_REDUCTION=ON` (default `OFF`). Both forms give the same Krylov
-iterations up to round-off. On a single workstation the one-reduction form did not measurably
-change the time per Krylov iteration (a reduction is cheap there), and with FULL assembly and AMG
-its six extra V-cycles per Newton iteration made short runs slower. It may pay off
-where a global reduction is expensive relative to $k$ applications of $B$ per Newton iteration:
-many ranks, many Krylov iterations per Newton iteration, and a cheap $B$ (Jacobi, block Jacobi).
-The option exists to measure that on a large machine; it is removed again if it does not pay.
+A one-reduction variant was tried: for a linear $B$ that does not change between setups,
+$B(r - ATc) = Br - (BAT)\,c$, so $T^Tr$ and $(AT)^TBr$ can be summed over the ranks together, at
+the cost of storing $BAT$ ($k$ more applications of $B$ per Newton iteration, $3k$ stored
+vectors). It gave the same Krylov iterations and no gain in run time, so it is not kept.
 
 **Cost at scale.** The reductions come on top of the two or three of CG per iteration, and the
-stored velocity-sized vectors ($2k+1$, or $3k$ with the build option) sit on every rank, also on
-ranks without periodic boundary (about $13\times 8$ bytes per velocity DOF, or $18\times 8$;
-1–2 % of an EA run's memory). These are the recorded exceptions to ExaConstit's memory and
+stored velocity-sized vectors ($2k+1$) sit on every rank, also on ranks without periodic
+boundary (about $13\times 8$ bytes per velocity DOF; 1–2 % of an EA run's memory). These are the recorded exceptions to ExaConstit's memory and
 communication rules for periodic code (`developers_guide.md`, Periodic Boundary Conditions).
 
 **A tangent that is not positive definite.** $E$ has positive diagonal entries whenever $A$ is
