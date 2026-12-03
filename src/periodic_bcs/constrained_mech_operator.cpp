@@ -22,12 +22,9 @@ void SaddlePointJacobian::UpdateSizes() {
     const mfem::HypreParMatrix& C = m_constraints.GetJacobianBlock();
     m_num_v = C.Width();
     height = width = C.Width() + C.Height();
-    for (mfem::Vector* w : {&m_v, &m_r_v}) {
-        w->SetSize(m_num_v);
-        w->UseDevice(true);
-    }
-    for (mfem::Vector* w : {&m_lambda, &m_r_lambda}) {
-        w->SetSize(C.Height());
+    // Sized at the first Mult() (the condensed solver never applies this operator)
+    for (mfem::Vector* w : {&m_v, &m_r_v, &m_lambda, &m_r_lambda}) {
+        w->Destroy();
         w->UseDevice(true);
     }
 }
@@ -36,6 +33,12 @@ void SaddlePointJacobian::Mult(const mfem::Vector& x, mfem::Vector& y) const {
     CALI_CXX_MARK_SCOPE("periodic_saddle_jacobian_Mult");
     MFEM_VERIFY(m_K != nullptr, "SaddlePointJacobian: no velocity block set");
     const mfem::HypreParMatrix& C = m_constraints.GetJacobianBlock();
+    for (mfem::Vector* w : {&m_v, &m_r_v}) {
+        w->SetSize(m_num_v);
+    }
+    for (mfem::Vector* w : {&m_lambda, &m_r_lambda}) {
+        w->SetSize(height - m_num_v);
+    }
     CopyFromBlock(x, 0, m_v);
     CopyFromBlock(x, m_num_v, m_lambda);
     m_K->Mult(m_v, m_r_v);

@@ -31,16 +31,6 @@ constexpr int MAX_SERIES_LENGTH = 3;
 // Kernels of the private members below live here: nvcc does not allow an extended __host__
 // __device__ lambda in a private member function or in a member of a private nested class.
 
-/// y = w x entry-wise
-void MultiplyEntries(const mfem::Vector& w, const mfem::Vector& x, mfem::Vector& y) {
-    const auto X = x.Read();
-    const auto W = w.Read();
-    auto Y = y.Write();
-    mfem::forall(x.Size(), [=] MFEM_HOST_DEVICE(int i) {
-        Y[i] = W[i] * X[i];
-    });
-}
-
 /// y += w x entry-wise
 void AddMultipliedEntries(const mfem::Vector& w, const mfem::Vector& x, mfem::Vector& y) {
     const auto W = w.Read();
@@ -51,18 +41,36 @@ void AddMultipliedEntries(const mfem::Vector& w, const mfem::Vector& x, mfem::Ve
     });
 }
 
-/// out = keep (t + out) + (diagonal ? mask t : 0) entry-wise (CondensedDiagonal())
-void CombineCondensedDiagonal(const mfem::Vector& keep,
+/// y = (1 - mask) x entry-wise, the kept entries of x (mask empty: no non-mortar DOF, y = x)
+void KeepUnmasked(const mfem::Vector& mask, const mfem::Vector& x, mfem::Vector& y) {
+    const bool has_mask = mask.Size() > 0;
+    const auto X = x.Read();
+    const auto M = has_mask ? mask.Read() : nullptr;
+    auto Y = y.Write();
+    mfem::forall(x.Size(), [=] MFEM_HOST_DEVICE(int i) {
+        Y[i] = has_mask ? (1.0 - M[i]) * X[i] : X[i];
+    });
+}
+
+/**
+ * out = keep (t + out) + (diagonal ? mask t : 0) entry-wise (CondensedDiagonal()). Shift 0
+ * (diagonal) uses keep = 1 - mask; the shifts 1, 2 their keep_shifted. An empty mask (no
+ * non-mortar DOF on this rank) means mask = 0 and keep = 1, and keep_shifted is then empty too.
+ */
+void CombineCondensedDiagonal(const mfem::Vector& keep_shifted,
                               const mfem::Vector& mask,
                               bool diagonal,
                               const mfem::Vector& t,
                               mfem::Vector& out) {
+    const bool has_mask = mask.Size() > 0;
     const auto T = t.Read();
-    const auto K = keep.Read();
-    const auto M = mask.Read();
+    const auto K = (has_mask && !diagonal) ? keep_shifted.Read() : nullptr;
+    const auto M = has_mask ? mask.Read() : nullptr;
     auto O = out.ReadWrite();
     mfem::forall(t.Size(), [=] MFEM_HOST_DEVICE(int i) {
-        O[i] = K[i] * (T[i] + O[i]) + (diagonal ? M[i] * T[i] : 0.0);
+        const double m = has_mask ? M[i] : 0.0;
+        const double keep = !has_mask ? 1.0 : (diagonal ? 1.0 - m : K[i]);
+        O[i] = keep * (T[i] + O[i]) + (diagonal ? m * T[i] : 0.0);
     });
 }
 
@@ -141,10 +149,8 @@ CondensedSaddlePointSolver::CondensedSaddlePointSolver(
     m_condensed_blocks.UseDevice(true);
     for (mfem::Vector* v : {&m_nonmortar_mask,
                             &m_nonmortar_diag,
-                            &m_diag_K,
                             &m_r_v,
                             &m_r_lambda,
-                            &m_d_v,
                             &m_d_lambda,
                             &m_d_p,
                             &m_work,
@@ -229,6 +235,16 @@ void CondensedSaddlePointSolver::Setup() {
                         << bad
                         << " constraint rows share their non-mortar DOF or have an essential one; "
                            "the hierarchy of theory manual §12 should rule this out");
+        // A rank without non-mortar DOFs (e.g. one without periodic boundary) keeps no mask: the
+        // kernels below then read mask = 0 and keep = 1 without a velocity-sized vector
+        bool any = false;
+        for (int j = 0; j < num_v && !any; j++) {
+            any = mask_h[j] != 0.0;
+        }
+        if (!any) {
+            m_nonmortar_mask.Destroy();
+            m_nonmortar_mask.UseDevice(true);
+        }
     }
 
     // C_nm = C_e E_nm (square, rows x rows) and its diagonal: -D_nm
@@ -295,12 +311,20 @@ void CondensedSaddlePointSolver::Setup() {
     m_Cnm_inv_T->InvScaleRows(d);
     *m_Cnm_inv_T *= -1.0;
     m_Cnm_inv.reset(m_Cnm_inv_T->Transpose());
-    // keep_mask[s](n, c) = 1 if (n, c) and (n, c + s) are both kept (not non-mortar DOFs); s = 0: 1
-    // - mask
-    for (int shift = 0; shift < 3; shift++) {
-        m_keep_mask[shift].SetSize(num_v);
+    const bool has_nonmortar = m_nonmortar_mask.Size() > 0;
+    // EA / PA block Jacobi: keep_mask[s - 1](n, c) = 1 if (n, c) and (n, c + s) are both kept (not
+    // non-mortar DOFs), s = 1, 2. Not stored for s = 0 (keep = 1 - mask), nor without block
+    // Jacobi or non-mortar DOFs on this rank (keep = 1).
+    for (int shift = 1; shift < 3; shift++) {
+        mfem::Vector& keep_shifted = m_keep_mask[shift - 1];
+        keep_shifted.Destroy();
+        keep_shifted.UseDevice(true);
+        if (m_prec || !m_node_blocks || !has_nonmortar) {
+            continue;
+        }
+        keep_shifted.SetSize(num_v);
         const auto mask = m_nonmortar_mask.Read();
-        auto keep = m_keep_mask[shift].Write();
+        auto keep = keep_shifted.Write();
         const bool by_vdim = m_by_vdim;
         mfem::forall(num_v, [=] MFEM_HOST_DEVICE(int i) {
             const int j = ShiftedComponentIndex(i, num_v, by_vdim, shift);
@@ -310,8 +334,13 @@ void CondensedSaddlePointSolver::Setup() {
     // Pi_R: the identity on the kept DOFs, with no entry (not even a zero) on the non-mortar DOFs
     std::unique_ptr<mfem::HypreParMatrix> Pi_R;
     {
+        mfem::Vector keep(num_v), ones(num_v);
+        keep.UseDevice(true);
+        ones.UseDevice(true);
+        ones = 1.0;
+        KeepUnmasked(m_nonmortar_mask, ones, keep);
         std::unique_ptr<mfem::HypreParMatrix> with_zeros = DiagonalMatrix(
-            comm, m_keep_mask[0], C.ColPart(), C.GetGlobalNumCols());
+            comm, keep, C.ColPart(), C.GetGlobalNumCols());
         Pi_R = DropEntriesBelow(*with_zeros, std::numeric_limits<double>::min());
     }
     // Y = C_nm^{-1} C_R, C_R = C_e Pi_R (the kept columns): one row per constraint. Then
@@ -350,31 +379,38 @@ void CondensedSaddlePointSolver::Setup() {
             m_V[shift] = HadamardProduct(*m_Y, *RYPt);
         }
     }
-    for (mfem::Vector* v :
-         {&m_nonmortar_diag, &m_diag_K, &m_r_v, &m_d_v, &m_d_p, &m_work, &m_rhs, &m_w}) {
-        v->SetSize(num_v);
+    // EA / PA: Pi_nm Delta, applied with the condensed matrix (SetOperator()), on ranks with
+    // non-mortar DOFs only. Full assembly adds it to the matrix and keeps no copy.
+    m_nonmortar_diag.Destroy();
+    m_nonmortar_diag.UseDevice(true);
+    if (!m_prec && has_nonmortar) {
+        m_nonmortar_diag.SetSize(num_v);
     }
-    for (mfem::Vector* v : {&m_r_lambda, &m_d_lambda, &m_work_lambda, &m_work_lambda2}) {
+    // The work vectors of Mult() are sized there, at its first call (SolveCondensed() and the
+    // Apply*() methods do not use them)
+    for (mfem::Vector* v : {&m_r_v, &m_d_p, &m_work, &m_rhs, &m_w, &m_r_lambda, &m_d_lambda}) {
+        v->Destroy();
+        v->UseDevice(true);
+    }
+    for (mfem::Vector* v : {&m_work_lambda, &m_work_lambda2}) {
         v->SetSize(num_rows);
     }
     if (!m_prec) {
         // EA / PA: ExaConstit's Jacobi smoother on the condensed diagonal (set in SetOperator)
-        m_diag_K = 1.0;
+        mfem::Vector ones(num_v);
+        ones.UseDevice(true);
+        ones = 1.0;
         m_jacobi = std::make_shared<MechOperatorJacobiSmoother>(
-            m_diag_K, m_constraints.GetEssentialTrueDofs());
+            ones, m_constraints.GetEssentialTrueDofs());
     }
     {
         // Rigid body modes on the DOFs the condensed solve changes: not the non-mortar DOFs
         // (w is zero there) and not the essential ones (§14.8)
-        mfem::Vector select(num_v);
+        mfem::Vector select(num_v), ones(num_v);
         select.UseDevice(true);
-        {
-            const auto mask = m_nonmortar_mask.Read();
-            auto S = select.Write();
-            mfem::forall(num_v, [=] MFEM_HOST_DEVICE(int i) {
-                S[i] = 1.0 - mask[i];
-            });
-        }
+        ones.UseDevice(true);
+        ones = 1.0;
+        KeepUnmasked(m_nonmortar_mask, ones, select);
         select.SetSubVector(m_constraints.GetEssentialTrueDofs(), 0.0);
         m_rigid = RigidModeCorrection::ForConstraints(m_constraints, select);
     }
@@ -411,22 +447,31 @@ void CondensedSaddlePointSolver::ApplyZt(const mfem::Vector& x, mfem::Vector& y)
     m_Y->MultTranspose(-1.0, m_work_lambda2, 1.0, y);
 }
 
-void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
+void CondensedSaddlePointSolver::AddNonmortarDiagonal(const mfem::Vector& nonmortar_diag) {
     // Pi_nm Delta on the non-mortar rows of the condensed matrix, in place on the diagonal entries
     // when every such row stores one, without moving the matrix out of hypre's memory space.
     // hypre's host product stores a diagonal entry in every row of a square product; its device
     // product does not store one in the rows it leaves empty, which are the non-mortar rows of Z^T
     // K_e Z, so on a GPU the sum below runs at every Newton step.
+    // A rank without non-mortar DOFs (no mask) adds nothing, but joins the reduction.
     mfem::HypreParMatrix& A = *m_A_full;
-    int missing = AddToDiagonalEntries(A, m_nonmortar_mask, m_nonmortar_diag, m_count_work);
+    const bool has_nonmortar = m_nonmortar_mask.Size() > 0;
+    int missing = has_nonmortar
+                      ? AddToDiagonalEntries(A, m_nonmortar_mask, nonmortar_diag, m_count_work)
+                      : 0;
     MPI_Allreduce(MPI_IN_PLACE, &missing, 1, MPI_INT, MPI_SUM, A.GetComm());
     if (missing == 0) {
         return;
     }
     // Some non-mortar row had no diagonal entry: add the diagonal matrix of the missing ones (0 on
     // every other row, as before: the rows that did have one already hold Delta) into a new matrix
-    mfem::Vector missing_delta(m_nonmortar_diag.Size());
-    MissingDiagonalEntries(A, m_nonmortar_mask, m_nonmortar_diag, missing_delta);
+    mfem::Vector missing_delta(A.Height());
+    missing_delta.UseDevice(true);
+    if (has_nonmortar) {
+        MissingDiagonalEntries(A, m_nonmortar_mask, nonmortar_diag, missing_delta);
+    } else {
+        missing_delta = 0.0;
+    }
     std::unique_ptr<mfem::HypreParMatrix> D = DiagonalMatrix(
         A.GetComm(), missing_delta, A.RowPart(), A.GetGlobalNumRows());
     // Without hypre's sum workspace: on a GPU that is the largest transient of the step
@@ -435,7 +480,7 @@ void CondensedSaddlePointSolver::AddNonmortarDiagonal() {
 
 void CondensedSaddlePointSolver::KeepEntries(const mfem::Vector& x, mfem::Vector& y) const {
     y.SetSize(x.Size());
-    MultiplyEntries(m_keep_mask[0], x, y);
+    KeepUnmasked(m_nonmortar_mask, x, y);
 }
 
 void CondensedSaddlePointSolver::CondensedDiagonal(int shift,
@@ -445,7 +490,8 @@ void CondensedSaddlePointSolver::CondensedDiagonal(int shift,
     // 0); a non-mortar off the diagonal: 0
     m_nonmortar_selection->Mult(t, m_work_lambda2);
     m_V[shift]->MultTranspose(m_work_lambda2, t_condensed);
-    CombineCondensedDiagonal(m_keep_mask[shift], m_nonmortar_mask, shift == 0, t, t_condensed);
+    CombineCondensedDiagonal(
+        m_keep_mask[shift > 0 ? shift - 1 : 0], m_nonmortar_mask, shift == 0, t, t_condensed);
 }
 
 void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
@@ -458,13 +504,20 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
     MFEM_VERIFY(jacobian->Height() == height, "CondensedSaddlePointSolver: size mismatch");
     m_K = &jacobian->GetVelocityBlock();
 
-    // Pi_nm Delta = diag(K_e) on the non-mortar DOFs
-    m_K->AssembleDiagonal(m_diag_K);
-    {
+    // diag(K_e) (setup only: the Jacobi diagonal of EA / PA, and Pi_nm Delta = diag(K_e) on the
+    // non-mortar DOFs, stored for EA / PA on ranks with non-mortar DOFs, a temporary otherwise)
+    const int num_v = m_K->Height();
+    mfem::Vector diag_K(num_v), nonmortar_diag_full;
+    diag_K.UseDevice(true);
+    nonmortar_diag_full.UseDevice(true);
+    m_K->AssembleDiagonal(diag_K);
+    if (m_nonmortar_mask.Size() > 0) {
+        mfem::Vector& s_vec = m_prec ? nonmortar_diag_full : m_nonmortar_diag;
+        s_vec.SetSize(num_v);
         const auto mask = m_nonmortar_mask.Read();
-        const auto dK = m_diag_K.Read();
-        auto s = m_nonmortar_diag.Write();
-        mfem::forall(m_nonmortar_diag.Size(), [=] MFEM_HOST_DEVICE(int j) {
+        const auto dK = diag_K.Read();
+        auto s = s_vec.Write();
+        mfem::forall(num_v, [=] MFEM_HOST_DEVICE(int j) {
             s[j] = mask[j] * dK[j];
         });
     }
@@ -500,7 +553,7 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
                         "CondensedSaddlePointSolver: a hypre preconditioner needs full assembly");
             m_A_full.reset(mfem::RAP(K_hypre, Z.get()));
         }
-        AddNonmortarDiagonal();
+        AddNonmortarDiagonal(nonmortar_diag_full);
         // The rigid body modes around the user's preconditioner (§14.8); the Krylov solver's
         // SetOperator() passes the condensed matrix on to both
         m_rigid->SetPreconditioner(*m_prec);
@@ -511,7 +564,7 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
             // Block Jacobi: shifted diagonal s of the condensed node blocks from that of K_e
             // (CondensedDiagonal)
             const mfem::Vector& blocks = m_node_blocks();
-            const int n = m_diag_K.Size();
+            const int n = num_v;
             MFEM_VERIFY(blocks.Size() == 3 * n, "CondensedSaddlePointSolver: node block size");
             m_condensed_blocks.SetSize(3 * n);
             mfem::Vector t(n), t_condensed(n);
@@ -526,8 +579,8 @@ void CondensedSaddlePointSolver::SetOperator(const mfem::Operator& op) {
         } else {
             // diag(Z^T K Z) ~ (Z o Z)^T diag(K) (exact unless two non-mortar DOFs of one column
             // share an element), plus Pi_nm Delta
-            m_condensed_blocks.SetSize(m_diag_K.Size());
-            CondensedDiagonal(0, m_diag_K, m_condensed_blocks);
+            m_condensed_blocks.SetSize(num_v);
+            CondensedDiagonal(0, diag_K, m_condensed_blocks);
             m_jacobi->Setup(m_condensed_blocks);
         }
         m_A_operator.SetTangent(*m_K);
@@ -544,7 +597,9 @@ void CondensedSaddlePointSolver::CondensedTangent::Mult(const mfem::Vector& x,
     m_owner.ApplyZ(x, m_Zx);
     m_K->Mult(m_Zx, m_KZx);
     m_owner.ApplyZt(m_KZx, y);
-    AddMultipliedEntries(m_owner.m_nonmortar_diag, x, y);
+    if (m_owner.m_nonmortar_diag.Size() > 0) {
+        AddMultipliedEntries(m_owner.m_nonmortar_diag, x, y);
+    }
 }
 
 void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) const {
@@ -552,7 +607,15 @@ void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) co
     MFEM_VERIFY(m_built && m_K != nullptr,
                 "CondensedSaddlePointSolver: SetOperator() was not called since the last "
                 "UpdateConstraints()");
-    const int num_v = m_r_v.Size();
+    // The work vectors are sized at the first call (see Setup())
+    const int num_v = m_K->Height();
+    const int num_rows = height - num_v;
+    for (mfem::Vector* v : {&m_r_v, &m_d_p, &m_work, &m_rhs, &m_w}) {
+        v->SetSize(num_v);
+    }
+    for (mfem::Vector* v : {&m_r_lambda, &m_d_lambda}) {
+        v->SetSize(num_rows);
+    }
     CopyFromBlock(r, 0, m_r_v);
     CopyFromBlock(r, num_v, m_r_lambda);
 
@@ -567,18 +630,19 @@ void CondensedSaddlePointSolver::Mult(const mfem::Vector& r, mfem::Vector& d) co
     // Condensed SPD solve, with this solver's (Newton-adapted) tolerances
     SolveCondensed(m_rhs, m_w);
 
-    // d_v = d_p + Z w
-    ApplyZ(m_w, m_d_v);
-    m_d_v += m_d_p;
-    // d_lambda = Q^T (r_v - K d_v)
-    m_K->Mult(m_d_v, m_work);
-    m_work.Neg();
-    m_work += m_r_v;
-    ApplyQt(m_work, m_d_lambda);
+    // d_v = d_p + Z w (in m_work)
+    mfem::Vector& d_v = m_work;
+    ApplyZ(m_w, d_v);
+    d_v += m_d_p;
+    // d_lambda = Q^T (r_v - K d_v) (r_v - K d_v in m_rhs, free after the solve)
+    m_K->Mult(d_v, m_rhs);
+    m_rhs.Neg();
+    m_rhs += m_r_v;
+    ApplyQt(m_rhs, m_d_lambda);
 
     d.SetSize(height);
     d.UseDevice(true);
-    CopyIntoBlock(d, 0, m_d_v);
+    CopyIntoBlock(d, 0, d_v);
     CopyIntoBlock(d, num_v, m_d_lambda);
 }
 
@@ -603,8 +667,7 @@ std::size_t CondensedSaddlePointSolver::MemoryBytes() const {
                         MatrixBytes(m_Y.get()) + MatrixBytes(m_Pi_R.get()) +
                         MatrixBytes(m_nonmortar_selection.get()) + VectorBytes(m_condensed_blocks) +
                         VectorBytes(m_nonmortar_mask) + VectorBytes(m_nonmortar_diag) +
-                        VectorBytes(m_diag_K) + m_count_work.MemoryUsage() +
-                        m_A_operator.MemoryBytes();
+                        m_count_work.MemoryUsage() + m_A_operator.MemoryBytes();
     for (const auto& V : m_V) {
         bytes += MatrixBytes(V.get());
     }
@@ -613,7 +676,6 @@ std::size_t CondensedSaddlePointSolver::MemoryBytes() const {
     }
     for (const mfem::Vector* w : {&m_r_v,
                                   &m_r_lambda,
-                                  &m_d_v,
                                   &m_d_lambda,
                                   &m_d_p,
                                   &m_work,

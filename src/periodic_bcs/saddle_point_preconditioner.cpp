@@ -29,7 +29,7 @@ void SaddlePointPreconditioner::UpdateConstraints() {
     });
     m_C_transpose.reset(C.Transpose());
     m_K_gamma.reset();
-    for (mfem::Vector* v : {&m_diag_K, &m_work_v, &m_work_v_out}) {
+    for (mfem::Vector* v : {&m_work_v, &m_work_v_out}) {
         v->SetSize(m_num_v);
         v->UseDevice(true);
     }
@@ -62,15 +62,16 @@ void SaddlePointPreconditioner::SetOperator(const mfem::Operator& op) {
         "SaddlePointPreconditioner needs the SaddlePointJacobian of ConstrainedMechOperator");
     const mfem::Operator& K = jacobian->GetVelocityBlock();
 
-    // S_ii = sum_j C_ij^2 / K_jj
-    K.AssembleDiagonal(m_diag_K);
+    // S_ii = sum_j C_ij^2 / K_jj (1 / diag(K_e) in the work vector m_work_v, free here)
+    mfem::Vector& inv_diag_K = m_work_v;
+    K.AssembleDiagonal(inv_diag_K);
     {
-        auto d = m_diag_K.ReadWrite();
+        auto d = inv_diag_K.ReadWrite();
         mfem::forall(m_num_v, [=] MFEM_HOST_DEVICE(int j) {
             d[j] = (d[j] > 0.0) ? 1.0 / d[j] : 0.0;
         });
     }
-    m_C_squared->Mult(m_diag_K, m_inv_schur_diag);
+    m_C_squared->Mult(inv_diag_K, m_inv_schur_diag);
     {
         auto s = m_inv_schur_diag.ReadWrite();
         mfem::forall(m_inv_schur_diag.Size(), [=] MFEM_HOST_DEVICE(int i) {
@@ -135,7 +136,7 @@ void SaddlePointPreconditioner::Mult(const mfem::Vector& x, mfem::Vector& y) con
         m_constraints.GetJacobianBlock().MultTranspose(
             1.0 + 2.0 * gamma, m_work_lambda, 1.0, m_work_v);
     }
-    m_work_v_out = 0.0;
+    // B starts from zero (RigidModeCorrection::SetPreconditioner())
     m_rigid->Mult(m_work_v, m_work_v_out);
 
     CopyIntoBlock(y, 0, m_work_v_out);
@@ -150,8 +151,8 @@ void SaddlePointPreconditioner::Mult(const mfem::Vector& x, mfem::Vector& y) con
 
 std::size_t SaddlePointPreconditioner::MemoryBytes() const {
     return MatrixBytes(m_C_squared.get()) + MatrixBytes(m_C_transpose.get()) +
-           VectorBytes(m_diag_K) + VectorBytes(m_inv_schur_diag) + VectorBytes(m_work_v) +
-           VectorBytes(m_work_v_out) + VectorBytes(m_work_lambda);
+           VectorBytes(m_inv_schur_diag) + VectorBytes(m_work_v) + VectorBytes(m_work_v_out) +
+           VectorBytes(m_work_lambda);
 }
 
 } // namespace exaconstit::periodic

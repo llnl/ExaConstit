@@ -1167,13 +1167,17 @@ TEST(PeriodicCondensation, NullSpaceIdentities) {
                     // Host loop through Host* pointers (the vectors were last used on the device)
                     double keep_error = 0.0;
                     {
-                        const double* mask_h = solver.GetNonmortarMask().HostRead();
+                        // An empty mask: no non-mortar DOF on this rank
+                        const mfem::Vector& nonmortar_mask = solver.GetNonmortarMask();
+                        const double* mask_h = nonmortar_mask.Size() > 0 ? nonmortar_mask.HostRead()
+                                                                         : nullptr;
                         const double* x_h = x.HostRead();
                         const double* Zx_h = Zx.HostRead();
                         double* xs_h = xs.HostWrite();
                         for (int j = 0; j < num_v; j++) {
-                            xs_h[j] = mask_h[j] * x_h[j];
-                            if (mask_h[j] == 0.0) {
+                            const double m = mask_h ? mask_h[j] : 0.0;
+                            xs_h[j] = m * x_h[j];
+                            if (m == 0.0) {
                                 keep_error = std::max(keep_error, std::abs(Zx_h[j] - x_h[j]));
                             }
                         }
@@ -1259,12 +1263,15 @@ TEST(PeriodicCondensation, BlockJacobiBlocksAreExactOnMatchingFaces) {
                 K_e.Mult(Ze, KZe);
                 solver.ApplyZt(KZe, Ae);
                 const double* A_h = Ae.HostRead();
-                const double* mask_h = solver.GetNonmortarMask().HostRead();
+                // An empty mask: no non-mortar DOF on this rank
+                const mfem::Vector& nonmortar_mask = solver.GetNonmortarMask();
+                const double* mask_h = nonmortar_mask.Size() > 0 ? nonmortar_mask.HostRead()
+                                                                 : nullptr;
                 const double* diag_h = diag.HostRead();
                 // Entry (i, j) of the blocks: i = (n, c), j = (n, c + s) -> vector s at i
                 for (int shift = 0; shift < 3; shift++) {
                     const int i = ShiftedComponentIndex(j, n, by_vdim, 3 - shift);
-                    double exact = A_h[i] + (i == j ? mask_h[j] * diag_h[j] : 0.0);
+                    double exact = A_h[i] + (i == j && mask_h ? mask_h[j] * diag_h[j] : 0.0);
                     scale = std::max(scale, std::abs(exact));
                     worst = std::max(worst, std::abs(approx_h[shift * n + i] - exact));
                 }

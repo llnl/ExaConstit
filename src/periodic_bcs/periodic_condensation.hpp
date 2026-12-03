@@ -138,7 +138,8 @@ public:
     /// y = Z^T x
     void ApplyZt(const mfem::Vector& x, mfem::Vector& y) const;
 
-    /// 1 on this rank's non-mortar DOFs, 0 elsewhere (velocity true-DOF vector)
+    /// 1 on this rank's non-mortar DOFs, 0 elsewhere (velocity true-DOF vector); empty on a rank
+    /// without non-mortar DOFs (all 0)
     const mfem::Vector& GetNonmortarMask() const {
         return m_nonmortar_mask;
     }
@@ -158,8 +159,11 @@ public:
      * @brief Bytes held on this rank, without the condensed matrix and the rigid-mode correction
      *        (memory diagnostics)
      *
-     * Q, Y, Pi_R, the Jacobi weights, the selection E_nm, the masks, diagonals and work vectors:
-     * constraint-row sized, plus about twenty velocity-sized vectors.
+     * Q, Y, Pi_R, the Jacobi weights, the selection E_nm (constraint-row sized), and the
+     * velocity-sized vectors: the non-mortar mask (ranks with non-mortar DOFs), the five work
+     * vectors of Mult() (after its first call) and, for EA / PA, the condensed diagonal or node
+     * blocks (1 or 3) and Pi_nm Delta, the two masks of block Jacobi (both on ranks with
+     * non-mortar DOFs only) and the condensed operator's two work vectors.
      */
     std::size_t MemoryBytes() const;
 
@@ -218,8 +222,9 @@ private:
     /// L = 0, 1 for the face / edge / corner hierarchy)
     int m_series_length = 0;
 
-    /// Pi_nm Delta on the non-mortar rows of m_A_full (in place when the diagonal entries exist)
-    void AddNonmortarDiagonal();
+    /// Pi_nm Delta (nonmortar_diag: diag(K_e) on the non-mortar DOFs; empty on a rank without
+    /// them) on the non-mortar rows of m_A_full (in place when the diagonal entries exist)
+    void AddNonmortarDiagonal(const mfem::Vector& nonmortar_diag);
 
     DeferredGradient m_deferred;
 
@@ -241,8 +246,10 @@ private:
     /// EA / PA: Jacobi weights \f$V_s = Y \circ (R_s Y P_s^T)\f$, s = 0, 1, 2
     /// (constraint rows x velocity; V_1, V_2 for block Jacobi only)
     std::array<std::unique_ptr<mfem::HypreParMatrix>, 3> m_V;
-    /// m_keep_mask[s] at (n, c): 1 if neither (n, c) nor (n, c + s) is a non-mortar DOF
-    std::array<mfem::Vector, 3> m_keep_mask;
+    /// EA / PA block Jacobi, ranks with non-mortar DOFs: m_keep_mask[s - 1] at (n, c) is 1 if
+    /// neither (n, c) nor (n, c + s) is a non-mortar DOF, s = 1, 2 (empty otherwise: s = 0 is
+    /// 1 - mask, and without non-mortar DOFs every entry is 1)
+    std::array<mfem::Vector, 2> m_keep_mask;
     /// EA / PA block Jacobi: the node blocks of K_e (empty otherwise)
     NodeBlocks m_node_blocks;
     /// Velocity true DOFs ordered byVDIM (from the constraints)
@@ -256,17 +263,18 @@ private:
     /// EA / PA: the condensed matrix applied in factored form, Z^T K_e Z + Pi_nm Delta
     CondensedTangent m_A_operator;
 
-    /// 1 on the non-mortar DOFs, 0 elsewhere (velocity-sized)
+    /// 1 on the non-mortar DOFs, 0 elsewhere (velocity-sized); empty on a rank without non-mortar
+    /// DOFs, where the kernels use 0
     mfem::Vector m_nonmortar_mask;
-    /// Pi_nm Delta: diag(K_e) on the non-mortar DOFs, 0 elsewhere
+    /// EA / PA: Pi_nm Delta, diag(K_e) on the non-mortar DOFs, 0 elsewhere (velocity-sized); empty
+    /// on a rank without non-mortar DOFs (no term) and for full assembly (added to m_A_full)
     mfem::Vector m_nonmortar_diag;
-    /// diag(K_e) (velocity-sized)
-    mfem::Vector m_diag_K;
     /// Reduction workspace of AddNonmortarDiagonal()
     mfem::Array<int> m_count_work;
-    /// Work: the blocks of the residual and of the solution, d_p, the condensed right-hand side
-    /// and solution w (velocity- or multiplier-sized, as their names say)
-    mutable mfem::Vector m_r_v, m_r_lambda, m_d_v, m_d_lambda, m_d_p, m_work, m_rhs, m_w;
+    /// Work of Mult(), sized at its first call: the blocks of the residual, d_lambda, d_p, the
+    /// condensed right-hand side and solution w, and m_work (r_v - K d_p, then d_v)
+    /// (velocity- or multiplier-sized, as their names say)
+    mutable mfem::Vector m_r_v, m_r_lambda, m_d_lambda, m_d_p, m_work, m_rhs, m_w;
     mutable mfem::Vector m_work_lambda, m_work_lambda2;
 };
 

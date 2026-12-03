@@ -85,7 +85,9 @@ private:
     const mfem::Operator* m_K = nullptr;
     /// Number of velocity true DOFs (the offset of the multiplier block)
     int m_num_v = 0;
-    /// Work copies of the blocks of x and y (velocity, multipliers)
+    /// Work copies of the blocks of x and y (velocity, multipliers), sized at the first Mult():
+    /// only the saddle-point Krylov solve applies this operator, the condensed solver uses its
+    /// velocity block
     mutable mfem::Vector m_v, m_lambda, m_r_v, m_r_lambda;
 };
 

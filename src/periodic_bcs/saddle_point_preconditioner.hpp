@@ -151,11 +151,10 @@ private:
     /// K_gamma = K_e + gamma C_e^T S^-1 C_e (full assembly only; K_e itself when gamma = 0 with the
     /// deferred gradient)
     std::unique_ptr<mfem::HypreParMatrix> m_K_gamma;
-    /// 1 / diag(K_e) (velocity-sized)
-    mfem::Vector m_diag_K;
     /// 1 / S_ii (multiplier-sized)
     mfem::Vector m_inv_schur_diag;
-    /// Work vectors
+    /// Work vectors: the velocity block in and out of the velocity-block preconditioner (m_work_v
+    /// also holds 1 / diag(K_e) during SetOperator()), and S^-1 x_lambda
     mutable mfem::Vector m_work_v, m_work_v_out, m_work_lambda;
     /// Number of velocity true DOFs (the offset of the multiplier block)
     int m_num_v = 0;

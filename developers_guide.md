@@ -534,10 +534,16 @@ and the `PeriodicScaling.*` tests check the rules at test size):
   exchanges with the ranks that actually share data (`SparseExchange()`, the non-blocking
   consensus exchange of Hoefler, Siebert & Lumsdaine 2010).
 - **Ranks without a periodic face hold empty periodic objects** and do no periodic work beyond
-  the collectives they must join. Recorded exceptions: the rigid-mode correction's 13
-  velocity-sized vectors and its two reductions per Krylov iteration (theory §14.8). The
-  periodic solvers' velocity-sized work vectors are held on those ranks too (inside the memory
-  budget; whether to record them as an exception or trim them is still open).
+  the collectives they must join. Recorded exceptions: the rigid-mode correction's 18
+  velocity-sized vectors (T, A T and B A T) and its one reduction per Krylov iteration (theory
+  §14.8, the one-reduction form (14.8b)); and the work vectors of the solve that replaces
+  Newton's linear solve on every rank. `CondensedSaddlePointSolver` holds its five `Mult()`
+  vectors (sized at the first call: an object that only runs `SolveCondensed()` holds none),
+  plus for EA / PA the condensed diagonal or node blocks and the
+  condensed operator's two vectors; its non-mortar mask, `Pi_nm Delta` and block-Jacobi masks
+  are empty on a rank without non-mortar DOFs, and diag(K_e) is a setup temporary.
+  `SaddlePointPreconditioner` holds two velocity-sized work vectors, and `SaddlePointJacobian`
+  sizes its block copies at its first `Mult()` (only the saddle-point Krylov solve applies it).
 - **Setup is local** (work proportional to the rank's boundary elements and their partners), and
   scratch such as the partner copies is freed once the integrals exist. Nothing is rebuilt per
   step except at a change of the periodic BCs.
