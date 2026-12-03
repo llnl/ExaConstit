@@ -30,9 +30,19 @@
  * (MFEM_USE_SUPERLU). The factorization is the part whose time and memory grow fastest with the
  * mesh; GetSubspaceSize() reports the subspace.
  *
- * Full assembly and CPU only: A must be a HypreParMatrix, and SuperLU solves on the host. For CG
- * with periodic BCs (the condensed solve, periodic_condensation.hpp) AMGF is not needed: plain AMG
- * applies to the condensed matrix.
+ * Full assembly only: A must be a HypreParMatrix. For CG with periodic BCs (the condensed solve,
+ * periodic_condensation.hpp) AMGF is not needed: plain AMG applies to the condensed matrix.
+ *
+ * GPU rtmodel (option validation allows it only with SuperLU_DIST built with GPU support): the AMG
+ * cycle, the products with A and P and A_s = P^T A P run in hypre on the device. SuperLU_DIST takes
+ * its matrix and right-hand side on the host, so A_s is copied to the host once per Newton
+ * iteration (SuperLURowLocMatrix), and every application moves P^T r to the host and A_s^{-1} P^T r
+ * back (vectors of the subspace size; MFEM's SuperLUSolver::Mult and hypre's Mult handle the
+ * validity flags). SuperLU_DIST then runs the Schur complement updates of the factorization on
+ * the GPU; its triangular solves, which run at every application, stay on the host unless the
+ * environment sets SUPERLU_ACC_SOLVE=1. MFEM must value-initialize SuperLUSolver's solve structure
+ * (developers_guide.md), or SuperLU_DIST frees uninitialized device pointers at each
+ * refactorization.
  */
 
 namespace exaconstit::periodic {

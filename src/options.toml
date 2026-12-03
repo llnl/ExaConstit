@@ -772,10 +772,11 @@ grain_file = "grains.txt"
         # - "CHEBYSHEV" = polynomial smoother (good for problems with multiple material scales)
         # With FULL, try ILU / L1GS / CHEBYSHEV if JACOBI convergence is too slow
         # - "AMGF" = AMG with filtering, periodic BCs with periodic_formulation =
-        #   "SADDLE_POINT" only (FULL assembly, CPU, MFEM built with SuperLU_DIST): AMG
-        #   plus an exact SuperLU_DIST solve on the DOFs the periodic constraint couples
-        #   (the box surface). That direct solve is the part that grows fastest with the
-        #   mesh; the default condensed formulation does not need it.
+        #   "SADDLE_POINT" only (FULL assembly, MFEM built with SuperLU_DIST; the GPU
+        #   rtmodel also needs SuperLU_DIST built with GPU support): AMG plus an exact
+        #   SuperLU_DIST solve on the DOFs the periodic constraint couples (the box
+        #   surface). That direct solve is the part that grows fastest with the mesh; the
+        #   default condensed formulation does not need it.
         preconditioner = "JACOBI"
 
         # Periodic BCs ([Mesh] periodicity = true), SADDLE_POINT formulation with FULL

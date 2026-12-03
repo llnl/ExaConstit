@@ -123,8 +123,11 @@ cmake .. \
   -DMFEM_USE_CONDUIT=ON \  # Optional: Conduit visualization output; needs CONDUIT_DIR, HDF5_DIR
   -DMFEM_USE_ZLIB=ON \     # Optional: compressed mesh support
   -DMFEM_USE_SUPERLU=ON    # Optional: the AMGF preconditioner of periodic BCs; SuperLU_DIST
-                           # without ParMETIS works (AMGF orders with minimum degree)
+                           # without ParMETIS works (AMGF orders with minimum degree); GPU
+                           # runs need SuperLU_DIST built with TPL_ENABLE_CUDALIB (or HIPLIB)
 ```
+
+**SuperLU_DIST with GPU support**: AMGF with the `GPU` rtmodel needs the MFEM fork commit that value-initializes `SuperLUSolver`'s solve structure (`[Claude] Value-initialize SuperLUSolver's solve structure`). Without it, a GPU build of SuperLU_DIST (9.1.0 checked) frees uninitialized device pointers at every refactorization, and the next MFEM kernel launch aborts with a CUDA "invalid argument" error. ExaConstit detects a GPU build of SuperLU_DIST from `HAVE_CUDA` / `HAVE_HIP` in its `superlu_dist_config.h`; such a build also factors on the GPU in `CPU` rtmodel runs (set `SUPERLU_ACC_OFFLOAD=0` to keep it on the host). SuperLU_DIST's triangular solves, done at every AMGF application, stay on the host unless the environment sets `SUPERLU_ACC_SOLVE=1`, which moves them to the GPU as well.
 
 **Conduit**: MFEM's Conduit visualization output (`[Visualizations] conduit = true`) needs the fork commit that makes `ConduitDataCollection` compile with the fork's shared quadrature spaces and write ranks without elements (`[Claude] Build ConduitDataCollection again and let it write ranks without elements`); `74ded90191cacabfa294b974e7d69d11ea84d364` and `733857e0292c167f63702bff1c23a63d0ac7cf9e` predate it and do not compile with `MFEM_USE_CONDUIT=ON`. Conduit is optional for MFEM: without it, ExaConstit still builds, and runs skip `conduit = true` with a note.
 
@@ -261,7 +264,7 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`periodic_condensation.hpp/cpp`**: The default formulation: an exact Newton-step solve that condenses the non-mortar velocities, for any Krylov solver (theory §14.7)
 - **`rigid_mode_correction.hpp/cpp`**: Balanced coarse correction with the rigid body modes around the condensed solve's preconditioner (theory §14.8); two reductions per application. A tangent that is not positive definite on the modes throws `std::runtime_error` from `SetOperator()`, which fails the Newton step (retried by `SystemDriver::Solve()`)
 - **`condensed_mech_operator.hpp/cpp`**: The periodic residual on the constraint manifold, for the TRDOG solver, and its linear solver (theory §14.9)
-- **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
+- **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, `MFEM_USE_SUPERLU`; with the GPU rtmodel only when SuperLU_DIST has GPU support)
 - **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c)); opt-in, `[Solvers.NR] periodic_warm_start`
 - **`periodic_diagnostics.hpp/cpp`**: The opt-in periodic diagnostics (theory §15, "Implementation"): the solver's part (`PeriodicSolverDiagnostics`) and the file rows (`MakePeriodicDiagnosticRows()`)
 - **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why), small hypre matrix kernels and the byte counts of the memory report. Sums of hypre matrices use `mfem::AddLowMemory()` of the ExaConstit MFEM fork (the result of `mfem::Add()` without hypre's device workspace)

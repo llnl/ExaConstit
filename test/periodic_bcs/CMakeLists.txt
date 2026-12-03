@@ -172,6 +172,23 @@ foreach(_device ${_periodic_devices})
     endforeach()
 endforeach()
 
+# Whether MFEM's SuperLU_DIST factors on the GPU (HAVE_CUDA or HAVE_HIP in its configuration
+# header, which option validation checks in src/options/option_solvers.cpp): AMGF then also runs
+# with the GPU rtmodel
+set(EXACONSTIT_SUPERLU_GPU OFF)
+if(MFEM_USE_SUPERLU)
+    foreach(_dir ${MFEM_INCLUDE_DIRS})
+        if(EXISTS ${_dir}/superlu_dist_config.h)
+            file(STRINGS ${_dir}/superlu_dist_config.h _superlu_gpu
+                 REGEX "^#define HAVE_(CUDA|HIP)( |$)")
+            if(_superlu_gpu)
+                set(EXACONSTIT_SUPERLU_GPU ON)
+            endif()
+            break()
+        endif()
+    endforeach()
+endif()
+
 # The whole driver with periodic BCs, on 1 and 2 ranks (mechanics, then compare_avg_stress.py):
 #   periodic_voce_ea  125 Voce grains, fully periodic, 5 steps; reference checked against the
 #                     mortar_pbcs prototype to its Newton tolerance
@@ -327,13 +344,16 @@ if(Python3_Interpreter_FOUND)
     # and checks): condensed FULL + GMRES + AMG, EA + MINRES + Jacobi, PA + CG, the saddle-point
     # formulation (EA, and FULL with its K_gamma built on hypre's side), condensed block Jacobi,
     # the trust region, the partial mask with velocity_bcs, the mask change, and order 2 on the
-    # non-matching tet cube with and without B-bar (not AMGF: its SuperLU_DIST subspace solve
-    # runs on the host, and it refuses a GPU rtmodel)
+    # non-matching tet cube with and without B-bar; AMGF too when SuperLU_DIST factors on the
+    # GPU (EXACONSTIT_SUPERLU_GPU; with a host-only SuperLU_DIST it refuses the GPU rtmodel)
     if(ENABLE_CUDA OR ENABLE_HIP)
         set(_pv_gpu_decks periodic_voce_full periodic_voce_ea periodic_voce_pa_cg
                           periodic_voce_ea_saddle periodic_voce_full_saddle periodic_voce_ea_block
                           periodic_voce_full_trdog periodic_partial_full_cg periodic_mask_change
                           periodic_tet_p2 periodic_tet_p2_bbar)
+        if(EXACONSTIT_SUPERLU_GPU)
+            list(APPEND _pv_gpu_decks periodic_voce_amgf)
+        endif()
         foreach(_deck ${_pv_gpu_decks})
             set(_src_${_deck}_gpu ${_deck})
             if(DEFINED _src_${_deck})
@@ -613,10 +633,10 @@ endif()
 
 # Option checks that must refuse a periodic run with a clear message (PASS_REGULAR_EXPRESSION; the
 # runs end with MPI_Abort): CG on the saddle-point formulation (indefinite), AMGF on the condensed
-# one (nothing to filter) or with element assembly, the trust-region solver on the saddle-point
-# formulation (it runs on the condensed residual only), a BCs.velocity_bcs entry that
-# fixes a periodic component of a periodic face, and fewer velocity-gradient tables than update
-# steps.
+# one (nothing to filter), with element assembly, or with the GPU rtmodel and a host-only
+# SuperLU_DIST (GPU builds only), the trust-region solver on the saddle-point formulation (it runs
+# on the condensed residual only), a BCs.velocity_bcs entry that fixes a periodic component of a
+# periodic face, and fewer velocity-gradient tables than update steps.
 if(Python3_Interpreter_FOUND)
     set(EXACONSTIT_TEST_DATA_DIR ${CMAKE_SOURCE_DIR}/test/data)
     file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/periodic_voce_ea.toml.in _refuse_base)
@@ -651,11 +671,19 @@ if(Python3_Interpreter_FOUND)
     string(REPLACE "preconditioner = \"JACOBI\"" "preconditioner = \"AMGF\""
                    _refuse_amgf_ea "${_refuse_base}")
     set(_refuse_amgf_ea_regex "AMGF preconditioner needs .FULL. assembly")
+    string(REPLACE "rtmodel = \"CPU\"" "rtmodel = \"GPU\"" _refuse_amgf_gpu "${_refuse_cg_amgf}")
+    string(REPLACE "solver = \"CG\"" "solver = \"GMRES\"" _refuse_amgf_gpu "${_refuse_amgf_gpu}")
+    string(REPLACE "[Solvers.Krylov]" "[Solvers.Krylov]\n        periodic_formulation = \"SADDLE_POINT\""
+                   _refuse_amgf_gpu "${_refuse_amgf_gpu}")
+    set(_refuse_amgf_gpu_regex "AMGF preconditioner with the .GPU. rtmodel needs SuperLU_DIST built")
     set(_refuse_trdog_saddle_regex "trust-region \\(TRDOG\\) nonlinear solver need")
     set(_refuse_velocity_regex "which is periodic on that face")
     set(_refuse_cases cg_saddle trdog_saddle velocity vgrad_count)
     if(MFEM_USE_SUPERLU)
         list(APPEND _refuse_cases cg_amgf amgf_ea) # without SuperLU, AMGF is refused for that
+        if((ENABLE_CUDA OR ENABLE_HIP) AND NOT EXACONSTIT_SUPERLU_GPU)
+            list(APPEND _refuse_cases amgf_gpu)
+        endif()
     endif()
     foreach(_case ${_refuse_cases})
         set(_dir ${CMAKE_CURRENT_BINARY_DIR}/periodic_refuse_${_case})
