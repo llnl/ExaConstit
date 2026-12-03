@@ -133,6 +133,34 @@ bool BoundaryOptions::validate() {
     if (velocity_bcs.empty() && !is_empty(legacy_bcs.essential_ids)) {
         transform_legacy_format();
     }
+    if (is_empty(legacy_bcs.essential_ids)) {
+        // Structured format: table k of [[BCs.velocity_bcs]] and of [[BCs.velocity_gradient_bcs]]
+        // is active from update step k on, and the update steps are [BCs.time_info] cycles (step 1
+        // alone without it), as populate_bc_manager_maps() sets them. A list with fewer tables
+        // would leave a later step with no BC of that kind (a zero velocity gradient, for example)
+        // and one with more would read past the update steps, so either is refused here. (The
+        // legacy arrays are checked against BCs.update_steps in transform_legacy_format(); this
+        // check skips them since validate() also runs after that transform has filled the tables.)
+        const size_t num_steps = (time_info.cycle_dependent && !time_info.cycles.empty())
+                                     ? time_info.cycles.size()
+                                     : 1;
+        auto check_count = [num_steps](size_t num_tables, const char* name) -> bool {
+            if (num_tables == 0 || num_tables == num_steps) {
+                return true;
+            }
+            std::ostringstream err;
+            err << "Error: `BCs." << name << "` has " << num_tables << " table(s) but there are "
+                << num_steps
+                << " update step(s) (`[BCs.time_info] cycles`, or step 1 alone without it): "
+                   "give one table per update step (table k is active from cycles[k] on)";
+            WARNING_0_OPT(err.str());
+            return false;
+        };
+        if (!check_count(velocity_bcs.size(), "velocity_bcs") ||
+            !check_count(vgrad_bcs.size(), "velocity_gradient_bcs")) {
+            return false;
+        }
+    }
 
     // Populate BCManager-compatible maps
     populate_bc_manager_maps();

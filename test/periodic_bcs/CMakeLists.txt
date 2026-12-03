@@ -474,8 +474,9 @@ endif()
 # Option checks that must refuse a periodic run with a clear message (PASS_REGULAR_EXPRESSION; the
 # runs end with MPI_Abort): CG on the saddle-point formulation (indefinite), AMGF on the condensed
 # one (nothing to filter) or with element assembly, the trust-region solver on the saddle-point
-# formulation (it runs on the condensed residual only), and a BCs.velocity_bcs entry that
-# fixes a periodic component of a periodic face.
+# formulation (it runs on the condensed residual only), a BCs.velocity_bcs entry that
+# fixes a periodic component of a periodic face, and fewer velocity-gradient tables than update
+# steps.
 if(Python3_Interpreter_FOUND)
     set(EXACONSTIT_TEST_DATA_DIR ${CMAKE_SOURCE_DIR}/test/data)
     file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/periodic_voce_ea.toml.in _refuse_base)
@@ -500,6 +501,11 @@ if(Python3_Interpreter_FOUND)
     string(REPLACE "essential_ids = [1, 2, 3, 4, 5, 6]\n        essential_comps = [7, 7, 7, 7, 7, 7]"
                    "essential_ids = [2, 3, 4, 5, 6]\n        essential_comps = [7, 7, 7, 7, 7]"
                    _refuse_velocity "${_refuse_velocity}")
+    # (two update steps but one velocity-gradient table: L-bar would silently drop to zero at
+    # step 3, so the BC input check refuses it)
+    string(REPLACE "cycles = [1]" "cycles = [1, 3]" _refuse_vgrad_count "${_refuse_base}")
+    set(_refuse_vgrad_count_regex
+        "velocity_gradient_bcs. has 1 table\\(s\\) but there are 2 update step\\(s\\)")
     set(_refuse_cg_saddle_regex "saddle-point system is indefinite")
     set(_refuse_cg_amgf_regex "AMGF preconditions the periodic saddle-point system")
     string(REPLACE "preconditioner = \"JACOBI\"" "preconditioner = \"AMGF\""
@@ -507,7 +513,7 @@ if(Python3_Interpreter_FOUND)
     set(_refuse_amgf_ea_regex "AMGF preconditioner needs .FULL. assembly")
     set(_refuse_trdog_saddle_regex "trust-region \\(TRDOG\\) nonlinear solver need")
     set(_refuse_velocity_regex "which is periodic on that face")
-    set(_refuse_cases cg_saddle trdog_saddle velocity)
+    set(_refuse_cases cg_saddle trdog_saddle velocity vgrad_count)
     if(MFEM_USE_SUPERLU)
         list(APPEND _refuse_cases cg_amgf amgf_ea) # without SuperLU, AMGF is refused for that
     endif()

@@ -277,7 +277,7 @@ gradient, for example `velocity_gradient = [[0.0, 0.001, 0.0], [0.0, 0.0, 0.0], 
 **A strain-rate history.** Give one `[[BCs.velocity_gradient_bcs]]` table per entry of
 `[BCs.time_info] cycles`: table k is active from cycle `cycles[k]` on, so L̄ is piecewise
 constant (any 3×3, shear and spin included), and each change starts with a warm start. Give
-exactly one table per entry: a step without a table runs with L̄ = 0, without a warning. For
+exactly one table per entry: any other number of tables is an input error. For
 example, extension along z for cycles 1 and 2, then shear:
 
 ```toml
