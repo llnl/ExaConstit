@@ -2863,27 +2863,34 @@ a *linear* $K$ this projection is the exact step (Newton then has nothing left t
 For a *nonlinear* $K$ it is a first-order predictor built on the previous step's tangent,
 and how much it helps depends on how well that tangent describes the new load.
 
-**When ExaConstit runs it.** `SystemDriver::SolveInit` runs at every step on which the
-boundary conditions change, step 1 (from rest) included; when such a step fails to converge
-and is retried at a smaller $\Delta t$, the warm start is repeated at the retry's $\Delta t$
-(it depends on $\Delta t$) before Newton starts again.
+**When ExaConstit runs it.** Only with `[Solvers.NR] periodic_warm_start = true`. By default
+(`false`) a step on which the boundary conditions change starts cold: from the previous
+converged velocity with the new corner values (and `velocity_bcs` values) and the previous
+multipliers, and `SystemDriver::SolveInit` does nothing for a periodic run. With the option on,
+`SolveInit` runs the warm start at every step on which the boundary conditions change, step 1
+(from rest) included. If that step fails to converge (or its linear solve fails, as in the
+rigid-mode check of §14.8), it is first retried once at the same $\Delta t$ with a cold start
+(the multipliers from before the warm start); if that fails too, it is retried at a smaller
+$\Delta t$ as any failed step, with the warm start repeated at the retry's $\Delta t$ (it
+depends on $\Delta t$). The log says which start converged (`Periodic warm start step
+converged: ...`).
 
 **Measured effect.** Five decks with the same three-change load path (changes at steps 1, 4
 and 7: tension along $z$, $xy$ shear, compression along $z$), each run with the warm start and
-with it switched off (a cold start: the previous converged velocity with the new corner
-values and the previous multipliers; a temporary switch in a scratch build, not an option of
-ExaConstit). Newton iterations at the change steps, summed over all attempts of the step:
+with it switched off (a cold start, as above; measured with a temporary switch in a scratch
+build, before the option and the cold-start retry existed). Newton iterations at the change steps, summed over all attempts of the step:
 
 | deck | step 1 warm / cold | step 4 warm / cold | step 7 warm / cold |
 |---|---|---|---|
 | $5^3$ RVE, 125 Voce grains, EA, MINRES, condensed | 4 / 17 | 4 / 5 | 8, diverged; retried at $\Delta t/4$: 4, then 3 sub-steps of 3 / 6 |
-| the same, FULL assembly, CG + AMG, condensed | 4 / 17 | 4 / 5 | diverged; run aborted at iteration 18 / 6 |
+| the same, FULL assembly, CG + AMG, condensed | 4 / 17 | 4 / 5 | diverged; run aborted at iteration 18$^\dagger$ / 6 |
 | the same, saddle point, GMRES | 4 / 17 | 4 / 5 | 25, diverged; retried at $\Delta t/4$: 4, then 3 sub-steps of 3 / 6 |
 | $20^3$ polycrystal, 1000 grains, 4 ranks | 9 / **6** | 5 / 6 | 10 / **7** |
 | $5^3$ RVE with at most 3 Newton iterations, automatic $\Delta t$ | 6 in 2 attempts / 12 in 4 attempts | 2 / 6 in 2 attempts$^*$ | 2 / 3$^*$ |
 
 $^*$ After step 1 the two runs of the last deck have different $\Delta t$ histories, so these
-two columns do not compare like with like.
+two columns do not compare like with like. $^\dagger$ Fixed since: the failure now fails the
+step, and the cold-start retry converges it.
 
 So the warm start saved most at step 1 on the small RVEs (4 instead of 17 iterations) and
 one iteration at the tension-to-shear change, but the cold start needed *fewer* iterations on
@@ -2896,13 +2903,15 @@ could start. The cold start took 6 iterations there, without a retry. Where the 
 take the same steps their final average stresses agree to about 8 digits; where a retry
 changed the step sequence they differ by 1–2 % (path-dependent plasticity).
 
-For users: the warm start is not a guaranteed saving. Expect it to help most on the first
-step and at changes that continue the deformation, and to be able to overshoot at a load
-reversal of a plastically deforming RVE, where the previous step's tangent no longer
-describes the response. Every time-step type retries a failed step at a smaller $\Delta t$
-(the `[Time]` options), so a failed first attempt normally costs iterations, not the run; the
-abort in the FULL-assembly case is a robustness defect of the rigid-mode correction (open
-item), not an intended outcome. Supporting
+Hence the default. The warm start is not a reliable saving: it saved iterations on the small
+RVEs at the first step and at a change that continues the deformation, but it needed more on
+the 1000-grain polycrystal, the case closest to production use, and it overshot at the load
+reversal of every $5^3$ deck, where the previous step's tangent no longer describes the
+response. So it is opt-in, for runs where it is measured to help (e.g. many steps from rest on
+a small RVE), and a failed warm start costs one cold-start attempt at the same $\Delta t$ before
+any $\Delta t$ cut. The FULL-assembly abort was a defect of the rigid-mode correction's
+positive-definiteness check, which stopped the run instead of failing the step; it now fails
+the step (§14.8). Supporting
 all of this is a reference-frame discipline: any post-processing or visualization that
 warps the mesh nodes must restore the reference configuration afterward, or the affine
 field $u_{\text{lin}}=(\bar F-I)X$ gets re-applied to already-displaced coordinates and
@@ -3380,10 +3389,17 @@ inverted by LU. The application uses $T^TA = (AT)^T$: with a non-symmetric tange
 the saddle point) $M$ is still a valid preconditioner, but no longer exact on
 $\operatorname{span}T$.
 
-**The application, with one reduction.** Applied as written, (14.8a) needs two global reductions
-per application: $c = E^{-1}T^Tr$ with $E = T^TAT$, then $z = B(r - ATc)$, then
-$(AT)^Tz$, which depends on $z$. Every preconditioner the correction wraps is linear and does not
-change between two setups (Jacobi and block Jacobi; BoomerAMG, a fixed V-cycle; ILU,
+**The application.** At every setup (every Newton iteration, from the current tangent) $AT$ is
+computed and stored ($k$ products with $A$) and $E = T^TAT$ is formed with one global reduction of
+$k^2$ values. An application of (14.8a) then takes four steps: $c = E^{-1}T^Tr$, the rigid part
+of the error of $r$; $r_1 = r - (AT)\,c$; $z = Br_1$; and $Mr = z - T\,E^{-1}(AT)^Tz + T\,c$,
+the rigid part of $z$ replaced by the exact one. That is one application of $B$, two dot kernels
+(over $T$ and over $AT$), two update kernels, and two global reductions of $k\le 6$ values each:
+$(AT)^Tz$ needs $z$, so the second reduction cannot join the first. The correction holds $2k+1$
+velocity-sized vectors ($T$, $AT$ and the work vector $r_1$). This is the default form.
+
+**The one-reduction form (build option).** Every preconditioner the correction wraps is linear and
+does not change between two setups (Jacobi and block Jacobi; BoomerAMG, a fixed V-cycle; ILU,
 $\ell_1$-Gauss–Seidel, $\ell_1$-Jacobi and Chebyshev from hypre; AMGF, a fixed product of an AMG
 cycle and an exact subspace solve), so $B(r - ATc) = Br - (BAT)\,c$, and with
 $G = (AT)^T B\,(AT)$
@@ -3393,23 +3409,35 @@ d = E^{-1}\big((AT)^Tz_0 - G\,c\big) .
 \tag{14.8b}
 $$
 This is the same $M$ (only round-off differs): $(AT)^Tz = (AT)^Tz_0 - Gc$. $T^Tr$ and
-$(AT)^Tz_0$ need nothing from each other, so both are one fused reduction kernel and one global
-reduction of $2k\le 12$ values. At every setup (every Newton iteration, from the current
-tangent) $AT$ and $BAT$ are computed and stored, $k$ products with $A$ and $k$ applications of
-$B$ (with AMG, its setup runs at the first of them), and $E$ and $G$ are formed with one
-reduction of $2k^2$ values. An application then costs one application of $B$, one dot kernel
-over $T$ and $AT$, one update kernel over $BAT$ and $T$, and one global reduction; no extra
-product with $A$ and no work vector. A preconditioner that is not linear or changes between
-setups (a Krylov inner solve, say) would need the two-reduction form; none is offered.
+$(AT)^Tz_0$ need nothing from each other, so their local dot products are summed over the ranks
+together: one global reduction of $2k\le 12$ values per application instead of two of $k$. The
+price is at setup: $BAT$ is computed and stored ($k$ more applications of $B$ per Newton
+iteration; with AMG its setup moves there) and $G$ is reduced together with $E$; the work vector
+gives way to the $k$ columns of $BAT$, so the correction holds $3k$ vectors. The local work of an
+application does not shrink: both forms pass over $2k$ stored columns for the dots and $2k$ for
+the updates.
 
-**Cost at scale.** The one reduction comes on top of the two or three of CG per iteration, and
-the $3k$ stored velocity-sized vectors ($T$, $AT$, $BAT$) sit on every rank, also on ranks
-without periodic boundary (about $18\times 8$ bytes per velocity DOF, 1–2 % of an EA run's
-memory). These are the recorded exceptions to ExaConstit's memory and communication rules for
-periodic code (`developers_guide.md`, Periodic Boundary Conditions). The two-reduction form
-held $2k+1$ vectors ($T$, $AT$ and a work vector); the one-reduction form trades $k - 1$ more
-vectors and $k$ applications of $B$ per Newton iteration for one reduction less per Krylov
-iteration.
+ExaConstit builds the two-reduction form unless CMake is given
+`-DEXACONSTIT_RIGID_MODE_ONE_REDUCTION=ON` (default `OFF`). Both forms give the same Krylov
+iterations up to round-off. On a single workstation the one-reduction form did not measurably
+change the time per Krylov iteration (a reduction is cheap there), and with FULL assembly and AMG
+its six extra V-cycles per Newton iteration made short runs slower. It may pay off
+where a global reduction is expensive relative to $k$ applications of $B$ per Newton iteration:
+many ranks, many Krylov iterations per Newton iteration, and a cheap $B$ (Jacobi, block Jacobi).
+The option exists to measure that on a large machine; it is removed again if it does not pay.
+
+**Cost at scale.** The reductions come on top of the two or three of CG per iteration, and the
+stored velocity-sized vectors ($2k+1$, or $3k$ with the build option) sit on every rank, also on
+ranks without periodic boundary (about $13\times 8$ bytes per velocity DOF, or $18\times 8$;
+1–2 % of an EA run's memory). These are the recorded exceptions to ExaConstit's memory and
+communication rules for periodic code (`developers_guide.md`, Periodic Boundary Conditions).
+
+**A tangent that is not positive definite.** $E$ has positive diagonal entries whenever $A$ is
+positive definite on the modes. A diverging Newton iterate (seen at a load reversal of a
+plastically deforming RVE, §13.4) can make the tangent indefinite; the setup then finds a
+diagonal entry $\le 0$ and fails the linear solve with an exception, the same on every rank
+($E$ is reduced). The Newton step counts as failed, and the step is retried as any failed step
+(a cold start first if it was warm-started, then a smaller $\Delta t$; §13.4).
 
 **Saddle-point formulation.** The velocity-block preconditioner of §14.2 is wrapped the same way,
 with $A = K_\gamma$ and the modes on all non-essential velocity DOFs. Translations satisfy the

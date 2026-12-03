@@ -259,10 +259,10 @@ The `src/` directory contains the core ExaConstit implementation organized into 
 - **`mortar_assembly.hpp/cpp`**, **`periodic_constraints.hpp/cpp`**: The constraint C v = g as a HypreParMatrix, corner pins, F_bar
 - **`constrained_mech_operator.hpp/cpp`**, **`saddle_point_preconditioner.hpp/cpp`**: The [v; lambda] residual, its Jacobian and the saddle-point preconditioner (GMRES / MINRES)
 - **`periodic_condensation.hpp/cpp`**: The default formulation: an exact Newton-step solve that condenses the non-mortar velocities, for any Krylov solver (theory §14.7)
-- **`rigid_mode_correction.hpp/cpp`**: Balanced coarse correction with the rigid body modes around the condensed solve's preconditioner (theory §14.8)
+- **`rigid_mode_correction.hpp/cpp`**: Balanced coarse correction with the rigid body modes around the condensed solve's preconditioner (theory §14.8); two reductions per application, one with the `EXACONSTIT_RIGID_MODE_ONE_REDUCTION` build option. A tangent that is not positive definite on the modes throws `std::runtime_error` from `SetOperator()`, which fails the Newton step (retried by `SystemDriver::Solve()`)
 - **`condensed_mech_operator.hpp/cpp`**: The periodic residual on the constraint manifold, for the TRDOG solver, and its linear solver (theory §14.9)
 - **`periodic_amgf.hpp/cpp`**: AMG with filtering for the saddle-point path (FULL assembly, CPU, `MFEM_USE_SUPERLU`)
-- **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c))
+- **`periodic_warm_start.hpp/cpp`**: The warm start at a BC change (theory (13.2c)); opt-in, `[Solvers.NR] periodic_warm_start`
 - **`periodic_diagnostics.hpp/cpp`**: The opt-in periodic diagnostics (theory §15, "Implementation"): the solver's part (`PeriodicSolverDiagnostics`) and the file rows (`MakePeriodicDiagnosticRows()`)
 - **`block_vector_utils.hpp/cpp`**, **`hypre_matrix_utils.hpp`**: Block copies of [v; lambda] (no views; see the file for why), small hypre matrix kernels and the byte counts of the memory report. Sums of hypre matrices use `mfem::AddLowMemory()` of the ExaConstit MFEM fork (the result of `mfem::Add()` without hypre's device workspace)
 
@@ -503,7 +503,11 @@ and one multiplier per constraint row.
 
 **Per step**: `Solve()` sets g = C (Lbar F_bar X) from the exact F_bar of the corners
 (`PeriodicRightHandSide()`), then runs Newton on [v; lambda]. A step that changes the BCs
-starts with `SolveInit()`, which calls `SolvePeriodicWarmStart()`. A new `[[BCs.periodic_bcs]]`
+starts cold by default (`SolveInit()` returns at once). With `[Solvers.NR] periodic_warm_start =
+true` it starts with `SolveInit()`, which calls `SolvePeriodicWarmStart()`; if that attempt fails,
+`Solve()` retries the step once at the same dt with a cold start (`RestartCycle()`, the step's
+boundary values, `m_lambda_before_corrector`) before the dt-cut retries, and prints which start
+converged. A new `[[BCs.periodic_bcs]]`
 entry or new `velocity_bcs` DOFs go through `UpdatePeriodicBCs()`, which re-assembles C from
 the kept integrals and carries lambda over to the rows that remain. In a performance run (see
 [Memory Report](#memory-report)), `AddPeriodicMemoryLines()` adds the periodic objects to the
@@ -551,9 +555,10 @@ and the `PeriodicScaling.*` tests check the rules at test size):
   exchanges with the ranks that actually share data (`SparseExchange()`, the non-blocking
   consensus exchange of Hoefler, Siebert & Lumsdaine 2010).
 - **Ranks without a periodic face hold empty periodic objects** and do no periodic work beyond
-  the collectives they must join. Recorded exceptions: the rigid-mode correction's 18
-  velocity-sized vectors (T, A T and B A T) and its one reduction per Krylov iteration (theory
-  §14.8, the one-reduction form (14.8b)); and the work vectors of the solve that replaces
+  the collectives they must join. Recorded exceptions: the rigid-mode correction's 13
+  velocity-sized vectors (T, A T and a work vector; 18 with T, A T and B A T in the
+  `EXACONSTIT_RIGID_MODE_ONE_REDUCTION` build) and its two reductions per Krylov iteration (one
+  with that build; theory §14.8); and the work vectors of the solve that replaces
   Newton's linear solve on every rank. `CondensedSaddlePointSolver` holds its five `Mult()`
   vectors (sized at the first call: an object that only runs `SolveCondensed()` holds none),
   plus for EA / PA the condensed diagonal or node blocks and the
@@ -841,7 +846,22 @@ max_iter = 25
 
 # Register the extensive (non-CI) tests, including all microstructure tests
 -DEXACONSTIT_ENABLE_EXTENSIVE_TESTS=ON
+
+# Periodic BCs: the rigid-mode correction in its one-reduction form (theory manual §14.8,
+# (14.8b)): one MPI_Allreduce per Krylov iteration instead of two, for k = 6 more applications of
+# the preconditioner per Newton iteration and 5 more velocity-sized vectors. Default OFF (the
+# two-reduction form). For A/B tests at scale; it is removed if it does not pay off there.
+-DEXACONSTIT_RIGID_MODE_ONE_REDUCTION=ON
 ```
+
+`EXACONSTIT_RIGID_MODE_ONE_REDUCTION` becomes the compile definition of the same name (on
+`exaconstit_static`, so the tests see it too). Its code is the `#ifdef` blocks in
+`src/periodic_bcs/rigid_mode_correction.cpp` (`SetupOneReduction()` and the second `Mult()`) plus
+the members `m_BAT` and `m_G`, which exist in every build (empty in the default one) so the class
+layout does not depend on the option. Removing the option means deleting those blocks and
+members, the option in `cmake/ExaConstitOptions.cmake` and its define in `src/CMakeLists.txt`.
+`RigidModeCorrection.ApplicationIsTheBalancedForm` checks either form against (14.8a); run
+`ctest -R periodic` in a build with the option on after changing the correction.
 
 ### Running Tests
 ```bash

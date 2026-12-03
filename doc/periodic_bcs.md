@@ -273,7 +273,8 @@ gradient, for example `velocity_gradient = [[0.0, 0.001, 0.0], [0.0, 0.0, 0.0], 
 
 **A strain-rate history.** Give one `[[BCs.velocity_gradient_bcs]]` table per entry of
 `[BCs.time_info] cycles`: table k is active from cycle `cycles[k]` on, so L̄ is piecewise
-constant (any 3×3, shear and spin included), and each change starts with a warm start. Give
+constant (any 3×3, shear and spin included), and each change starts a new Newton solve (cold by
+default, see [Nonlinear solvers and failed steps](#nonlinear-solvers-and-failed-steps)). Give
 exactly one table per entry: any other number of tables is an input error. For
 example, extension along z for cycles 1 and 2, then shear:
 
@@ -309,8 +310,9 @@ Give one `[[BCs.periodic_bcs]]` table for the whole run, or one table per entry 
 `[BCs.time_info] cycles`: table k is active from cycle `cycles[k]` on (these become
 `BCs.update_steps`, as for every other ExaConstit BC). At a change the
 constraint is re-assembled from the integrals computed at setup (no new search or integration),
-the multipliers of the ties that remain are kept, and the step starts from a warm start through
-the previous tangent (theory §12.4, §13.4). Any other number of tables is an error. The test
+the multipliers of the ties that remain are kept, and the step starts cold or, with
+`periodic_warm_start = true`, from a warm start through the previous tangent (theory §12.4,
+§13.4). Any other number of tables is an error. The test
 deck `periodic_mask_change.toml.in` goes from fully periodic to periodic in x and y.
 
 ### `[Mesh]` options
@@ -373,9 +375,14 @@ by `JACOBI` with a warning):
   against rigid motion only by its pinned corners, so the six rigid body modes are nearly free
   and point-wise preconditioners (Jacobi) cannot represent them; AMG does only approximately.
   Both formulations wrap the chosen preconditioner in a coarse correction that solves exactly for
-  the rigid part of every residual. It costs one global reduction of at most 12 numbers per
-  Krylov iteration, 18 velocity-sized vectors per rank, and six more applications of the
-  preconditioner per Newton iteration. For a symmetric positive definite
+  the rigid part of every residual. It costs two global reductions of at most 6 numbers per
+  Krylov iteration and 13 velocity-sized vectors per rank. ExaConstit built with
+  `-DEXACONSTIT_RIGID_MODE_ONE_REDUCTION=ON` (CMake, default `OFF`) applies the same correction
+  with one reduction of at most 12 numbers per Krylov iteration instead, at the cost of 18
+  vectors per rank and six more applications of the preconditioner per Newton iteration (with
+  AMG, six more V-cycles). That can only pay off where a global reduction is slow compared with
+  those extra applications (many ranks, many Krylov iterations per Newton iteration, a cheap
+  preconditioner); on a single workstation it did not (theory §14.8). For a symmetric positive definite
   system and preconditioner (the condensed formulation) it does not increase the effective
   condition number (Tang et al. 2009).
 - **`periodic_augmentation`** (default `3.0`; `"SADDLE_POINT"` with `FULL` only). The
@@ -406,11 +413,26 @@ by `JACOBI` with a warning):
   It runs on the residual with the constraint eliminated, which is a force residual as without
   periodic BCs, so its trust region does not depend on the length unit (theory §14.9). As
   without periodic BCs, `adaptive_rel_tol` is ignored with a warning.
+- **`periodic_warm_start`** (`[Solvers.NR]`, default `false`; theory §13.4). How a step where
+  the boundary conditions change (step 1 included) starts. By default it starts cold: from the
+  last converged velocities with the new corner values and the last multipliers. With `true` it
+  starts from a warm start, a predictor through the previous step's tangent. In the measurements
+  of theory §13.4 the warm start saved Newton iterations on a small RVE at step 1 (4 instead of
+  17) but needed more on a 1000-grain polycrystal, and it diverged at a load reversal (tension
+  to compression) on every small-RVE deck, so it is off unless a run is measured to gain from
+  it. If a warm-started step fails, it is retried once at the same dt with a cold start before
+  any dt cut. The log then shows `Periodic warm start: the step did not converge; retrying it at
+  the same dt with a cold start`, and every warm-started step that converges prints `Periodic
+  warm start step converged:` followed by `warm start`, `cold-start retry at the same dt` or
+  `warm start at a smaller dt`.
 - **Failed steps** are retried with a smaller dt exactly as without periodic BCs (see `[Time]`
   in `src/options.toml`): `[Time.Auto]` continues from the smaller dt, fixed and custom steps
   finish the step in sub-steps. Every attempt starts from the last converged velocities and the
-  multipliers of the start of the step; on a step where the boundary conditions change, the warm
-  start is repeated at the smaller dt. F̄ follows the steps actually taken.
+  multipliers of the start of the step; with `periodic_warm_start = true`, on a step where the
+  boundary conditions change, the warm start is repeated at the smaller dt. F̄ follows the steps
+  actually taken. A linear solve that fails because the tangent is not positive definite on the
+  rigid body modes (a diverging Newton iterate, see the rigid-mode correction above) fails the
+  step the same way, with the message `RigidModeCorrection: coarse mode ... <= 0`.
 - The monotonic z-loading BC (`BCs.expt_mono_def_flag`) cannot be combined with periodic BCs.
 
 ## Higher order, tetrahedra and B-bar
@@ -458,8 +480,9 @@ ranks on the CPU and on 2 ranks on a GPU (the restart tests listed in `restart.m
 - The periodic setup (finding the box, pairing the faces, assembling C) runs once on the host;
   every per-iteration operation (C v, Cᵀ λ, the right-hand side, the condensation, the
   preconditioners, the rigid-mode correction) runs on the device.
-- The rigid-mode correction adds one small host synchronization per Krylov iteration: it copies
-  at most 12 numbers from the device and sums them over the ranks (`MPI_Allreduce`).
+- The rigid-mode correction adds two small host synchronizations per Krylov iteration: each
+  copies at most 6 numbers from the device and sums them over the ranks (`MPI_Allreduce`); one
+  of at most 12 numbers with the `EXACONSTIT_RIGID_MODE_ONE_REDUCTION` build.
 - `EA` and `PA` with `"CONDENSED"` and `JACOBI` or `BLOCK_JACOBI` is the GPU path without a
   global matrix.
 - `FULL` needs hypre built for CUDA or HIP (validation refuses it otherwise). With `FULL` the
@@ -520,7 +543,10 @@ Newton iteration  4 : ||r|| = 4.73706e-07, ||r||/||r_0|| = 1.90318e-05
 ```
 
 The first step starts from a warm start (it changes the boundary conditions, from none to
-these); the five steps converge in 4, 4, 3, 2 and 2 Newton iterations. The results are in
+these; the regression decks set `periodic_warm_start = true`, see [Nonlinear solvers and failed
+steps](#nonlinear-solvers-and-failed-steps)); the five steps converge in 4, 4, 3, 2 and 2 Newton
+iterations. Without the option the first step starts cold and needs more Newton iterations
+(17 on this deck's load path in theory §13.4); the answer agrees to the Newton tolerance. The results are in
 `results/periodic_voce_ea/`: `avg_stress_global.txt` (Cauchy stress, Voigt order xx yy zz yz xz
 xy) and the four `periodic_*_global.txt` files of the periodic diagnostics. In
 `periodic_macro_F_global.txt`, after step 1, F11 = F22 = 0.9995 and F33 = 1.001 = 1 + dt L̄₃₃,
@@ -686,10 +712,10 @@ up to 8 ranks, 2 on a GPU):
 - The constraint, its integrals and the multipliers are proportional to the rank's share of the
   boundary (a rank without a periodic face holds none). The operator's work vectors, the
   condensed solver's (5 to 10) or the saddle-point preconditioner's (2) work vectors and the
-  rigid-mode correction (18 velocity-sized vectors) are proportional to the rank's velocity DOFs,
+  rigid-mode correction (13 velocity-sized vectors, 18 with the one-reduction build) are proportional to the rank's velocity DOFs,
   on every rank, including ranks without a periodic face; the condensation's non-mortar masks
   and diagonal exist only on ranks with non-mortar DOFs.
-- The rigid-mode correction's reduction per Krylov iteration is a larger share of a cheap
+- The rigid-mode correction's reductions per Krylov iteration are a larger share of a cheap
   EA + Jacobi iteration than of an AMG iteration; how they behave on a large machine has not been
   measured.
 
