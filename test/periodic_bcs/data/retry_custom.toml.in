@@ -6,7 +6,7 @@
 # steps later, after the sub-steps. The same deck with the sub-steps written out in the schedule
 # (and the changes moved to the matching cycles) must give the same average stress at every
 # step, with periodic BCs and with the velocity gradient prescribed on every face. Written by
-# CMake: the periodicity, the Newton iteration limit, the schedule (dt.txt) and the change cycles.
+# CMake: the periodicity (with the periodic warm start), the Newton iteration limit, the schedule (dt.txt) and the change cycles.
 Version = "0.9.0"
 basename = "retry_custom"
 
@@ -77,6 +77,7 @@ basename = "retry_custom"
     assembly = "EA"
     rtmodel = "CPU"
     [Solvers.NR]
+        @_rc_warm_start@
         iter = @_rc_newton_iter@
         rel_tol = 5e-5
         abs_tol = 5e-10

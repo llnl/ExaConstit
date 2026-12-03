@@ -142,6 +142,11 @@ private:
     mutable mfem::Vector m_lambda_before_corrector;
     ///@}
 
+    /// [Solvers.NR] periodic_warm_start: periodic runs start a boundary condition change step
+    /// from the warm start (SolveInit()); off (default), they start cold and SolveInit() does
+    /// nothing
+    bool m_periodic_warm_start = false;
+
     /// SolveInit() ran for the step about to be solved (a boundary condition change step): a
     /// retry of that step repeats the corrector at the smaller dt
     mutable bool m_corrector_step = false;
@@ -360,7 +365,10 @@ public:
      * on a boundary condition change step, after repeating the SolveInit() corrector at the
      * smaller dt. [Time.Auto] carries on from the smaller dt; fixed and custom steps finish the
      * user's step in sub-steps of that size (one driver iteration each) and then return to the
-     * schedule.
+     * schedule. A periodic boundary condition change step that started from the warm start
+     * ([Solvers.NR] periodic_warm_start = true) is first retried once at the same dt with a cold
+     * start (the last converged velocity with this step's boundary values and the multipliers
+     * from before the warm start); the log says which start converged.
      *
      * The function handles both standard Newton-Raphson and line search variants
      * depending on the solver type configured during initialization. Line search
@@ -415,6 +423,10 @@ public:
      * - Provides smooth transition from previous solution state
      * - Particularly important for large deformation problems
      * - Improves convergence rates for subsequent Newton iterations
+     *
+     * **Periodic BCs:** the warm start of theory manual §13.4 (SolvePeriodicWarmStart()), only
+     * with [Solvers.NR] periodic_warm_start = true; otherwise this function returns at once and
+     * the step starts cold.
      *
      * **Usage Context:**
      * Called automatically when BCManager detects boundary condition changes

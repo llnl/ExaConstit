@@ -59,6 +59,9 @@ basename = "periodic_tet_p2"
     assembly = "FULL"
     rtmodel = "CPU"
     [Solvers.NR]
+        # Made with the warm start at the BC changes (theory manual §13.4; off by default,
+        # the _cold decks of test/periodic_bcs/CMakeLists.txt run the default)
+        periodic_warm_start = true
         iter = 25
         rel_tol = 5e-5
         abs_tol = 5e-10

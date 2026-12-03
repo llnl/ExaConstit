@@ -630,7 +630,9 @@ grain_file = "grains.txt"
     # A step that fails to converge is retried with dt * dt_scale, up to 4 times
     # Every retry (all three time-step types) restarts from the last converged solution with
     # this step's boundary values; on a step where the boundary conditions change
-    # (BCs.update_steps) it also repeats the initial-guess corrector at the smaller dt
+    # (BCs.update_steps) it also repeats the initial-guess corrector at the smaller dt (periodic
+    # BCs: only with [Solvers.NR] periodic_warm_start = true, after one cold-start retry at the
+    # same dt)
     [Time.Auto]
         # Starting time step size
         # Smaller = more accurate but slower
@@ -839,6 +841,18 @@ grain_file = "grains.txt"
         # - 2 = also print detailed information about each trust-region step
         #       (only used by "TRDOG", same as 1 for the other solvers)
         print_info = 1
+
+        # Periodic BCs only ([Mesh] periodicity = true; an error otherwise): how a step where the
+        # boundary conditions change (BCs.update_steps, step 1 included) starts its Newton solve.
+        # - false (default) = cold start: the last converged velocity with the new corner values
+        #   and the last Lagrange multipliers
+        # - true = warm start: a predictor through the previous step's tangent (theory manual
+        #   doc/periodic_bcs_theory.md section 13.4). It saved Newton iterations on small RVEs at
+        #   step 1 but needed more on a 1000-grain polycrystal, and it can overshoot at a load
+        #   reversal. If a warm-started step fails, it is first retried once at the same dt with
+        #   a cold start, then with dt scaled down as any failed step; the log says which start
+        #   converged.
+        # periodic_warm_start = false
 
         # ===== Trust-Region Settings (Optional) =====
         # Only used when nl_solver = "TRDOG". Any value left out (or the whole table)

@@ -175,6 +175,10 @@ NonlinearSolverOptions NonlinearSolverOptions::from_toml(const toml::value& toml
         options.print_info = toml::find<int>(toml_input, "print_info");
     }
 
+    if (toml_input.contains("periodic_warm_start")) {
+        options.periodic_warm_start = toml::find<bool>(toml_input, "periodic_warm_start");
+    }
+
     // Parse the optional trust-region sub-table when using the dogleg solver.
     // We always parse the table if present (regardless of nl_solver) so that
     // options validation can flag inconsistent configurations later.

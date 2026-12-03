@@ -916,22 +916,27 @@ if(ENABLE_AXOM)
     #   saddle_ea   the periodic case with the saddle-point formulation (the multipliers are
     #               Newton unknowns), GMRES and element assembly
     #   trdog_pa    the trust-region dogleg on the condensed residual (the multipliers are
-    #               recovered, and the restored ones feed the warm start at the change) and
-    #               partial assembly
+    #               recovered, and the restored ones feed the warm start at the change:
+    #               periodic_warm_start = true) and partial assembly
+    #   warm        the periodic case with the warm start at the change (periodic_warm_start)
     #   amgf        the saddle-point formulation with AMGF (MFEM with SuperLU_DIST): the subspace
     #               ordering is computed afresh every step, so a restart continues bitwise
-    #   retry       a step retried and finished in sub-steps at a boundary condition change;
-    #               restarts from the checkpoints before it and right after its sub-steps
+    #   retry       a step retried and finished in sub-steps at a boundary condition change
+    #               (warm-started, as the case's schedule expects: its cold retry at the same dt
+    #               fails too); restarts from the checkpoints before it and right after its
+    #               sub-steps
     #   refusals    restarts that must abort with their message on every rank: periodic BCs from
     #               a checkpoint without them (it has no solver_vectors group), no periodic BCs
     #               from a periodic checkpoint, and a changed [[BCs.periodic_bcs]] entry
-    set(_restart_periodic_variants saddle_ea trdog_pa retry refusals)
+    set(_restart_periodic_variants saddle_ea trdog_pa warm retry refusals)
     set(_restart_periodic_args_saddle_ea --cases periodic --periodic-steps 12
                                          --periodic-formulation SADDLE_POINT
                                          --periodic-krylov-solver GMRES --assembly EA)
     set(_restart_periodic_args_trdog_pa --cases periodic --periodic-steps 12
-                                        --periodic-nl-solver TRDOG --assembly PA)
-    set(_restart_periodic_args_retry --cases periodic_retry)
+                                        --periodic-nl-solver TRDOG --assembly PA
+                                        --periodic-warm-start)
+    set(_restart_periodic_args_warm --cases periodic --periodic-steps 12 --periodic-warm-start)
+    set(_restart_periodic_args_retry --cases periodic_retry --periodic-warm-start)
     set(_restart_periodic_args_refusals --cases periodic_refusals)
     if(MFEM_USE_SUPERLU)
         list(APPEND _restart_periodic_variants amgf)

@@ -237,7 +237,7 @@ def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: 
                assembly: str = "FULL", visualize: bool = False, conduit: bool = False,
                krylov_solver: str = "CG", preconditioner: Optional[str] = None,
                periodic_formulation: Optional[str] = None, nl_solver: Optional[str] = None,
-               newton_iter: int = 25, custom_dt_file: Optional[str] = None,
+               periodic_warm_start: bool = False, newton_iter: int = 25, custom_dt_file: Optional[str] = None,
                custom_nsteps: int = 0) -> None:
     """
     Write the options file for one run
@@ -262,6 +262,7 @@ def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: 
         preconditioner: [Solvers.Krylov] preconditioner (None: the default)
         periodic_formulation: [Solvers.Krylov] periodic_formulation (None: the default)
         nl_solver: [Solvers.NR] nl_solver (None: the default)
+        periodic_warm_start: [Solvers.NR] periodic_warm_start = true (False: the default)
         newton_iter: [Solvers.NR] iter
         custom_dt_file: If given, [Time.Custom] steps read from this file (t_final unused)
         custom_nsteps: Number of steps of custom_dt_file
@@ -275,6 +276,8 @@ def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: 
     if periodic_formulation:
         krylov_extra += f'\n        periodic_formulation = "{periodic_formulation}"'
     nr_extra = f'\n        nl_solver = "{nl_solver}"' if nl_solver else ""
+    if periodic_warm_start:
+        nr_extra += "\n        periodic_warm_start = true"
     if custom_dt_file:
         time_block = (f"[Time]\n    [Time.Custom]\n        nsteps = {custom_nsteps}\n"
                       f'        floc = "{custom_dt_file}"')
@@ -429,7 +432,8 @@ class Harness:
             options.update(krylov_solver=self.args.periodic_krylov_solver,
                            preconditioner=self.args.periodic_preconditioner,
                            periodic_formulation=self.args.periodic_formulation,
-                           nl_solver=self.args.periodic_nl_solver)
+                           nl_solver=self.args.periodic_nl_solver,
+                           periodic_warm_start=self.args.periodic_warm_start)
         options.update(overrides)
         return options
 
@@ -1328,6 +1332,9 @@ def main() -> int:
                         "ExaConstit's, CONDENSED)")
     p.add_argument("--periodic-nl-solver", default=None, choices=["NR", "NRLS", "TRDOG"],
                    help="periodic cases: [Solvers.NR] nl_solver (default: ExaConstit's, NR)")
+    p.add_argument("--periodic-warm-start", action="store_true",
+                   help="periodic cases: [Solvers.NR] periodic_warm_start = true (default: "
+                        "ExaConstit's, a cold start)")
     p.add_argument("--periodic-krylov-solver", default="CG",
                    choices=["CG", "GMRES", "MINRES", "BICGSTAB"],
                    help="periodic cases: [Solvers.Krylov] solver (default CG; SADDLE_POINT needs "

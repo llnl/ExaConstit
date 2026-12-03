@@ -1040,6 +1040,17 @@ struct NonlinearSolverOptions {
      */
     std::optional<TrustRegionOptions> trust_region;
 
+    /**
+     * @brief Periodic BCs: start the Newton solve of a step where the boundary conditions change
+     * from the warm-start predictor (theory manual §13.4, SystemDriver::SolveInit())
+     *
+     * @details Off (default): such a step starts cold, from the previous converged velocity with
+     * the new corner values and the previous multipliers. On: it starts from the warm start; if
+     * that attempt fails, the step is first retried at the same dt with a cold start, and only
+     * then with dt scaled down. Needs `Mesh.periodicity = true`.
+     */
+    bool periodic_warm_start = false;
+
     // Validation
     bool validate() const;
 

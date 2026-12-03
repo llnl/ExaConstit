@@ -187,7 +187,9 @@ endforeach()
 #   *_block CG with node-block Jacobi, *_pa_cg partial assembly; periodic_voce_amgf AMGF on the
 #   saddle-point formulation (MFEM with SuperLU_DIST only); *_trdog the trust-region dogleg on the
 #   condensed residual (§14.9); *_p2 order 2 (LOR boundary, §9.7) and *_bbar the B-bar
-#   integrator, against their own references (data/<deck>_avg_stress.txt)
+#   integrator, against their own references (data/<deck>_avg_stress.txt). The decks above set
+#   [Solvers.NR] periodic_warm_start = true (they were made with it); *_cold run the default cold
+#   start, against their own references
 # Also, per deck, the periodic diagnostics (periodic_diagnostics = true in every deck;
 # check_periodic_diagnostics.py): F_bar of the periodic columns against (I + dt Lbar)^n, exact for
 # any material; eta_F (the average theorem) and eta_C (C v = g) at round-off; eta_HM (Hill-Mandel)
@@ -230,6 +232,17 @@ if(Python3_Interpreter_FOUND)
     set(_edit_periodic_partial_full_cg ${_to_full_cg})
     set(_src_periodic_mask_change_full_cg periodic_mask_change)
     set(_edit_periodic_mask_change_full_cg ${_to_full_cg})
+    # The decks above were made with the warm start at the boundary condition changes
+    # (periodic_warm_start = true in each; theory manual §13.4). The default, a cold start, on
+    # the EA and the FULL deck, against their own reference (np1, the same Newton tolerance;
+    # 2e-6 from the warm-start references)
+    set(_cold "periodic_warm_start = true" "periodic_warm_start = false")
+    set(_src_periodic_voce_ea_cold periodic_voce_ea)
+    set(_edit_periodic_voce_ea_cold ${_cold})
+    set(_ref_periodic_voce_ea_cold periodic_voce_ea_cold)
+    set(_src_periodic_voce_full_cold periodic_voce_full)
+    set(_edit_periodic_voce_full_cold ${_cold})
+    set(_ref_periodic_voce_full_cold periodic_voce_full_cold)
     # Trust-region dogleg on the condensed residual (theory manual §14.9), with CG: full
     # assembly and AMG, element assembly and Jacobi, and the partial mask with velocity_bcs
     set(_trdog "        iter = 25\n" "        iter = 25\n        nl_solver = \"TRDOG\"\n")
@@ -293,7 +306,8 @@ if(Python3_Interpreter_FOUND)
     set(_src_periodic_mask_change_saddle periodic_mask_change)
     set(_edit_periodic_mask_change_saddle "[Solvers.Krylov]" "${_saddle}")
     set(_pv_decks periodic_voce_ea periodic_voce_full periodic_partial periodic_mask_change
-                  periodic_retry periodic_voce_ea_saddle periodic_voce_ea_cg periodic_voce_ea_block
+                  periodic_retry periodic_voce_ea_cold periodic_voce_full_cold
+                  periodic_voce_ea_saddle periodic_voce_ea_cg periodic_voce_ea_block
                   periodic_voce_pa_cg periodic_voce_full_saddle periodic_voce_full_cg
                   periodic_mask_change_saddle periodic_partial_full_cg
                   periodic_mask_change_full_cg periodic_voce_full_trdog periodic_voce_ea_trdog
@@ -398,6 +412,12 @@ if(Python3_Interpreter_FOUND)
             if(_deck MATCHES "_(saddle|amgf)(_gpu)?$")
                 set(_eta_C 1e-8)
             endif()
+            # A cold start ends step 1 at another point within the Newton tolerance: eta_S up to
+            # 3.8e-5 on the _cold decks
+            set(_eta_S 2e-5)
+            if(_deck MATCHES "_cold(_gpu)?$")
+                set(_eta_S 1e-4)
+            endif()
             set(_hm_check --max-eta-HM 2e-5)
             if(_src STREQUAL "periodic_partial")
                 set(_hm_check)
@@ -408,7 +428,7 @@ if(Python3_Interpreter_FOUND)
                                  ${_run_dir}/results --dt ${_dt}
                                  --L "-0.0005 0 0 0 -0.0005 0 0 0 0.001" --columns ${_columns}
                                  --tol-F 1e-6 --max-eta-F 1e-12 --max-eta-C ${_eta_C}
-                                 ${_hm_check} --max-eta-S 2e-5)
+                                 ${_hm_check} --max-eta-S ${_eta_S})
             set_tests_properties(test_${_deck}_diagnostics_np${_np} PROPERTIES
                                  FIXTURES_REQUIRED ${_deck}_np${_np})
         endforeach()
@@ -461,6 +481,70 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(test_periodic_voce_ea_uniform_diagnostics PROPERTIES
                          FIXTURES_REQUIRED periodic_voce_ea_uniform)
 
+    # A load reversal with the warm start (theory manual §13.4): periodic_voce_ea for 9 steps,
+    # tension along z (cycles 1-3), xy shear (4-6), then compression along z (7-9). Warm-started,
+    # the reversal step diverges (measured on every 5^3 deck of the warm/cold study), and the
+    # step must then be retried at the same dt with a cold start, which converges it. Checked:
+    # both runs complete, the warm run's log reports the cold-start retry, and its average stress
+    # matches the cold run's (the default) to the Newton tolerance's level (the two runs take
+    # different Newton paths on every change step). One rank (the divergence is a property of
+    # the warm start, not of the partitioning, but the test needs it to happen).
+    set(_lr_bcs "cycles = [1]" "cycles = [1, 4, 7]" "t_final = 5.0" "t_final = 9.0"
+                "        origin = [0.0, 0.0, 0.0]\n"
+                "        origin = [0.0, 0.0, 0.0]
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = [7, 7, 7, 7, 7, 7]
+        velocity_gradient = [[0.0, 0.0005, 0.0], [0.0005, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        origin = [0.0, 0.0, 0.0]
+    [[BCs.velocity_gradient_bcs]]
+        essential_ids = [1, 2, 3, 4, 5, 6]
+        essential_comps = [7, 7, 7, 7, 7, 7]
+        velocity_gradient = [[0.0005, 0.0, 0.0], [0.0, 0.0005, 0.0], [0.0, 0.0, -0.001]]
+        origin = [0.0, 0.0, 0.0]\n")
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/periodic_voce_ea.toml.in _lr_template)
+    string(CONFIGURE "${_lr_template}" _lr_template @ONLY)
+    foreach(_kind cold warm)
+        set(_name periodic_load_reversal_${_kind})
+        set(_run_dir ${CMAKE_CURRENT_BINARY_DIR}/${_name})
+        file(MAKE_DIRECTORY ${_run_dir})
+        set(_text "${_lr_template}")
+        set(_edits ${_lr_bcs})
+        if(_kind STREQUAL "cold")
+            list(APPEND _edits ${_cold})
+        endif()
+        while(_edits)
+            list(POP_FRONT _edits _from _to)
+            string(FIND "${_text}" "${_from}" _at)
+            if(_at LESS 0)
+                message(FATAL_ERROR "${_name}: '${_from}' not in periodic_voce_ea.toml.in")
+            endif()
+            string(REPLACE "${_from}" "${_to}" _text "${_text}")
+        endwhile()
+        file(WRITE ${_run_dir}/${_name}.toml "${_text}")
+        add_test(NAME    test_${_name}_clean
+                 COMMAND ${CMAKE_COMMAND} -E rm -rf ${_run_dir}/results)
+        set_tests_properties(test_${_name}_clean PROPERTIES FIXTURES_SETUP ${_name}_clean)
+        blt_add_test(NAME              test_${_name}
+                     COMMAND           $<TARGET_FILE:mechanics> -opt ${_name}.toml
+                     NUM_MPI_TASKS     1
+                     WORKING_DIRECTORY ${_run_dir})
+        set_tests_properties(test_${_name} PROPERTIES
+                             FIXTURES_REQUIRED ${_name}_clean
+                             FIXTURES_SETUP    ${_name})
+    endforeach()
+    set(_lr_dir ${CMAKE_CURRENT_BINARY_DIR}/periodic_load_reversal)
+    blt_add_test(NAME    test_periodic_load_reversal_cold_retry
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/check_log_contains.py ${_lr_dir}_warm/results
+                         "Periodic warm start step converged: cold-start retry at the same dt")
+    set_tests_properties(test_periodic_load_reversal_cold_retry PROPERTIES
+                         FIXTURES_REQUIRED periodic_load_reversal_warm)
+    blt_add_test(NAME    test_periodic_load_reversal_compare
+                 COMMAND ${_pv_compare} ${_lr_dir}_warm/results ${_lr_dir}_cold/results 1e-5)
+    set_tests_properties(test_periodic_load_reversal_compare PROPERTIES
+                         FIXTURES_REQUIRED "periodic_load_reversal_cold;periodic_load_reversal_warm")
+
     # Retried CUSTOM steps (data/retry_custom.toml.in): the schedules
     #   retried   0.25 0.25 1 1 0.25 0.25, the velocity gradient changing at cycles 4 and 6
     #   substeps  0.25 0.25 1 0.25 0.25 0.25 0.25 0.25 0.25, the changes at cycles 4 and 9
@@ -482,9 +566,13 @@ if(Python3_Interpreter_FOUND)
         if(_bc STREQUAL "periodic")
             set(_rc_periodicity true)
             set(_rc_newton_iter 4)
+            # The limit of 4 is what the warm-started change steps need; a cold start needs
+            # more, and the warm start's cold retry at the long step fails as well
+            set(_rc_warm_start "periodic_warm_start = true")
         else()
             set(_rc_periodicity false)
             set(_rc_newton_iter 3)
+            set(_rc_warm_start "")
         endif()
         foreach(_np ${_pv_rank_counts})
             foreach(_kind retried substeps)

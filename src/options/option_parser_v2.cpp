@@ -787,7 +787,8 @@ bool ExaOptions::validate() {
 /**
  * @brief Periodic BC options against the rest: a periodic table needs periodicity; periodicity
  * needs a velocity gradient BC, valid tables (one, or one per update step), a sane box tolerance
- * and augmentation weight, TRDOG only with the condensed formulation, no monotonic-z BC; no CG on
+ * and augmentation weight, TRDOG only with the condensed formulation, no monotonic-z BC; the
+ * periodic warm start (Solvers.NR) only with periodicity; no CG on
  * the saddle-point formulation, no AMGF on the condensed one. AMGF also needs periodicity, FULL
  * assembly and MFEM with SuperLU_DIST. (Restarts are checked when the checkpoint is read,
  * SystemDriver::RestoreSolverState().)
@@ -811,6 +812,11 @@ bool ExaOptions::validate_periodic_bcs() const {
                       "`Mesh.periodicity = true` and `PostProcessing.volume_averages.enabled = "
                       "true` (it checks the periodic constraint and is written with the volume "
                       "averages)");
+        return false;
+    }
+    if (solvers.nonlinear_solver.periodic_warm_start && !mesh.periodicity) {
+        WARNING_0_OPT("Error: `Solvers.NR.periodic_warm_start` needs `Mesh.periodicity = true` "
+                      "(it is the periodic warm start of a boundary condition change step)");
         return false;
     }
     if (!mesh.periodicity) {
@@ -1228,6 +1234,10 @@ void ExaOptions::print_solver_options() const {
     std::cout << "    Relative tolerance: " << solvers.nonlinear_solver.rel_tol << "\n";
     std::cout << "    Absolute tolerance: " << solvers.nonlinear_solver.abs_tol << "\n";
     std::cout << "    Print info level: " << solvers.nonlinear_solver.print_info << "\n";
+    if (mesh.periodicity) {
+        std::cout << "    Periodic warm start: "
+                  << (solvers.nonlinear_solver.periodic_warm_start ? "Yes" : "No") << "\n";
+    }
 
     // Trust-region parameters: print if either the solver is TRDOG or the user
     // supplied a [trust_region] sub-table. The latter case is informational —

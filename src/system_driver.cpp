@@ -356,6 +356,7 @@ SystemDriver::SystemDriver(std::shared_ptr<SimulationState> sim_state)
 
     auto nonlinear_solver = options.solvers.nonlinear_solver;
     newton_iter = nonlinear_solver.iter;
+    m_periodic_warm_start = nonlinear_solver.periodic_warm_start;
     if (nonlinear_solver.nl_solver == NonlinearSolverType::NR) {
         newton_solver = std::make_unique<ExaNewtonSolver>(
             m_sim_state->GetMeshParFiniteElementSpace()->GetComm());
@@ -997,6 +998,26 @@ void SystemDriver::Solve() {
     // time-step type: [Time.Auto] then carries on from the smaller dt, while fixed and custom
     // steps finish the user's step with substeps of that size before returning to the schedule.
     bool converged = attempt();
+    // A periodic warm start can overshoot (e.g. at a load reversal of a plastically deforming
+    // RVE, theory manual §13.4): before cutting dt, retry the step once at the same dt with a
+    // cold start, i.e. the last converged velocity with this step's boundary values and the
+    // multipliers from before the warm start
+    const bool warm_start = corrector_step && m_periodic;
+    bool cold_retry = false;
+    if (!converged && warm_start) {
+        MFEM_WARNING_0("Periodic warm start: the step did not converge; retrying it at the same "
+                       "dt with a cold start");
+        cold_retry = true;
+        m_sim_state->RestartCycle();
+        x->SetSubVector(ess_tdofs, ess_values);
+        m_lambda = m_lambda_before_corrector;
+        m_lambda_start = m_lambda;
+        if (m_periodic_amgf) {
+            m_periodic_amgf->NewStep(); // as at the start of a step
+        }
+        converged = attempt();
+    }
+    const bool converged_before_dt_cut = converged;
     TimeStep state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), converged);
     const bool retried = !converged;
     while (!converged && state == TimeStep::RETRIAL) {
@@ -1022,6 +1043,13 @@ void SystemDriver::Solve() {
         }
         converged = attempt();
         state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), converged);
+    }
+    if (warm_start && converged && m_sim_state->GetMPIID() == 0) {
+        std::cout << "Periodic warm start step converged: "
+                  << (!cold_retry               ? "warm start"
+                      : converged_before_dt_cut ? "cold-start retry at the same dt"
+                                                : "warm start at a smaller dt")
+                  << std::endl;
     }
     // A retry of a fixed / custom step that converged starts its sub-steps
     if (retried && converged && state == TimeStep::SUBSTEP && m_sim_state->GetMPIID() == 0) {
@@ -1117,6 +1145,11 @@ void SystemDriver::RestoreSolverState() {
 // It was found that for large meshes a ramp up to our desired applied BC might
 // be needed.
 void SystemDriver::SolveInit() const {
+    if (m_periodic && !m_periodic_warm_start) {
+        // Cold start (the default for periodic BCs): Solve() starts from the last converged
+        // velocity with the new boundary values (UpdateVelocity()) and the last multipliers
+        return;
+    }
     m_corrector_step = true;
     if (m_periodic_amgf) {
         // As in Solve(): the corrector's factors depend only on this step's matrices
