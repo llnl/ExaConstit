@@ -3185,20 +3185,40 @@ iteration worse. $T$ is
 orthonormalized once, when the constraint changes; a mode the selection removes (a zero column)
 or one that depends on the others is dropped there, so $T^TAT$ is symmetric positive definite
 ($A$ is positive definite on the DOFs $T$ uses: the pins remove the rigid motions) and is
-inverted by LU. $AT$ is computed once per operator (every Newton iteration, from the current
-tangent), so an application costs one application of $B$, updates with the $2k$ stored vectors
-and two global reductions of $k\le 6$ values; no extra product with $A$. The application uses
-$T^TA = (AT)^T$: with a non-symmetric tangent (GMRES on the saddle point) $M$ is still a valid
-preconditioner, but no longer exact on $\operatorname{span}T$.
+inverted by LU. The application uses $T^TA = (AT)^T$: with a non-symmetric tangent (GMRES on
+the saddle point) $M$ is still a valid preconditioner, but no longer exact on
+$\operatorname{span}T$.
 
-**Cost at scale.** The two reductions come on top of the two or three of CG per iteration, and
-the $2k+1$ stored velocity-sized vectors sit on every rank, also on ranks without periodic
-boundary (about $13\times 8$ bytes per velocity DOF, about 1% of an EA run's memory). These are
-the recorded exceptions to ExaConstit's memory and communication rules for periodic code
-(`developers_guide.md`, Periodic Boundary Conditions). For a linear $B$ (Jacobi, a fixed AMG
-cycle) an algebraically identical form with one fused reduction exists, at the price of $k$
-more stored vectors and $k$ more applications of $B$ per operator (the one-reduction form is
-being implemented).
+**The application, with one reduction.** Applied as written, (14.8a) needs two global reductions
+per application: $c = E^{-1}T^Tr$ with $E = T^TAT$, then $z = B(r - ATc)$, then
+$(AT)^Tz$, which depends on $z$. Every preconditioner the correction wraps is linear and does not
+change between two setups (Jacobi and block Jacobi; BoomerAMG, a fixed V-cycle; ILU,
+$\ell_1$-Gauss–Seidel, $\ell_1$-Jacobi and Chebyshev from hypre; AMGF, a fixed product of an AMG
+cycle and an exact subspace solve), so $B(r - ATc) = Br - (BAT)\,c$, and with
+$G = (AT)^T B\,(AT)$
+$$
+Mr = z_0 - (BAT)\,c + T\,(c - d),\qquad z_0 = Br,\qquad
+d = E^{-1}\big((AT)^Tz_0 - G\,c\big) .
+\tag{14.8b}
+$$
+This is the same $M$ (only round-off differs): $(AT)^Tz = (AT)^Tz_0 - Gc$. $T^Tr$ and
+$(AT)^Tz_0$ need nothing from each other, so both are one fused reduction kernel and one global
+reduction of $2k\le 12$ values. At every setup (every Newton iteration, from the current
+tangent) $AT$ and $BAT$ are computed and stored, $k$ products with $A$ and $k$ applications of
+$B$ (with AMG, its setup runs at the first of them), and $E$ and $G$ are formed with one
+reduction of $2k^2$ values. An application then costs one application of $B$, one dot kernel
+over $T$ and $AT$, one update kernel over $BAT$ and $T$, and one global reduction; no extra
+product with $A$ and no work vector. A preconditioner that is not linear or changes between
+setups (a Krylov inner solve, say) would need the two-reduction form; none is offered.
+
+**Cost at scale.** The one reduction comes on top of the two or three of CG per iteration, and
+the $3k$ stored velocity-sized vectors ($T$, $AT$, $BAT$) sit on every rank, also on ranks
+without periodic boundary (about $18\times 8$ bytes per velocity DOF, 1–2 % of an EA run's
+memory). These are the recorded exceptions to ExaConstit's memory and communication rules for
+periodic code (`developers_guide.md`, Periodic Boundary Conditions). The two-reduction form
+held $2k+1$ vectors ($T$, $AT$ and a work vector); the one-reduction form trades $k - 1$ more
+vectors and $k$ applications of $B$ per Newton iteration for one reduction less per Krylov
+iteration.
 
 **Saddle-point formulation.** The velocity-block preconditioner of §14.2 is wrapped the same way,
 with $A = K_\gamma$ and the modes on all non-essential velocity DOFs. Translations satisfy the

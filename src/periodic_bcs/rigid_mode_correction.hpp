@@ -32,11 +32,24 @@
  *
  * T is orthonormalized once at construction; modes the selection removes (zero columns) or that
  * depend on the others are dropped there, so T^T A T is symmetric positive definite and is
- * inverted by LU. A T is stored once per operator, so an application costs one application of B,
- * two vector updates with the k stored columns of T or A T, and two global reductions of k values
- * (k <= 6); no extra product with A. T and A T are each one contiguous n x k block (column j is
- * mode j), so the k dot products of a projection are one reduction kernel with one device sync,
- * and each update is one kernel.
+ * inverted by LU.
+ *
+ * One-reduction form. For a linear B that does not change between two SetOperator() calls (all
+ * preconditioners the periodic solvers wrap: ExaConstit's Jacobi and block Jacobi, hypre's
+ * BoomerAMG V-cycle, ILU, l1-Gauss-Seidel, l1-Jacobi and Chebyshev, and AMGF, a fixed product of
+ * an AMG cycle and an exact subspace solve), B (I - A P) r = B r - (B A T) c with c = E^-1 T^T r
+ * and E = T^T A T, so with G = (A T)^T B (A T)
+ * \f[
+ *     M r = z_0 - (B A T)\, c + T\, (c - d), \qquad z_0 = B r, \qquad
+ *     d = E^{-1} \big( (A T)^T z_0 - G\, c \big),
+ * \f]
+ * the same M as the two-step form (theory manual §14.8), up to round-off. T^T r and (A T)^T z_0
+ * need no other result of the application, so they are one fused reduction kernel and ONE global
+ * reduction of 2 k values. SetOperator() stores A T and B A T (k applications of A and k of B per
+ * operator) and E and G (one global reduction of 2 k^2 values). An application costs one
+ * application of B, the fused dot kernel (over T and A T) and one update kernel (over B A T and
+ * T); no extra product with A, no work vector. T, A T and B A T are each one contiguous n x k
+ * block (column j is mode j).
  */
 
 namespace exaconstit::periodic {
@@ -51,11 +64,11 @@ class RigidModeCorrection : public mfem::Solver {
 public:
     /// Largest number of coarse modes (the rigid body modes of a 3D body)
     static constexpr int MAX_MODES = 6;
-    /// One value per coarse mode (k dot products or k coefficients; entries k and above unused).
-    /// Public only because the device reduction in the .cpp (an nvcc extended lambda) names it;
-    /// not part of the interface.
+    /// The dot products of up to two projections on the coarse modes (k each: entries 0 to k - 1
+    /// and k to 2 k - 1), or the coefficients of an update. Public only because the device
+    /// reduction in the .cpp (an nvcc extended lambda) names it; not part of the interface.
     struct ModeValues {
-        double v[MAX_MODES];
+        double v[2 * MAX_MODES];
     };
     /// A mode whose norm after orthogonalization against the kept ones falls below this fraction
     /// of its norm before is dropped (it is zero or depends on the kept modes)
@@ -78,20 +91,24 @@ public:
     static std::unique_ptr<RigidModeCorrection>
     ForConstraints(const PeriodicConstraints& constraints, const mfem::Vector& select);
 
-    /// The preconditioner B (not owned); call before SetOperator(). B always starts from zero.
+    /// The preconditioner B (not owned); call before SetOperator(). B always starts from zero. It
+    /// must be linear and must not change until the next SetOperator(), which applies it to A T
+    /// (see the file documentation).
     void SetPreconditioner(mfem::Solver& B) {
         m_B = &B;
         B.iterative_mode = false;
     }
 
-    /// Computes A T and the coarse matrix T^T A T (collective) and passes A on to B
+    /// Passes A on to B, then computes A T, B A T and the k x k matrices T^T A T and
+    /// (A T)^T B (A T) (collective: k applications of A and of B, one global reduction)
     void SetOperator(const mfem::Operator& A) override;
 
-    /// y = M r (collective: two global reductions of NumKeptModes() values)
+    /// y = M r (collective: one application of B and one global reduction of 2 NumKeptModes()
+    /// values); y must not be r
     void Mult(const mfem::Vector& r, mfem::Vector& y) const override;
 
-    /// Bytes held on this rank: T, A T and the work vector, 2 k + 1 velocity-sized vectors
-    /// (memory diagnostics)
+    /// Bytes held on this rank: T, A T and B A T, 3 k velocity-sized vectors (memory
+    /// diagnostics)
     std::size_t MemoryBytes() const;
 
     /// Number of coarse modes kept at construction (0 to MAX_MODES)
@@ -115,8 +132,8 @@ public:
                                                     MPI_Comm comm);
 
 private:
-    /// x_j = (column j of basis) . v for the first NumKeptModes() columns of an n x k block (one
-    /// reduction kernel and one global reduction)
+    /// x_j = (column j of basis) . v for the NumKeptModes() columns of an n x k block (one
+    /// reduction kernel and one global reduction; construction only)
     void InnerProducts(const mfem::Vector& basis, const mfem::Vector& v, double* x) const;
 
     /// Communicator of the operator's rows (the reductions of the k dot products)
@@ -129,10 +146,12 @@ private:
     mfem::Vector m_T;
     /// A T of the current operator (n x k block, as m_T)
     mfem::Vector m_AT;
-    /// (T^T A T)^-1 (k x k, host)
+    /// B A T of the current operator and preconditioner (n x k block, as m_T)
+    mfem::Vector m_BAT;
+    /// E^-1 = (T^T A T)^-1 (k x k, host)
     mfem::DenseMatrix m_E_inv;
-    /// Work: the residual with its rigid part removed (one velocity-sized vector)
-    mutable mfem::Vector m_r1;
+    /// G = (A T)^T B (A T) (k x k, host; not symmetrized, B need not be symmetric)
+    mfem::DenseMatrix m_G;
     /// Work: the per-block partial dot products of a device reduction (mfem::reduce)
     mutable mfem::Array<ModeValues> m_dot_work;
 };

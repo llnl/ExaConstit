@@ -10,6 +10,8 @@
  * - the iteration count and the number of kept modes do not depend on the length unit or on the
  *   DOF ordering;
  * - modes the selection removes are dropped, and M stays symmetric and exact on the kept ones;
+ * - the one-reduction application equals the balanced form P r + (I - P A) B (I - A P) r,
+ *   computed step by step, for a linear B that is not diagonal;
  * - in parallel (suite RigidModeCorrectionParallel, 1, 2 and 4 ranks, a ParMesh and a
  *   HypreParMatrix), M is symmetric and exact on the modes, and CG needs the iterations of the
  *   serial solve of the same problem.
@@ -169,6 +171,82 @@ TEST(RigidModeCorrection, SymmetricAndExactOnTheModes) {
         MAt -= t;
         EXPECT_LT(MAt.Normlinf(), 1e-10 * t.Normlinf());
     }
+}
+
+/// Two Jacobi sweeps from zero, y = D^-1 x + D^-1 (x - A D^-1 x): linear, not diagonal
+class TwoSweepJacobi : public mfem::Solver {
+public:
+    TwoSweepJacobi(const mfem::SparseMatrix& A, const mfem::Vector& d)
+        : mfem::Solver(d.Size()), m_A(A), m_jacobi(d) {}
+    void SetOperator(const mfem::Operator&) override {}
+    void Mult(const mfem::Vector& x, mfem::Vector& y) const override {
+        mfem::Vector y1(x.Size()), r(x.Size()), y2(x.Size());
+        m_jacobi.Mult(x, y1);
+        m_A.Mult(y1, r);
+        subtract(x, r, r);
+        m_jacobi.Mult(r, y2);
+        y.SetSize(x.Size());
+        add(y1, y2, y);
+    }
+
+private:
+    const mfem::SparseMatrix& m_A;
+    Jacobi m_jacobi;
+};
+
+TEST(RigidModeCorrection, OneReductionFormIsTheBalancedForm) {
+    PinnedCube s = MakeCube(1.0, mfem::Ordering::byNODES);
+    const auto modes = RigidModeCorrection::RigidBodyModes(
+        s.coords, s.select, false, MPI_COMM_SELF);
+    TwoSweepJacobi B(s.A, s.diag);
+    RigidModeCorrection M(MPI_COMM_SELF, modes);
+    M.SetPreconditioner(B);
+    M.SetOperator(s.A);
+    ASSERT_EQ(M.NumKeptModes(), 6);
+
+    // The reference, step by step with the raw modes U (P depends only on their span):
+    // P v = U (U^T A U)^-1 U^T v, y = P r + B (r - A P r) - P A B (r - A P r)
+    const int n = s.A.Height();
+    const int k = static_cast<int>(modes.size());
+    mfem::DenseMatrix E(k);
+    std::vector<mfem::Vector> AU(k, mfem::Vector(n));
+    for (int j = 0; j < k; j++) {
+        s.A.Mult(modes[j], AU[j]);
+        for (int i = 0; i < k; i++) {
+            E(i, j) = modes[i] * AU[j];
+        }
+    }
+    mfem::DenseMatrixInverse E_inv(E);
+    auto project = [&](const mfem::Vector& v, mfem::Vector& Pv) {
+        mfem::Vector Utv(k), c(k);
+        for (int i = 0; i < k; i++) {
+            Utv(i) = modes[i] * v;
+        }
+        E_inv.Mult(Utv, c);
+        Pv.SetSize(n);
+        Pv = 0.0;
+        for (int i = 0; i < k; i++) {
+            Pv.Add(c(i), modes[i]);
+        }
+    };
+    mfem::Vector r(n), Pr, APr(n), u(n), z(n), Az(n), PAz, reference(n), y(n);
+    // Host loop: the modes moved select to the device (`--device debug`)
+    s.select.HostRead();
+    for (int i = 0; i < n; i++) {
+        r(i) = s.select(i) * std::cos(0.3 * i + 0.1);
+    }
+    project(r, Pr);
+    s.A.Mult(Pr, APr);
+    subtract(r, APr, u);
+    B.Mult(u, z);
+    s.A.Mult(z, Az);
+    project(Az, PAz);
+    add(Pr, z, reference);
+    reference -= PAz;
+
+    M.Mult(r, y);
+    y -= reference;
+    EXPECT_LT(y.Normlinf(), 1e-11 * reference.Normlinf());
 }
 
 TEST(RigidModeCorrection, CutsIterationsWithoutChangingTheSolution) {
