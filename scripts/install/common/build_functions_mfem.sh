@@ -103,11 +103,9 @@ build_metis() {
 ###########################################
 # SuperLU_DIST (optional)
 ###########################################
-# MFEM_USE_SUPERLU=ON builds SuperLU_DIST for this build type (CPU, CUDA or HIP)
-# and MFEM with MFEM_USE_SUPERLU. The GPU configs (configs/gpu_*_config.sh) turn
-# it on by default, with SuperLU_DIST built for the GPU; CPU builds opt in, and
-# MFEM_USE_SUPERLU=OFF turns it off for any build. ExaConstit needs it only for
-# the AMGF preconditioner of periodic runs. Without ParMETIS (METIS-only stack:
+# Opt in with MFEM_USE_SUPERLU=ON: builds SuperLU_DIST for this build type (CPU,
+# CUDA or HIP) and MFEM with MFEM_USE_SUPERLU. ExaConstit needs it only for the
+# AMGF preconditioner of periodic runs. Without ParMETIS (METIS-only stack:
 # its built-in MMD_AT_PLUS_A ordering), with its internal BLAS, static.
 #
 # The GPU builds compile all three precisions: with only double, the GPU code
