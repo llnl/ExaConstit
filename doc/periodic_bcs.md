@@ -210,10 +210,6 @@ What follows from the codes (theory §12):
   `velocity_bcs` value on a corner takes precedence over the corner pin.
 - Faces and components that are neither periodic nor fixed are traction free.
 
-The axis, component and face numbers in the setup messages count from 0: axis or component
-0 = x, 1 = y, 2 = z; box face 2a is the minimum and 2a + 1 the maximum face of axis a (these
-are not the boundary attribute numbers).
-
 ### Recipes
 
 Complete `[BCs]` blocks for the auto mesh (attributes 1 / 4 = z minimum / maximum, 2 / 5 = x,
@@ -559,9 +555,11 @@ added; this step will describe them.
 | Symptom | Likely cause |
 |---|---|
 | Setup stops with "need an axis-aligned box RVE: boundary attribute a has k boundary elements that do not lie on a face of the axis-aligned box ..." | The mesh is not a box, is rotated, or one attribute covers a curved or interior surface. The message gives the largest distance from a face plane: if it is round-off of the mesh writer, raise `periodic_tolerance`. |
-| "... covers more than one box face" or "no boundary element lies on box face f" | An attribute spans two faces, or a face has no boundary elements; give each face its own attribute(s). |
-| "BCs.periodic_bcs: both faces of the pair normal to axis a must be listed, with the same component code" | Only one face of a pair is listed, or the two have different codes. |
-| "BCs.velocity_bcs ... fixes velocity component c, which is periodic on that face" | A `velocity_bcs` table fixes a periodic component; make that component non-periodic on the pair or drop the BC. |
+| "... covers more than one box face (the z minimum and the x minimum faces)" or "no boundary element lies on the x maximum face of the box" | An attribute spans two faces, or a face has no boundary elements; give each face its own attribute(s). |
+| "BCs.periodic_bcs: list both x faces of the box with the same component code: ..." | Only one face of a pair is listed, or the two have different codes; the message gives each face's attribute and code. |
+| "BCs.periodic_bcs: boundary attributes a and b both lie on the x minimum face of the box but have different component codes (c and d)" | Two attributes of one face are listed with different codes; give a face one code. |
+| "`BCs.velocity_gradient_bcs` has n table(s) but there are m update step(s)" | Give one `[[BCs.velocity_gradient_bcs]]` table (and one `[[BCs.velocity_bcs]]` table, if any) per entry of `[BCs.time_info] cycles`. |
+| "BCs.velocity_bcs ... fixes velocity component 3 (z), which is periodic on that face" | A `velocity_bcs` table fixes a periodic component; make that component non-periodic on the pair or drop the BC. |
 | "`BCs` for update step k has boundary attribute a with the ... component(s) constrained by both `velocity_bcs` (...) and `velocity_gradient_bcs` (...). A DOF may only be constrained by one BC type." | The velocity gradient table lists a face that also carries `velocity_bcs`; give it `essential_ids = []` and `essential_comps = []`. |
 | Validation error "the periodic saddle-point system is indefinite; CG cannot solve it" | `"SADDLE_POINT"` with CG; use `"CONDENSED"` or GMRES / MINRES / BICGSTAB. |
 | Validation error on `AMGF` | It needs `"SADDLE_POINT"`, `FULL`, a CPU `rtmodel` and MFEM with SuperLU_DIST. |

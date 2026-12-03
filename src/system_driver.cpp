@@ -19,6 +19,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <sstream>
 #include <utility>
 
 #include <sys/resource.h>
@@ -430,7 +431,10 @@ exaconstit::periodic::PeriodicityMask SystemDriver::PeriodicMaskOfEntry(int entr
     // Attribute -> box face from the geometry; both faces of a pair need the same code
     PeriodicityMask mask;
     PeriodicBox box(*m_sim_state->GetRefCoords(), options.mesh.periodic_tolerance);
+    // Messages name the boundary attributes and component codes as written in the deck and the
+    // faces by axis and side (x minimum, ...), not by the internal face numbers
     std::array<int, 6> code_of_face = {-1, -1, -1, -1, -1, -1};
+    std::array<int, 6> attribute_of_face = {-1, -1, -1, -1, -1, -1};
     const auto& bc = periodic_bcs[entry];
     for (size_t i = 0; i < bc.essential_ids.size(); i++) {
         const int face = box.GetFaceOfAttribute(bc.essential_ids[i]);
@@ -438,14 +442,31 @@ exaconstit::periodic::PeriodicityMask SystemDriver::PeriodicMaskOfEntry(int entr
                     "BCs.periodic_bcs: boundary attribute " << bc.essential_ids[i]
                                                             << " is not on a box face");
         MFEM_VERIFY(code_of_face[face] < 0 || code_of_face[face] == bc.essential_comps[i],
-                    "BCs.periodic_bcs: one box face listed with two component codes");
+                    "BCs.periodic_bcs: boundary attributes "
+                        << attribute_of_face[face] << " and " << bc.essential_ids[i]
+                        << " both lie on the " << PeriodicBox::FaceName(face)
+                        << " face of the box but have different component codes ("
+                        << code_of_face[face] << " and " << bc.essential_comps[i] << ")");
         code_of_face[face] = bc.essential_comps[i];
+        attribute_of_face[face] = bc.essential_ids[i];
     }
+    auto face_listing = [&](int face) {
+        std::ostringstream text;
+        text << "the " << PeriodicBox::FaceName(face) << " face";
+        if (code_of_face[face] < 0) {
+            text << " is not listed";
+        } else {
+            text << " (boundary attribute " << attribute_of_face[face] << ") has code "
+                 << code_of_face[face];
+        }
+        return text.str();
+    };
     for (int axis = 0; axis < 3; axis++) {
         const int lo = code_of_face[2 * axis], hi = code_of_face[2 * axis + 1];
         MFEM_VERIFY(lo == hi,
-                    "BCs.periodic_bcs: both faces of the pair normal to axis "
-                        << axis << " must be listed, with the same component code");
+                    "BCs.periodic_bcs: list both "
+                        << "xyz"[axis] << " faces of the box with the same component code: "
+                        << face_listing(2 * axis) << ", " << face_listing(2 * axis + 1));
         std::array<bool, 3> comps = {false, false, false};
         if (lo > 0) {
             BCData::GetComponents(lo, comps);
@@ -663,8 +684,9 @@ void SystemDriver::UpdatePeriodicBCs() {
             for (int c = 0; face >= 0 && c < 3; c++) {
                 MFEM_VERIFY(!(vel_comps(a, c) && mask.face_pair[face / 2][c]),
                             "BCs.velocity_bcs on boundary attribute "
-                                << a + 1 << " fixes velocity component " << c
-                                << ", which is periodic on that face (BCs.periodic_bcs)");
+                                << a + 1 << " fixes velocity component " << c + 1 << " ("
+                                << "xyz"[c]
+                                << "), which is periodic on that face (BCs.periodic_bcs)");
             }
         }
     }

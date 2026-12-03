@@ -76,7 +76,7 @@ bool PeriodicBC::validate() const {
     for (int code : essential_comps) {
         if (code < 0 || code > 7) {
             WARNING_0_OPT("Error: `BCs.periodic_bcs` `essential_comps` must be component codes "
-                          "0..7");
+                          "0..7 (0 = none, 1 = x, 2 = y, 3 = z, 4 = xy, 5 = yz, 6 = xz, 7 = xyz)");
             return false;
         }
     }

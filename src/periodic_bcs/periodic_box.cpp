@@ -94,9 +94,10 @@ BoundaryAttributeFaces MapBoundaryAttributesToFaces(const mfem::ParGridFunction&
                 continue;
             }
             if (result.face_of_attribute[a] >= 0) {
-                error << "boundary attribute " << a + 1 << " covers more than one box face (faces "
-                      << result.face_of_attribute[a] << " and " << f
-                      << "); each attribute must lie on a single face";
+                error << "boundary attribute " << a + 1 << " covers more than one box face (the "
+                      << PeriodicBox::FaceName(result.face_of_attribute[a]) << " and the "
+                      << PeriodicBox::FaceName(f)
+                      << " faces); each attribute must lie on a single face";
                 break;
             }
             result.face_of_attribute[a] = f;
@@ -105,8 +106,8 @@ BoundaryAttributeFaces MapBoundaryAttributesToFaces(const mfem::ParGridFunction&
     }
     for (int f = 0; f < 6 && error.str().empty(); f++) {
         if (!face_present[f]) {
-            error << "no boundary element lies on box face " << f << " (axis " << f / 2 << ", "
-                  << (f % 2 == 0 ? "minimum" : "maximum") << " side)";
+            error << "no boundary element lies on the " << PeriodicBox::FaceName(f)
+                  << " face of the box";
         }
     }
     result.error = error.str();
@@ -138,7 +139,7 @@ PeriodicBox::PeriodicBox(const mfem::ParGridFunction& ref_coords, double relativ
     double diagonal = 0.0;
     for (int axis = 0; axis < 3; axis++) {
         MFEM_VERIFY(m_upper[axis] > m_lower[axis],
-                    "Periodic box has zero length along axis " << axis);
+                    "Periodic box has zero length along " << "xyz"[axis]);
         diagonal += GetLength(axis) * GetLength(axis);
     }
     m_tol = relative_tolerance * std::sqrt(diagonal);

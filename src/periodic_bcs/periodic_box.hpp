@@ -144,6 +144,11 @@ public:
         return 2 * axis + side;
     }
 
+    /// Name of box face `face` for user messages, e.g. "x minimum" (face numbers are internal)
+    static std::string FaceName(int face) {
+        return std::string(1, "xyz"[face / 2]) + (face % 2 == 0 ? " minimum" : " maximum");
+    }
+
     /// Edge number of the edge parallel to `axis` at the given sides of the two other axes (b < c)
     static int EdgeIndex(int axis, int side_b, int side_c) {
         return 4 * axis + side_b + 2 * side_c;
