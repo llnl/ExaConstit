@@ -589,6 +589,13 @@ PostProcessingDriver::PostProcessingDriver(std::shared_ptr<SimulationState> sim_
         }
 
         RegisterDefaultProjections();
+        // Periodic diagnostics: the fluctuation velocity, a nodal field like the velocity
+        // (filled at visualization steps by UpdatePeriodicDiagnostics())
+        if (options.post_processing.volume_averages.periodic_diagnostics) {
+            m_fluctuation_velocity = std::make_shared<mfem::ParGridFunction>(
+                m_sim_state->GetMeshParFiniteElementSpace().get());
+            *m_fluctuation_velocity = 0.0;
+        }
         InitializeGridFunctions();
         InitializeDataCollections(options);
     }
@@ -687,6 +694,8 @@ void PostProcessingDriver::UpdateFields(const int step, [[maybe_unused]] const d
 void PostProcessingDriver::Update(const int step, const double time) {
     CALI_CXX_MARK_SCOPE("postprocessing_update");
     UpdateFields(step, time);
+    // Before the data collections are saved: it fills the fluctuation velocity field
+    UpdatePeriodicDiagnostics(step, time);
 
     // Update data collections for visualization
     if (ShouldOutputVisualizationAtStep(step) && m_enable_visualization) {
@@ -709,6 +718,74 @@ void PostProcessingDriver::Update(const int step, const double time) {
 
     // HDF5 output: gather this step's rows to rank 0 and append them to the file
     m_file_manager->FinishOutputStep();
+}
+
+void PostProcessingDriver::UpdatePeriodicDiagnostics(const int step, const double time) {
+    if (!m_periodic_diagnostics) {
+        return;
+    }
+    const bool write_files = ShouldOutputAtStep(step);
+    const bool write_field = m_fluctuation_velocity && m_enable_visualization &&
+                             ShouldOutputVisualizationAtStep(step);
+    if (!write_files && !write_field) {
+        return;
+    }
+    CALI_CXX_MARK_SCOPE("postprocessing_periodic_diagnostics");
+    exaconstit::periodic::PeriodicSolverDiagnostics solver;
+    m_periodic_diagnostics(solver, write_field ? m_fluctuation_velocity.get() : nullptr);
+    if (!write_files) {
+        return;
+    }
+
+    // Current-volume average of the Cauchy stress (rank 0) and the reference-volume average of F
+    const auto stress = CombineRegionVolumeResults(
+        [this](const int region) {
+            return GetOrCalculateVolumeAverage(CalcType::STRESS, region);
+        },
+        6,
+        true);
+    double F_avg[9];
+    ReferenceVolumeAverageDefGrad(F_avg);
+    if (m_mpi_rank != 0 || !stress.is_valid) {
+        return;
+    }
+    const double* sigma = stress.data.HostRead();
+    const auto rows = exaconstit::periodic::MakePeriodicDiagnosticRows(
+        solver, sigma, stress.volume, F_avg);
+    const auto write = [&](const std::string& calc_type, const auto& row) {
+        m_file_manager->WriteVolumeAverage(
+            calc_type, -1, "", time, stress.volume, row.data(), static_cast<int>(row.size()));
+    };
+    write("periodic_consistency", rows.consistency);
+    write("periodic_macro_F", rows.macro_F);
+    write("periodic_hill_mandel", rows.hill_mandel);
+    write("periodic_multiplier_stress", rows.multiplier_stress);
+}
+
+double PostProcessingDriver::ReferenceVolumeAverageDefGrad(double F_avg[9]) {
+    auto def_grad = m_sim_state->GetQuadratureFunction("kinetic_grads", -1);
+    // [F / det F, 1 / det F] at every point, integrated over the current volume
+    mfem::expt::PartialQuadratureFunction scaled(def_grad->GetPartialSpaceShared(), 10, 0.0);
+    scaled.UseDevice(true);
+    const int npts = def_grad->Size() / 9;
+    const auto F = mfem::Reshape(def_grad->Read(), 9, npts);
+    auto S = mfem::Reshape(scaled.Write(), 10, npts);
+    mfem::forall(npts, [=] MFEM_HOST_DEVICE(int p) {
+        const double inv_det = 1.0 / mfem::kernels::Det<3>(&F(0, p));
+        for (int k = 0; k < 9; k++) {
+            S(k, p) = F(k, p) * inv_det;
+        }
+        S(9, p) = inv_det;
+    });
+    mfem::Vector integrals;
+    exaconstit::kernel::ComputeVolAvgTensorFromPartial<false>(
+        &scaled, integrals, 10, m_sim_state->GetOptions().solvers.rtmodel, MPI_COMM_WORLD);
+    const double* h = integrals.HostRead();
+    const double volume = h[9];
+    for (int k = 0; k < 9; k++) {
+        F_avg[k] = volume > 0.0 ? h[k] / volume : 0.0;
+    }
+    return volume;
 }
 
 void PostProcessingDriver::ContinueAfterRestart(const double restart_time) {
@@ -2250,6 +2327,10 @@ void PostProcessingDriver::InitializeGridFunctions() {
             m_map_gfs.emplace(disp_gf_name, m_sim_state->GetDisplacement());
             m_map_gfs.emplace(vel_gf_name, m_sim_state->GetVelocity());
             m_map_gfs.emplace(grain_gf_name, m_sim_state->GetGrains());
+            if (m_fluctuation_velocity) {
+                m_map_gfs.emplace(GetGridFunctionName("Fluctuation Velocity", 0),
+                                  m_fluctuation_velocity);
+            }
         }
     }
 
@@ -2262,6 +2343,10 @@ void PostProcessingDriver::InitializeGridFunctions() {
         m_map_gfs.emplace(disp_gf_name, m_sim_state->GetDisplacement());
         m_map_gfs.emplace(vel_gf_name, m_sim_state->GetVelocity());
         m_map_gfs.emplace(grain_gf_name, m_sim_state->GetGrains());
+        if (m_fluctuation_velocity) {
+            m_map_gfs.emplace(GetGridFunctionName("Fluctuation Velocity", -1),
+                              m_fluctuation_velocity);
+        }
     }
 
     UpdateFields(static_cast<int>(m_sim_state->GetSimulationCycle()), m_sim_state->GetTime());

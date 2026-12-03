@@ -353,7 +353,9 @@ void PeriodicConstraints::RightHandSide(const mfem::DenseMatrix& F_bar_dot, mfem
 }
 
 void PeriodicConstraints::MacroscopicDeformationGradient(
-    const mfem::ParGridFunction& current_coords, mfem::DenseMatrix& F_bar) const {
+    const mfem::ParGridFunction& current_coords,
+    mfem::DenseMatrix& F_bar,
+    mfem::Vector* anchor) const {
     // x[corner][comp]: gathered on the device (12 values), summed over the owners of each corner
     m_corner_values.SetSize(12);
     m_corner_values.UseDevice(true);
@@ -374,6 +376,10 @@ void PeriodicConstraints::MacroscopicDeformationGradient(
         for (int c = 0; c < 3; c++) {
             F_bar(c, k) = (x[3 * (k + 1) + c] - x[c]) / m_box->GetLength(k);
         }
+    }
+    if (anchor) {
+        anchor->SetSize(3);
+        std::copy(x, x + 3, anchor->HostWrite());
     }
 }
 

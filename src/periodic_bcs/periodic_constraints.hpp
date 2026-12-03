@@ -180,9 +180,23 @@ public:
      *
      * @param current_coords Current nodal coordinates on the velocity space's nodes
      * @param F_bar          Output 3x3
+     * @param anchor         If given, set to the current position of the anchor corner (the
+     *                       corner at the box minimum, pinned in every tied component), size 3
      */
     void MacroscopicDeformationGradient(const mfem::ParGridFunction& current_coords,
-                                        mfem::DenseMatrix& F_bar) const;
+                                        mfem::DenseMatrix& F_bar,
+                                        mfem::Vector* anchor = nullptr) const;
+
+    /**
+     * @brief Rows of C applied to the reference coordinate k in every component, \f$C X_k\f$
+     *
+     * Nonzero exactly on the rows whose jump spans axis k (the face rows of face pair k and the
+     * edge rows of the edges perpendicular to it): the periodic diagnostics group the constraint
+     * residual by axis with it. Rows of this rank; may be valid on the device only.
+     */
+    const mfem::Vector& GetCoordinateRows(int k) const {
+        return m_G[static_cast<std::size_t>(k)];
+    }
 
     /// Non-mortar elements, over all ranks, whose every node is constrained at a lower level, and
     /// that are covered by an extended neighbouring multiplier (reported at setup)

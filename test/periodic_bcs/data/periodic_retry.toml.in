@@ -2,7 +2,8 @@
 # RVE with automatic time stepping and at most 3 Newton iterations, so the elastic-plastic steps
 # fail at dt = 1 and are retried with a smaller dt. A retry must restart from the step's own
 # corner velocities and multipliers. Checked: average stress vs the stored reference, 1 vs 2
-# ranks, and the average deformation gradient against prod_k (I + dt_k Lbar).
+# ranks, and the periodic diagnostics: F_bar against prod_k (I + dt_k Lbar), eta_F, eta_C,
+# eta_HM and eta_S (check_periodic_diagnostics.py).
 Version = "0.9.0"
 basename = "periodic_retry"
 
@@ -84,5 +85,5 @@ basename = "periodic_retry"
     [PostProcessing.volume_averages]
         enabled = true
         stress = true
-        def_grad = true
+        periodic_diagnostics = true
         output_directory = "./results"

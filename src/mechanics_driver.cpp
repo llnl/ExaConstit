@@ -359,6 +359,16 @@ int main(int argc, char* argv[]) {
          * - Prepare performance and convergence monitoring
          */
         PostProcessingDriver post_process(sim_state, toml_opt);
+        // Periodic diagnostics (opt-in; validation allows them on periodic runs only): the
+        // post-processing asks the solver for the constraint residual, the internal power and
+        // the boundary forces at its output steps
+        if (toml_opt.post_processing.volume_averages.periodic_diagnostics && oper.IsPeriodic()) {
+            post_process.SetPeriodicDiagnosticsSource(
+                [&oper](exaconstit::periodic::PeriodicSolverDiagnostics& out,
+                        mfem::ParGridFunction* fluctuation) {
+                    oper.ComputePeriodicDiagnostics(out, fluctuation);
+                });
+        }
         /**
          * **PHASE 7: MAIN TIME-STEPPING LOOP**
          */

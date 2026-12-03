@@ -83,5 +83,5 @@ basename = "periodic_voce_ea"
     [PostProcessing.volume_averages]
         enabled = true
         stress = true
-        def_grad = true
+        periodic_diagnostics = true
         output_directory = "./results"

@@ -709,6 +709,14 @@ PostProcessingFileManager::GetSpecificFilename(const std::string& calc_type) con
         return vol_opts.avg_eq_pl_strain_fname;
     } else if (calc_type == "elastic_strain" || calc_type == "estrain") {
         return vol_opts.avg_elastic_strain_fname;
+    } else if (calc_type == "periodic_consistency") {
+        return vol_opts.periodic_consistency_fname;
+    } else if (calc_type == "periodic_macro_F") {
+        return vol_opts.periodic_macro_F_fname;
+    } else if (calc_type == "periodic_hill_mandel") {
+        return vol_opts.periodic_hill_mandel_fname;
+    } else if (calc_type == "periodic_multiplier_stress") {
+        return vol_opts.periodic_multiplier_stress_fname;
     } else {
         // Default naming for custom calculation types
         return "avg_" + calc_type + ".txt";
@@ -895,6 +903,15 @@ PostProcessingFileManager::GetVolumeAverageColumnNames(const std::string& calc_t
         return {"Ee11", "Ee22", "Ee33", "Ee23", "Ee13", "Ee12"};
     } else if (calc_type == "eps" || calc_type == "eq_pl_strain") {
         return {"Equiv_Plastic_Strain"}; // Shortened to fit better
+    } else if (calc_type == "periodic_consistency") {
+        // Periodic diagnostics (periodic_bcs/periodic_diagnostics.hpp, MakePeriodicDiagnosticRows)
+        return {"Max_Cv_minus_g", "Max_g", "eta_C", "eta_C_x", "eta_C_y", "eta_C_z"};
+    } else if (calc_type == "periodic_macro_F") {
+        return {"F11", "F21", "F31", "F12", "F22", "F32", "F13", "F23", "F33", "eta_F"};
+    } else if (calc_type == "periodic_hill_mandel") {
+        return {"Macro_Power", "Internal_Power", "HM_Residual", "eta_HM"};
+    } else if (calc_type == "periodic_multiplier_stress") {
+        return {"Sxx", "Syy", "Szz", "Syz", "Sxz", "Sxy", "eta_S"};
     }
     return {calc_type};
 }

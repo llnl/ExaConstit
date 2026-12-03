@@ -614,6 +614,20 @@ VolumeAverageOptions VolumeAverageOptions::from_toml(const toml::value& toml_inp
                                                                    "avg_elastic_strain_fname");
     }
 
+    if (toml_input.contains("periodic_diagnostics")) {
+        options.periodic_diagnostics = toml::find<bool>(toml_input, "periodic_diagnostics");
+    }
+    const std::pair<const char*, std::filesystem::path*> periodic_files[] = {
+        {"periodic_consistency_fname", &options.periodic_consistency_fname},
+        {"periodic_macro_F_fname", &options.periodic_macro_F_fname},
+        {"periodic_hill_mandel_fname", &options.periodic_hill_mandel_fname},
+        {"periodic_multiplier_stress_fname", &options.periodic_multiplier_stress_fname}};
+    for (const auto& [key, fname] : periodic_files) {
+        if (toml_input.contains(key)) {
+            *fname = toml::find<std::string>(toml_input, key);
+        }
+    }
+
     options.statistics_valid = parse_volume_statistics(
         toml_input, "[PostProcessing.volume_averages]", options.statistics);
     if (toml_input.contains("histograms")) {

@@ -805,6 +805,14 @@ bool ExaOptions::validate_periodic_bcs() const {
         return false;
 #endif
     }
+    const auto& vol_avg = post_processing.volume_averages;
+    if (vol_avg.periodic_diagnostics && (!mesh.periodicity || !vol_avg.enabled)) {
+        WARNING_0_OPT("Error: `PostProcessing.volume_averages.periodic_diagnostics` needs "
+                      "`Mesh.periodicity = true` and `PostProcessing.volume_averages.enabled = "
+                      "true` (it checks the periodic constraint and is written with the volume "
+                      "averages)");
+        return false;
+    }
     if (!mesh.periodicity) {
         if (!bcs.periodic_bcs.empty()) {
             WARNING_0_OPT("Error: `BCs.periodic_bcs` is given but `Mesh.periodicity` is false");
@@ -1654,6 +1662,14 @@ void ExaOptions::print_post_processing_options() const {
 
         std::cout << "    Additional averages: " << (vol_avg.additional_avgs ? "Yes" : "No")
                   << "\n";
+        std::cout << "    Periodic diagnostics: " << (vol_avg.periodic_diagnostics ? "Yes" : "No");
+        if (vol_avg.periodic_diagnostics) {
+            std::cout << " (" << vol_avg.periodic_consistency_fname << ", "
+                      << vol_avg.periodic_macro_F_fname << ", "
+                      << vol_avg.periodic_hill_mandel_fname << ", "
+                      << vol_avg.periodic_multiplier_stress_fname << ")";
+        }
+        std::cout << "\n";
     }
 
     std::cout << "  Output format: "

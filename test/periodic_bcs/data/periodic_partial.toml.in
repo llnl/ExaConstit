@@ -5,7 +5,9 @@
 # The average stress is compared between 1 and 2 ranks and against
 # periodic_partial_avg_stress.txt (no prototype oracle: the mortar_pbcs branch diverges on this
 # case; the average deformation gradient was checked to follow the imposed motion,
-# F11 = F22 = exp(-0.0005 t), F33 = 1 + 0.001 t).
+# F11 = F22 = exp(-0.0005 t), F33 = 1 + 0.001 t). The periodic diagnostics check F_bar of the x
+# and y columns, eta_F, eta_C and eta_S; not eta_HM, which here holds the power of the
+# velocity_bcs on the z faces (doc/periodic_bcs.md).
 Version = "0.9.0"
 basename = "periodic_partial"
 
@@ -92,5 +94,5 @@ basename = "periodic_partial"
     [PostProcessing.volume_averages]
         enabled = true
         stress = true
-        def_grad = true
+        periodic_diagnostics = true
         output_directory = "./results"

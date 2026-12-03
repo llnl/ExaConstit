@@ -52,6 +52,7 @@ set(EXACONSTIT_HEADERS
     periodic_bcs/rigid_mode_correction.hpp
     periodic_bcs/condensed_mech_operator.hpp
     periodic_bcs/hypre_matrix_utils.hpp
+    periodic_bcs/periodic_diagnostics.hpp
     sim_state/simulation_state.hpp
     sim_state/microstructure_hook.hpp
     sim_state/exa_sidre_parmesh.hpp
@@ -125,6 +126,7 @@ set(EXACONSTIT_SOURCES
     periodic_bcs/periodic_condensation.cpp
     periodic_bcs/rigid_mode_correction.cpp
     periodic_bcs/condensed_mech_operator.cpp
+    periodic_bcs/periodic_diagnostics.cpp
     sim_state/simulation_state.cpp
     sim_state/microstructure_hook.cpp
     sim_state/exa_sidre_parmesh.cpp

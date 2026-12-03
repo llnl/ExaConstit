@@ -1127,6 +1127,48 @@ grain_file = "grains.txt"
         # Creates: avg_elastic_strain_global.txt, avg_elastic_strain_region_*.txt
         avg_elastic_strain_fname = "avg_elastic_strain.txt"
 
+        # ===== Periodic Diagnostics (periodic runs only; off by default) =====
+        # How well a periodic run ([Mesh] periodicity = true) satisfies its constraint and the
+        # homogenization identities, checked from the run's own results at every output step
+        # (doc/periodic_bcs.md, "Is the result right?"; theory: doc/periodic_bcs_theory.md §15).
+        # Needs periodicity = true and enabled = true above: otherwise the run stops at
+        # validation. Nothing is computed when off; when on, each output step costs one
+        # internal force evaluation from the stored stresses and a few vector products.
+        # Everything is of the end of the step, averages over the current volume except eta_F.
+        # With visualization on, also writes the field "Fluctuation Velocity", the velocity
+        # minus the macroscopic (affine) part, zero at the box corners.
+        periodic_diagnostics = false
+
+        # Constraint consistency: how well C v = g holds
+        # Columns: time, volume, Max_Cv_minus_g, Max_g, eta_C, eta_C_x, eta_C_y, eta_C_z
+        #   eta_C = max|C v - g| / max(max|g|, max|C v|) over the constraint rows; the x, y, z
+        #   columns over the rows tying across that axis. Round-off with the condensed
+        #   formulation, about the Krylov tolerance with the saddle-point one.
+        # Creates: periodic_consistency_global.txt
+        periodic_consistency_fname = "periodic_consistency.txt"
+
+        # Macroscopic deformation gradient F_bar, from the box corners (exact)
+        # Columns: time, volume, F11, F21, F31, F12, F22, F32, F13, F23, F33 (column by column),
+        #   eta_F = max |<F>_0 - F_bar| / max |F_bar| over the periodic entries, with <F>_0 the
+        #   reference-volume average of F (the average theorem). Round-off in a good run.
+        # Creates: periodic_macro_F_global.txt
+        periodic_macro_F_fname = "periodic_macro_F.txt"
+
+        # Hill-Mandel power balance, per unit current volume
+        # Columns: time, volume, Macro_Power (avg stress : L_eff, L_eff = F_bar_dot F_bar^-1),
+        #   Internal_Power (v . f_int / volume), HM_Residual (their difference),
+        #   eta_HM = |HM_Residual| / |Macro_Power|. At the Newton tolerance's level in a fully
+        #   periodic run; velocity_bcs on non-periodic faces add their power.
+        # Creates: periodic_hill_mandel_global.txt
+        periodic_hill_mandel_fname = "periodic_hill_mandel.txt"
+
+        # Multiplier stress: the stress of the boundary forces (multipliers and reactions)
+        # Columns: time, volume, Sxx, Syy, Szz, Syz, Sxz, Sxy,
+        #   eta_S = max |multiplier stress - avg stress| / max |avg stress|. At the Newton
+        #   tolerance's level.
+        # Creates: periodic_multiplier_stress_global.txt
+        periodic_multiplier_stress_fname = "periodic_multiplier_stress.txt"
+
         # ===== Volume Statistics (optional) =====
         # An average hides how a quantity is spread over the volume (hot spots, the tail of
         # the plastic strain distribution, stress differences between grains). These options

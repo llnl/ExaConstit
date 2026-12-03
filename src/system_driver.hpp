@@ -19,6 +19,7 @@
 #include "periodic_bcs/periodic_amgf.hpp"
 #include "periodic_bcs/periodic_condensation.hpp"
 #include "periodic_bcs/periodic_constraints.hpp"
+#include "periodic_bcs/periodic_diagnostics.hpp"
 #include "periodic_bcs/periodic_warm_start.hpp"
 #include "periodic_bcs/saddle_point_preconditioner.hpp"
 /**
@@ -217,8 +218,13 @@ private:
     /// The macroscopic velocity gradient Lbar of the current BCs (row i, column j)
     mfem::DenseMatrix MacroscopicVelocityGradient() const;
 
-    /// The constraint right-hand side g = C (Lbar F_bar X) for the start of the current step
+    /// The constraint right-hand side g = C (Lbar F_bar X) for the start of the current step;
+    /// keeps its rate Lbar F_bar in m_periodic_F_bar_dot
     void PeriodicRightHandSide(mfem::Vector& g) const;
+
+    /// The rate \f$\dot{\bar F} = \bar L \bar F_n\f$ of the last PeriodicRightHandSide(): the
+    /// current step's (periodic diagnostics; set again by every step, so not checkpointed)
+    mutable mfem::DenseMatrix m_periodic_F_bar_dot;
 
     /// Hand PeriodicRightHandSide() to the constrained operator (fixed for the step's Newton)
     void UpdatePeriodicRightHandSide() const;
@@ -518,6 +524,28 @@ public:
      * Collective.
      */
     void ResumeFromCheckpoint();
+
+    /// Periodic boundary conditions are on (`[Mesh] periodicity = true`)
+    bool IsPeriodic() const {
+        return m_periodic != nullptr;
+    }
+
+    /**
+     * @brief The solver's part of the periodic diagnostics of the last converged step
+     *
+     * @param out         Constraint residual, F_bar and its rate, internal power and the first
+     *                    moment of the boundary forces (see PeriodicSolverDiagnostics)
+     * @param fluctuation If not null, set to the fluctuation velocity
+     *                    \f$\tilde v = v - \bar L_\mathrm{eff}(x - x_0)\f$ (x_0 the anchor corner,
+     *                    so \f$\tilde v\f$ is 0 at the corners), on the mesh's space
+     *
+     * Called by the post-processing (periodic_diagnostics on) after UpdateModel(), at output
+     * steps only. Evaluates the internal forces of the converged stresses once
+     * (NonlinearMechOperator::ComputeInternalForce()) and uses three velocity-sized temporaries;
+     * changes no solver state. Collective; periodic runs only.
+     */
+    void ComputePeriodicDiagnostics(exaconstit::periodic::PeriodicSolverDiagnostics& out,
+                                    mfem::ParGridFunction* fluctuation) const;
 
     /**
      * @brief Update velocity field with current boundary condition values.

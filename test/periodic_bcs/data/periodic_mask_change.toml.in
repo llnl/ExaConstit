@@ -2,8 +2,8 @@
 # periodic_voce_ea box, fully periodic for steps 1-2, then periodic in x and y only from step 3
 # (the z faces become traction free). The constraint is re-assembled from the cached pairing, the
 # multipliers of the rows that remain are kept. Checked: average stress vs the stored reference,
-# 1 vs 2 ranks, and the average deformation gradient of the x and y columns against
-# (I + dt Lbar)^n (check_average_deformation.py).
+# 1 vs 2 ranks, and the periodic diagnostics (check_periodic_diagnostics.py): F_bar of the x and
+# y columns against (I + dt Lbar)^n, eta_F, eta_C, eta_HM and eta_S.
 Version = "0.9.0"
 basename = "periodic_mask_change"
 
@@ -96,5 +96,5 @@ basename = "periodic_mask_change"
     [PostProcessing.volume_averages]
         enabled = true
         stress = true
-        def_grad = true
+        periodic_diagnostics = true
         output_directory = "./results"

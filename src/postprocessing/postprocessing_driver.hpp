@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "periodic_bcs/periodic_diagnostics.hpp"
+
 // Forward declaration to avoid circular includes
 class PostProcessingFileManager;
 class SurfaceQuantities;
@@ -74,6 +76,23 @@ public:
      * right after the checkpoint is restored and before the first step.
      */
     void ContinueAfterRestart(const double restart_time);
+
+    /// The solver's part of the periodic diagnostics (SystemDriver::ComputePeriodicDiagnostics())
+    using PeriodicDiagnosticsSource = std::function<void(
+        exaconstit::periodic::PeriodicSolverDiagnostics&, mfem::ParGridFunction*)>;
+
+    /**
+     * @brief Write the periodic diagnostics from now on (`periodic_diagnostics = true`)
+     *
+     * @param source Computes the solver's part of the diagnostics and, when given a grid
+     *               function, the fluctuation velocity (collective)
+     *
+     * Called once by the driver after construction, for periodic runs with the option on.
+     * Without it nothing periodic is computed. See UpdatePeriodicDiagnostics().
+     */
+    void SetPeriodicDiagnosticsSource(PeriodicDiagnosticsSource source) {
+        m_periodic_diagnostics = std::move(source);
+    }
 
     /**
      * @brief Calculate and output volume-averaged quantities
@@ -235,7 +254,7 @@ private:
      */
     CalcType GetCalcType(const std::string& calc_type_str);
 
-EXACONSTIT_CUDA_PRIVATE:
+    EXACONSTIT_CUDA_PRIVATE:
     /**
      * @brief Fill the per-point values of a built-in volume quantity on a region
      *
@@ -628,6 +647,34 @@ private:
      * Every region's I/O root sends its result to rank 0. Used by CombineRegionVolumeResults()
      * and by the volume statistics, which combine the region results differently.
      */
+    /**
+     * @brief Periodic diagnostics of this step (no-op unless SetPeriodicDiagnosticsSource() ran)
+     *
+     * @param step Current time step
+     * @param time Current simulation time
+     *
+     * At volume average output steps: asks the solver for its part, adds the current-volume
+     * average of the Cauchy stress (the "stress" average, cached for PrintVolValues()) and the
+     * reference-volume average of F (ReferenceVolumeAverageDefGrad()), and writes the rows of
+     * MakePeriodicDiagnosticRows() to the periodic_consistency, periodic_macro_F,
+     * periodic_hill_mandel and periodic_multiplier_stress files (global, rank 0). At
+     * visualization output steps: fills the "Fluctuation Velocity" field. Collective.
+     */
+    void UpdatePeriodicDiagnostics(const int step, const double time);
+
+    /**
+     * @brief Volume average of the deformation gradient over the reference volume (collective)
+     *
+     * @param F_avg Output, \f$\langle F\rangle_{\Omega_0}\f$ column by column (9 values)
+     * @return The reference volume \f$|\Omega_0|\f$
+     *
+     * From "kinetic_grads" (F of the end of the step, all elements) with the reference weights
+     * \f$w_q \det J_q / \det F_q\f$ (\f$\det J_q\f$ of the current mesh), i.e. the integrals of
+     * F / det F and 1 / det F over the current volume. ExaConstit's def_grad average weighs by the
+     * current volume instead; the average theorem (theory manual (15.1)) is of this one.
+     */
+    double ReferenceVolumeAverageDefGrad(double F_avg[9]);
+
     std::vector<VolumeAverageData>
     GatherRegionVolumeResults(const std::function<VolumeAverageData(int)>& region_result,
                               const int data_size);
@@ -1012,7 +1059,7 @@ private:
         const bool global,
         std::function<std::shared_ptr<mfem::expt::PartialQuadratureFunction>(int)> point_values);
 
-EXACONSTIT_CUDA_PRIVATE:
+    EXACONSTIT_CUDA_PRIVATE:
     /**
      * @brief Per-point values of a built-in quantity for its statistics
      *
@@ -1022,8 +1069,8 @@ EXACONSTIT_CUDA_PRIVATE:
      */
     std::shared_ptr<mfem::expt::PartialQuadratureFunction>
     BuiltInStatisticsPoints(const CalcType calc_type, const int region);
-private:
 
+private:
     /**
      * @brief Statistics of an output on a region for this output step (computed once, cached
      *        until ClearVolumeAverageCache(); collective on the region's communicator)
@@ -1330,6 +1377,12 @@ private:
      * reducing memory usage for simulations that only need volume averaging.
      */
     bool m_enable_visualization;
+
+    /// Solver's part of the periodic diagnostics; empty unless they are on
+    PeriodicDiagnosticsSource m_periodic_diagnostics;
+
+    /// "Fluctuation Velocity" field (periodic diagnostics with visualization on; else null)
+    std::shared_ptr<mfem::ParGridFunction> m_fluctuation_velocity;
 
     /**
      * @brief Visualization output frequency (every N time steps)

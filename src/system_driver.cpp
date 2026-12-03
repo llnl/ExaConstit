@@ -777,16 +777,143 @@ mfem::DenseMatrix SystemDriver::MacroscopicVelocityGradient() const {
 void SystemDriver::PeriodicRightHandSide(mfem::Vector& g) const {
     // g = C (Fbar_dot X) with Fbar_dot = Lbar Fbar, Fbar exact from the corners at the start of
     // the step (theory manual (3.8)); constant within the step so Newton has a fixed target
-    mfem::DenseMatrix F_bar, F_bar_dot(3);
+    mfem::DenseMatrix F_bar;
     m_periodic->MacroscopicDeformationGradient(*m_sim_state->GetTimeStartCoords(), F_bar);
-    mfem::Mult(MacroscopicVelocityGradient(), F_bar, F_bar_dot);
-    m_periodic->RightHandSide(F_bar_dot, g);
+    m_periodic_F_bar_dot.SetSize(3);
+    mfem::Mult(MacroscopicVelocityGradient(), F_bar, m_periodic_F_bar_dot);
+    m_periodic->RightHandSide(m_periodic_F_bar_dot, g);
 }
 
 void SystemDriver::UpdatePeriodicRightHandSide() const {
     mfem::Vector g;
     PeriodicRightHandSide(g);
     m_periodic_operator->SetConstraintRightHandSide(g);
+}
+
+void SystemDriver::ComputePeriodicDiagnostics(exaconstit::periodic::PeriodicSolverDiagnostics& out,
+                                              mfem::ParGridFunction* fluctuation) const {
+    CALI_CXX_MARK_SCOPE("system_driver_periodic_diagnostics");
+    MFEM_VERIFY(m_periodic, "ComputePeriodicDiagnostics: not a periodic run");
+    auto fe_space = m_sim_state->GetMeshParFiniteElementSpace();
+    // The node / component views below assume ExaConstit's node-major velocity space
+    MFEM_VERIFY(fe_space->GetOrdering() == mfem::Ordering::byNODES,
+                "ComputePeriodicDiagnostics: the velocity space must be ordered byNODES");
+    const MPI_Comm comm = fe_space->GetComm();
+    const mfem::Vector& v = *m_sim_state->GetPrimalField();
+    const int size = v.Size();
+    const int nnodes = size / 3;
+    const auto mem = mfem::Device::GetMemoryType();
+
+    // F_bar from the corners at the end of the step, and the step's rate
+    mfem::Vector anchor;
+    m_periodic->MacroscopicDeformationGradient(
+        *m_sim_state->GetCurrentCoords(), out.F_bar, &anchor);
+    out.F_bar_dot = m_periodic_F_bar_dot;
+    for (std::size_t j = 0; j < 3; j++) {
+        for (std::size_t i = 0; i < 3; i++) {
+            out.tied[j][i] = m_periodic->GetMask().face_pair[j][i];
+        }
+    }
+
+    // Constraint residual C v - g (the operator's g, that of the step), overall and by axis.
+    // Multiplier-sized (the rank's boundary rows): read on the host.
+    {
+        mfem::Vector r, g;
+        m_periodic_operator->ConstraintResidual(v, r);
+        m_periodic->RightHandSide(m_periodic_F_bar_dot, g);
+        const double* r_h = r.HostRead();
+        const double* g_h = g.HostRead();
+        const double* G_h[3] = {m_periodic->GetCoordinateRows(0).HostRead(),
+                                m_periodic->GetCoordinateRows(1).HostRead(),
+                                m_periodic->GetCoordinateRows(2).HostRead()};
+        // residual, rhs, Cv, residual per axis
+        double local[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        for (int row = 0; row < r.Size(); row++) {
+            const double res = std::abs(r_h[row]);
+            local[0] = std::max(local[0], res);
+            local[1] = std::max(local[1], std::abs(g_h[row]));
+            local[2] = std::max(local[2], std::abs(r_h[row] + g_h[row]));
+            for (int k = 0; k < 3; k++) {
+                if (G_h[k][row] != 0.0) {
+                    local[3 + k] = std::max(local[3 + k], res);
+                }
+            }
+        }
+        double global[6];
+        MPI_Allreduce(local, global, 6, MPI_DOUBLE, MPI_MAX, comm);
+        out.constraint_residual_max = global[0];
+        out.constraint_rhs_max = global[1];
+        out.constraint_cv_max = global[2];
+        for (std::size_t k = 0; k < 3; k++) {
+            out.constraint_residual_axis_max[k] = global[3 + k];
+        }
+    }
+
+    // Internal forces of the converged stresses on the end-of-step mesh, and their power
+    mfem::Vector f_int(size, mem);
+    f_int.UseDevice(true);
+    mech_operator->ComputeInternalForce(f_int);
+    out.internal_power = mfem::InnerProduct(comm, v, f_int);
+
+    // Boundary forces b: the multipliers' forces on the free DOFs, -C_e^T lambda (the residual
+    // is f_int + C_e^T lambda), and the reactions f_int on the essential DOFs (pinned corners and
+    // velocity_bcs)
+    mfem::Vector b(size, mem);
+    b.UseDevice(true);
+    m_periodic->GetJacobianBlock().MultTranspose(m_lambda, b);
+    b.Neg();
+    {
+        const mfem::Array<int>& ess = m_periodic->GetEssentialTrueDofs();
+        const auto ess_d = ess.Read();
+        const auto f_d = f_int.Read();
+        auto b_d = b.ReadWrite();
+        mfem::forall(ess.Size(), [=] MFEM_HOST_DEVICE(int k) {
+            b_d[ess_d[k]] = f_d[ess_d[k]];
+        });
+    }
+    // M_ij = sum_a b_(a,i) x_(a,j) = b . y with y = x_j in component i and 0 elsewhere (f_int's
+    // storage holds y from here on)
+    mfem::Vector x(size, mem);
+    x.UseDevice(true);
+    m_sim_state->GetCurrentCoords()->GetTrueDofs(x);
+    mfem::Vector& y = f_int;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            const auto X = mfem::Reshape(x.Read(), nnodes, 3);
+            auto Y = mfem::Reshape(y.Write(), nnodes, 3);
+            mfem::forall(nnodes, [=] MFEM_HOST_DEVICE(int n) {
+                for (int c = 0; c < 3; c++) {
+                    Y(n, c) = (c == i) ? X(n, j) : 0.0;
+                }
+            });
+            out.force_moment(i, j) = mfem::InnerProduct(comm, b, y);
+        }
+    }
+
+    if (fluctuation) {
+        // v_tilde = v - L_eff (x - x_0), L_eff = F_bar_dot F_bar^-1; b's storage holds it
+        mfem::DenseMatrix F_inv(3), L_eff(3);
+        mfem::CalcInverse(out.F_bar, F_inv);
+        mfem::Mult(out.F_bar_dot, F_inv, L_eff);
+        double L[9];
+        double x0[3];
+        for (int i = 0; i < 3; i++) {
+            x0[i] = anchor(i);
+            for (int j = 0; j < 3; j++) {
+                L[3 * i + j] = L_eff(i, j);
+            }
+        }
+        const auto V = mfem::Reshape(v.Read(), nnodes, 3);
+        const auto X = mfem::Reshape(x.Read(), nnodes, 3);
+        auto T = mfem::Reshape(b.Write(), nnodes, 3);
+        mfem::forall(nnodes, [=] MFEM_HOST_DEVICE(int n) {
+            for (int i = 0; i < 3; i++) {
+                T(n, i) = V(n, i) - L[3 * i] * (X(n, 0) - x0[0]) -
+                          L[3 * i + 1] * (X(n, 1) - x0[1]) - L[3 * i + 2] * (X(n, 2) - x0[2]);
+            }
+        });
+        fluctuation->SetFromTrueDofs(b);
+    }
 }
 
 const mfem::Array<int>& SystemDriver::GetEssTDofList() {

@@ -1626,6 +1626,29 @@ struct VolumeAverageOptions {
     bool additional_avgs = false;
 
     /**
+     * @brief Periodic diagnostics: how well a periodic run satisfies its constraint and the
+     * homogenization identities (theory manual §15)
+     *
+     * Off by default; needs `[Mesh] periodicity = true` and `enabled = true` (validated in
+     * ExaOptions::validate_periodic_bcs()). Writes the four files below (with the usual
+     * "_global" suffix) at output_frequency, and, with visualization on, the field
+     * "Fluctuation Velocity". Nothing is computed when off. See doc/periodic_bcs.md.
+     */
+    bool periodic_diagnostics = false;
+
+    /// Constraint consistency file: max |C v - g| and the eta_C ratios
+    std::filesystem::path periodic_consistency_fname = "periodic_consistency.txt";
+
+    /// Macroscopic deformation gradient file: F_bar from the corners and eta_F
+    std::filesystem::path periodic_macro_F_fname = "periodic_macro_F.txt";
+
+    /// Hill-Mandel file: macroscopic and internal stress power, their difference and eta_HM
+    std::filesystem::path periodic_hill_mandel_fname = "periodic_hill_mandel.txt";
+
+    /// Multiplier stress file: the stress of the boundary forces and eta_S
+    std::filesystem::path periodic_multiplier_stress_fname = "periodic_multiplier_stress.txt";
+
+    /**
      * @brief Output directory for volume average files
      */
     std::filesystem::path output_directory = "results";

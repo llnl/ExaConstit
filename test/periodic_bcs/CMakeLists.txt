@@ -188,8 +188,10 @@ endforeach()
 #   saddle-point formulation (MFEM with SuperLU_DIST only); *_trdog the trust-region dogleg on the
 #   condensed residual (§14.9); *_p2 order 2 (LOR boundary, §9.7) and *_bbar the B-bar
 #   integrator, against their own references (data/<deck>_avg_stress.txt)
-# Also, per deck, the average deformation gradient of the periodic columns against
-# (I + dt Lbar)^n, exact for any material (check_average_deformation.py)
+# Also, per deck, the periodic diagnostics (periodic_diagnostics = true in every deck;
+# check_periodic_diagnostics.py): F_bar of the periodic columns against (I + dt Lbar)^n, exact for
+# any material; eta_F (the average theorem) and eta_C (C v = g) at round-off; eta_HM (Hill-Mandel)
+# and eta_S (multiplier stress) at the Newton tolerance's level
 # The average stress must match between the rank counts and the stored reference
 # data/<deck>_avg_stress.txt. Each run starts from an empty results directory (the average files
 # are appended to, so a rerun would otherwise add rows).
@@ -384,23 +386,30 @@ if(Python3_Interpreter_FOUND)
             if(_src STREQUAL "periodic_retry")
                 set(_dt auto) # each accepted step's dt from the time column
             endif()
-            # The average F is weighted by the current volume, so it equals (I + dt Lbar)^n only
-            # up to the covariance of F with det F over the RVE. B-bar constrains the dilatation
-            # per element only, and at p = 2 on the hex decks det F scatters inside the elements
-            # enough for that term to reach a few 1e-6 (hex 5^3: 2.1e-6 after 5 steps; the
-            # reference-volume average matches to 1e-12). The tet B-bar decks stay at 1e-6
-            # (5.0e-7): a looser check would have passed the old non-matching order-2 coupling
-            # (4.5e-6 there).
-            set(_avg_f_tol 1e-6)
-            if(_deck MATCHES "^periodic_voce_.*_p2_bbar")
-                set(_avg_f_tol 1e-5)
+            # F_bar comes from the corners and is exact; the tolerance covers the 9 digits the
+            # file is written with. eta_F (reference-volume average of F against F_bar, B-bar
+            # included) is at round-off on every deck (largest 1.6e-14), and so is eta_C on the
+            # condensed formulation (largest 3.6e-16). On the saddle-point formulation C v = g
+            # holds to the Krylov tolerance (rel_tol 1e-10): eta_C up to 8.4e-10 (MINRES, hex
+            # p = 2 B-bar). eta_HM and eta_S reflect the Newton residual (rel_tol 5e-5): largest
+            # 2.0e-6 and 4.2e-6, at the first step of the periodic_voce decks. The partial deck's
+            # eta_HM holds the power of its velocity_bcs (up to 2.5e-3), so it is not checked there.
+            set(_eta_C 1e-12)
+            if(_deck MATCHES "_(saddle|amgf)(_gpu)?$")
+                set(_eta_C 1e-8)
             endif()
-            blt_add_test(NAME    test_${_deck}_average_F_np${_np}
+            set(_hm_check --max-eta-HM 2e-5)
+            if(_src STREQUAL "periodic_partial")
+                set(_hm_check)
+            endif()
+            blt_add_test(NAME    test_${_deck}_diagnostics_np${_np}
                          COMMAND ${Python3_EXECUTABLE}
-                                 ${CMAKE_CURRENT_SOURCE_DIR}/check_average_deformation.py
-                                 ${_run_dir}/results ${_dt} "-0.0005 0 0 0 -0.0005 0 0 0 0.001"
-                                 ${_columns} ${_avg_f_tol})
-            set_tests_properties(test_${_deck}_average_F_np${_np} PROPERTIES
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/check_periodic_diagnostics.py
+                                 ${_run_dir}/results --dt ${_dt}
+                                 --L "-0.0005 0 0 0 -0.0005 0 0 0 0.001" --columns ${_columns}
+                                 --tol-F 1e-6 --max-eta-F 1e-12 --max-eta-C ${_eta_C}
+                                 ${_hm_check} --max-eta-S 2e-5)
+            set_tests_properties(test_${_deck}_diagnostics_np${_np} PROPERTIES
                                  FIXTURES_REQUIRED ${_deck}_np${_np})
         endforeach()
         if("2" IN_LIST _pv_rank_counts)
@@ -411,6 +420,46 @@ if(Python3_Interpreter_FOUND)
                                  FIXTURES_REQUIRED "${_deck}_np1;${_deck}_np2")
         endif()
     endforeach()
+
+    # Periodic diagnostics on a homogeneous RVE: periodic_voce_ea with every element in grain 1
+    # (one crystal orientation), so the exact solution is affine and the fluctuation velocity is
+    # zero. The Hill-Mandel residual is then the power of the Newton residual on a zero
+    # fluctuation, and eta_HM, eta_C and eta_F are all at round-off (largest 1.3e-14), elastic
+    # and plastic steps alike. eta_S still reflects the Newton residual, as in the polycrystals.
+    set(_uniform_np 2)
+    if(_uniform_np GREATER EXACONSTIT_TEST_MAX_MPI_TASKS)
+        set(_uniform_np 1)
+    endif()
+    set(_uniform_dir ${CMAKE_CURRENT_BINARY_DIR}/periodic_voce_ea_uniform)
+    file(MAKE_DIRECTORY ${_uniform_dir})
+    string(REPEAT "1\n" 125 _uniform_grains)
+    file(WRITE ${_uniform_dir}/grains_uniform.txt "${_uniform_grains}")
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/periodic_voce_ea.toml.in _text)
+    string(CONFIGURE "${_text}" _text @ONLY)
+    string(REPLACE "${EXACONSTIT_TEST_DATA_DIR}/grains.txt" "${_uniform_dir}/grains_uniform.txt"
+           _text "${_text}")
+    string(REPLACE "basename = \"periodic_voce_ea\"" "basename = \"periodic_voce_ea_uniform\""
+           _text "${_text}")
+    file(WRITE ${_uniform_dir}/periodic_voce_ea_uniform.toml "${_text}")
+    add_test(NAME              test_periodic_voce_ea_uniform_clean
+             COMMAND           ${CMAKE_COMMAND} -E rm -rf ${_uniform_dir}/results)
+    set_tests_properties(test_periodic_voce_ea_uniform_clean PROPERTIES
+                         FIXTURES_SETUP periodic_voce_ea_uniform_clean)
+    blt_add_test(NAME              test_periodic_voce_ea_uniform
+                 COMMAND           $<TARGET_FILE:mechanics> -opt periodic_voce_ea_uniform.toml
+                 NUM_MPI_TASKS     ${_uniform_np}
+                 WORKING_DIRECTORY ${_uniform_dir})
+    set_tests_properties(test_periodic_voce_ea_uniform PROPERTIES
+                         FIXTURES_REQUIRED periodic_voce_ea_uniform_clean
+                         FIXTURES_SETUP    periodic_voce_ea_uniform)
+    blt_add_test(NAME    test_periodic_voce_ea_uniform_diagnostics
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/check_periodic_diagnostics.py
+                         ${_uniform_dir}/results --dt 1.0 --L "-0.0005 0 0 0 -0.0005 0 0 0 0.001"
+                         --tol-F 1e-6 --max-eta-F 1e-12 --max-eta-C 1e-12 --max-eta-HM 1e-12
+                         --max-eta-S 2e-5)
+    set_tests_properties(test_periodic_voce_ea_uniform_diagnostics PROPERTIES
+                         FIXTURES_REQUIRED periodic_voce_ea_uniform)
 
     # Retried CUSTOM steps (data/retry_custom.toml.in): the schedules
     #   retried   0.25 0.25 1 1 0.25 0.25, the velocity gradient changing at cycles 4 and 6
