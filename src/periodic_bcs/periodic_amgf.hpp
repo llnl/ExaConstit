@@ -39,9 +39,10 @@
  * iteration (SuperLURowLocMatrix), and every application moves P^T r to the host and A_s^{-1} P^T r
  * back (vectors of the subspace size; MFEM's SuperLUSolver::Mult and hypre's Mult handle the
  * validity flags). SuperLU_DIST then runs the Schur complement updates of the factorization on
- * the GPU; its triangular solves stay on the host. MFEM must value-initialize SuperLUSolver's
- * solve structure (developers_guide.md), or SuperLU_DIST frees uninitialized device pointers at
- * each refactorization.
+ * the GPU; its triangular solves, which run at every application, stay on the host unless the
+ * environment sets SUPERLU_ACC_SOLVE=1. MFEM must value-initialize SuperLUSolver's solve structure
+ * (developers_guide.md), or SuperLU_DIST frees uninitialized device pointers at each
+ * refactorization.
  */
 
 namespace exaconstit::periodic {
