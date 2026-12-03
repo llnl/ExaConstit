@@ -2,16 +2,16 @@
 
 ## A Unified Theory Reference for ExaConstit
 
-> **Document 1 of 3.** This is the *theory* document. It is the single,
-> self-contained mathematical reference for mortar-based periodic boundary
-> conditions (PBC) as deployed in ExaConstit — LLNL's GPU-targeted finite-strain
-> crystal-plasticity finite-element code (MFEM / RAJA / ExaCMech). It supersedes and
-> unifies the separate design notes that preceded it; it is meant to stand alone, so
-> that nothing outside it (and outside the published literature it cites) is needed
-> to understand the formulation. A companion *implementation* document carries the
-> algorithms, MPI strategy, matrix-free kernels, and build mechanics at pseudo-code
-> depth. A companion *lessons* document carries the traps, the diagnostic
-> signatures, and the things to avoid.
+> **The theory document.** This is the single, self-contained mathematical
+> reference for mortar-based periodic boundary conditions (PBC) as deployed in
+> ExaConstit — LLNL's GPU-targeted finite-strain crystal-plasticity finite-element
+> code (MFEM / RAJA / ExaCMech). It supersedes and unifies the separate design notes
+> that preceded it; it is meant to stand alone, so that nothing outside it (and
+> outside the published literature it cites) is needed to understand the
+> formulation. How to use the periodic boundary conditions is in
+> `doc/periodic_bcs.md`; the code map and the rules for changing the code are in
+> `developers_guide.md` (Periodic Boundary Conditions) and in the doxygen of
+> `src/periodic_bcs/`.
 >
 > **What this document covers.** The continuum homogenization problem and why
 > periodicity is the right boundary condition for a heterogeneous body (§1, §4); the
@@ -39,8 +39,9 @@
 > **Citations.** All citations point to the published literature — papers, books, and
 > software projects — listed in §18. Sources are given inline in author-year form at
 > the point of use, e.g. (Wohlmuth 2000), and each major section closes with a
-> *Sources* note collecting the primary references for that section's results. There
-> are no references to any other internal document; this one is complete on its own.
+> *Sources* note collecting the primary references for that section's results. Apart
+> from the user guide and the developer documentation named above, it refers to no
+> other document; the theory is complete on its own.
 
 ---
 
@@ -140,9 +141,9 @@ in §2.
 | Symbol | Meaning |
 |---|---|
 | $K,\ K^{(n)}$ | Tangent-stiffness operator (linear-elastic or consistent crystal-plasticity tangent). |
-| $K_e,\ K_{\text{full}}$ | Corner-eliminated and full (un-eliminated) stiffness; the distinction matters for RHS construction (§5.3, §13.3). |
-| $K_\gamma$ | Augmented stiffness, $K_\gamma=K+\gamma C^TC$. |
-| $\hat S,\ \hat S_\gamma$ | Dual Schur complement $CK^{-1}C^T$ and its augmented form. |
+| $K_e,\ K_{\text{full}}$ | Corner-eliminated and full (un-eliminated) stiffness; the distinction matters for RHS construction (§5.3, §13.4). |
+| $K_\gamma$ | Augmented stiffness: $K+\gamma C^TC$ in §14.1; ExaConstit uses the weighted $K_e+\gamma C_e^T\hat S^{-1}C_e$ (§14.2). |
+| $\hat S,\ \hat S_\gamma$ | Dual Schur complement $CK^{-1}C^T$ and its augmented form; in the code $\hat S$ is the diagonal approximation $\mathrm{diag}(C_e\,\mathrm{diag}(K_e)^{-1}C_e^T)$. |
 | $\mathcal N,\ R,\ j(r)$ | Condensation (§14.7): the non-mortar DOFs that carry a multiplier (one per constraint row: the row's own node and component), all other velocity DOFs, and the non-mortar DOF of row $r$. |
 | $E_{\mathcal N},\ C_{\mathcal N},\ L$ | Injection of the rows into their non-mortar DOFs; the non-mortar columns of $C_e$, $C_{\mathcal N}=-D_{\mathcal N}(I-L)$ with $L$ nilpotent. |
 | $Y,\ Q,\ Z,\ \Pi_R$ | $Y=C_{\mathcal N}^{-1}C_R$, $Q=E_{\mathcal N}C_{\mathcal N}^{-1}$, the null-space basis $Z=\Pi_R-E_{\mathcal N}Y$ ($C_eZ=0$), and the identity on the kept DOFs. |
@@ -201,27 +202,27 @@ relevant pair is C versus D, and the choice is D (§5.2).
 
 | Label | Strategy | Status in ExaConstit |
 |---|---|---|
-| strict dual | closed-form biorthogonal dual where the lumped diagonal is positive | used for $p=1$ and 1D/tensor-product $p\ge2$ |
-| feasible dual | biorthogonal on a Popp-transformed basis (§8.5) | available; not the default route |
-| quasi-dual | relaxed dimension, $\dim M_h<\dim W_h$ (§8.4) | reserved for cubic+ tetrahedra |
-| **LOR** | order-1 multiplier on a refined boundary submesh (§9) | **default higher-order route** |
+| strict dual | closed-form biorthogonal dual where the lumped diagonal is positive | used for $p=1$ |
+| feasible dual | biorthogonal on a Popp-transformed basis (§8.5) | not implemented |
+| quasi-dual | relaxed dimension, $\dim M_h<\dim W_h$ (§8.4) | not implemented |
+| **LOR** | order-$p$ dual on the LOR boundary (§9.7): multipliers in the LOR space, biorthogonal to the order-$p$ shapes | **used for $p\ge2$** (box-edge rows stay LOR linear) |
 
 ### p/1 LOR stabilization remedies (§9.3)
 
 | Label | Remedy | Default? |
 |---|---|---|
-| R1 | Belgacem crosspoint modification | yes (via §10 modifications on the refined mesh) |
+| R1 | Belgacem crosspoint modification | yes, per order-$p$ element (§9.7) |
 | R2 | $p/(p-2)$ multiplier pairing | no (suboptimal, locking-prone) |
-| R3 | Barbosa–Hughes residual stabilization | opt-in (academic rate studies) |
+| R3 | Barbosa–Hughes residual stabilization | not implemented |
 
 ### Preconditioning / solver paths (§14.3)
 
 | Label | Approach | Priority |
 |---|---|---|
-| **Path A** | AMG-with-filtering on $K$ | infrastructure step |
+| Path A | AMG-with-filtering on $K$ | `preconditioner = "AMGF"` with `periodic_augmentation = 0` |
 | Path B | AMGF on the dual Schur complement | documented alternative |
-| Path C | block-triangular preconditioner | documented alternative |
-| **Path D** | augmented Lagrangian + AMGF on $K_\gamma$ | **performance target** |
+| Path C | block upper-triangular preconditioner | implemented: the GMRES form of §14.2 |
+| Path D | augmented (weighted, §14.2) + AMGF on $K_\gamma$ | available, not recommended (slower and larger than Path E at every size measured) |
 | **Path E** | condensation of the non-mortar velocities, any Krylov solver on an SPD system (§14.7) | **default** |
 
 ### The transfer-argument chain (§3.6)
@@ -529,15 +530,15 @@ vector FE space built with component-major ("byVDIM") ordering silently produces
 wrong constraint matrix (the strides interleave components, so a constraint intended
 for the $x$-component lands partly on $y$). This produces no error message — assembly
 succeeds and the solve runs — so it is a setup invariant that must be checked, not
-trusted; it is logged as a trap in the lessons document.
+trusted.
 
 ## §2.6 Steps versus iterations
 
 Superscripts $(n)$, $(n{+}1)$ index load steps. "Step" without qualification means a
 *load step* (one advance of the macroscopic state and the mesh); "iteration" means a
 *Newton iteration* within a step; "Krylov iteration" is the inner linear solve. The
-distinction matters for the warm-start discussion (§13.3), which operates between
-steps, and for the inner-solver mode (§13.1), which operates within an iteration.
+distinction matters for the warm-start discussion (§13.4), which operates between
+steps, and for the inner-solver mode (§13.2), which operates within an iteration.
 
 > **Sources.** Continuum kinematics and the Piola transform: Bonet & Wood (2008);
 > Belytschko, Liu & Moran (2014). The dual-side multiplier convention: Wohlmuth
@@ -1340,11 +1341,13 @@ For axis-aligned periodic boundaries the geometry simplifies: in 2D a nonmortar 
 at $(x,0)$ maps under $\Pi$ to $(x,L)$ and the mortar lookup is a 1D parameter search;
 in 3D a point at $(x,0,z)$ on the $y=0$ face maps to $(x,L,z)$ and the lookup is a
 two-parameter search on the mortar quad (or a barycentric search on a mortar triangle).
-For matching meshes the lookup is direct indexing (§6.5); for non-matching meshes it
-needs a spatial search and polygon clipping (§11). The full algorithm, including the
-broad-phase search and the clipping, is in the implementation document.
+ExaConstit integrates every pair the same way, matching or not: each non-mortar
+element is clipped against each overlapping mortar element in the face plane, and the
+mortar shapes are evaluated at the image of each quadrature point through the inverse
+of the mortar element's plane map (exact for triangles, Newton for quadrilaterals).
+The search and the clipping are described in §11.2.
 
-## §6.5 The conforming "free-pass" case
+## §6.5 The conforming case
 
 When the opposite faces happen to match node-for-node, every nonmortar Gauss point
 maps to a mortar element at the parametrically-corresponding location (modulo the
@@ -1357,12 +1360,12 @@ $$
 where $\delta_{ik}$ is the Kronecker delta (1 if $i=k$, else 0). After the implicit row
 scaling by $D^{-1}$, each constraint row reduces to a $+1$ on the nonmortar DOF and a
 $-1$ on its matched mortar partner — exactly the node-coupled periodicity a hand-written
-matching-mesh implementation would produce. So the conforming case is both a fast path
-and a correctness baseline: build a trivially conforming RVE, confirm $C$ has the
+matching-mesh implementation would produce. This is a *property* the general
+(clipped) assembly reproduces on matching faces, not a separate code path, and it is a
+correctness baseline: build a trivially conforming RVE, confirm $C$ has the
 signed-identity structure (up to the crosspoint modifications of §10), and run the
-patch test. It is also the bridge used to validate the non-conforming clipped
-assembler — forcing a matching mesh through the clipped path must reproduce this same
-$(D,A^m)$ to rounding (§11.2).
+patch test. ExaConstit's unit tests check it in the form "periodic fields satisfy
+$Cu=0$ on matching meshes" (the `MortarAssembly` tests).
 
 > **Sources.** The mortar weak form and the standard-vs-dual multiplier choice:
 > Bernardi, Maday & Patera (1994); Wohlmuth (2000). The mortar/nonmortar coupling
@@ -1880,11 +1883,15 @@ dual-basis machinery of §7 with no higher-order dual construction at all. It is
 design the Tribol contact library uses for high-order contact in MFEM (Chin 2023), and
 it is idiomatic to the LLNL/MFEM ecosystem.
 
-## §9.1 The Pazner–Kolev coincidence property
+## §9.1 The LOR coincidence property
 
 The geometric fact that makes LOR exact (rather than an approximation) is the
 coincidence between the Lagrange nodes of a $P_p$ element and the vertices of a
-uniformly refined mesh (Pazner & Kolev 2021):
+uniformly refined mesh. The same correspondence underlies low-order-refined
+preconditioners for high-order matrix-free continuous and discontinuous Galerkin
+discretizations (Pazner 2020), and Kolev & Pazner (2022) construct transfer operators
+between a high-order space and its LOR space that are conservative, constant preserving
+and high-order accurate (proved for affine geometries):
 $$
 \{\text{Lagrange nodes of }P_p\text{ on element }T_h\}
 =\{\text{vertices of }T_{h/p}\},
@@ -1897,7 +1904,8 @@ mid-edge points) has vertices that are exactly the 3 corner + 3 mid-edge nodes o
 The consequence is that any continuous $P_p$ field on the boundary has a unique
 piecewise-linear representation on the refined mesh with *identical nodal values* — the
 map between the two coefficient vectors is a permutation (a relabeling of which node is
-which), not an interpolation, and it is exact for straight-sided elements.
+which), not an interpolation. The *nodal values* coincide; the functions do not (the LOR
+interpolant of a $P_p$ trace is not the trace).
 
 ## §9.2 The linear dual transports to the refined mesh without modification
 
@@ -1916,6 +1924,10 @@ by the original $P_p$ TDOFs. **No higher-order dual derivation is needed** — t
 validated linear machinery does all the work, on the refined mesh. This is the entire
 appeal: the hard $p\ge2$ case is reduced to the already-validated $p=1$ case.
 
+This holds on matching faces, where both sides make the same error. On non-matching
+faces a constraint built from the LOR shapes alone fails the patch test (§9.7);
+ExaConstit therefore uses the multipliers of §9.7.
+
 ## §9.3 Stability and convergence of the p/1 pairing
 
 Pairing an order-$p$ displacement with an order-1 multiplier (the "$p/1$" pairing) is
@@ -1930,9 +1942,11 @@ exist (labeled as in §0.2):
 
 - **R1 — Belgacem crosspoint modification.** Zero the vertex multiplier shapes near
   crosspoints and redistribute their weight by barycentric reproduction — the §10
-  modification, applied on the refined mesh. Recovers stability while keeping the
-  multiplier at order 1. This is ExaConstit's default (the §10 modifications are
-  applied on the refined linear submesh).
+  modification. Recovers stability while keeping the multiplier at order 1. This is
+  ExaConstit's default. The modification acts on each order-$p$ parent as a whole, with
+  the refined-element edges as the neighbour graph: a dropped unity node hands its
+  $\psi$ to its kept unity neighbours, a dropped non-unity node is removed (§9.7,
+  "Crosspoint modification (§10) with $U$").
 - **R2 — $p/(p{-}2)$ pairing.** Drop the multiplier order further (for $p=2$, a
   piecewise-constant multiplier). Provably stable, but suboptimal in the multiplier and
   prone to volumetric-locking concerns for elasticity; generally unsuitable here.
@@ -1949,8 +1963,7 @@ moduli and the homogenized stress — are volume averages, and they converge at 
 rate even when the multiplier is mismatched in order, provided the saddle point is
 well-posed (i.e. a crosspoint modification or stabilization is in place so the system
 is not singular). ExaConstit's default is therefore unstabilized LOR with the §10
-crosspoint modifications (R1); Barbosa–Hughes stabilization (R3) is available as an
-opt-in for academic convergence-rate studies, off by default.
+crosspoint modifications (R1); Barbosa–Hughes stabilization (R3) is not implemented.
 
 ## §9.4 Why LOR, and not the Popp basis transformation
 
@@ -1991,23 +2004,17 @@ node. At $p=1$ (an unrefined submesh) $R$ is the restriction that selects the pa
 boundary TDOFs; at $p=2$ (a once-refined submesh) it is that same restriction extended
 to the mid-edge and centroid nodes — still a permutation, just with more rows.
 
-The architectural consequence is that the constraint operator is built on the
-boundary-submesh FE space (whose TDOF count is sized to the surface, not the volume),
-and the projector $R$ translates those submesh TDOFs to the parent-volume TDOFs *once*,
-at construction time, baking the translation into the operator's index arrays. At
-runtime the constraint matrix–vector product is then structurally identical to the
-$p=1$ case — there is no separate higher-order code path inside the solver, and no
-per-iteration projection. The projector $R$ is consulted only at construction, at
-preconditioner setup (to project the diagonal of $K$ onto the surface space for the
-Schur-diagonal computation of §13.2), and for diagnostics — never inside the inner
-Krylov loop. Because the boundary submesh and the parent volume mesh may be partitioned
-differently across MPI ranks, the projector also owns a small cross-rank exchange (an
-all-to-all communication sized to the boundary) to resolve submesh nodes whose
-coincident parent DOF is owned by a different rank; this mirrors the off-rank topology
-the constraint operator already maintains. The matching of submesh nodes to parent
-boundary Lagrange nodes is done once, by a coordinate hash. The full mechanics are in
-the implementation document; the *theory* is just (9.1) plus the observation that a
-permutation, like the constraint matrix itself, is configuration-blind.
+ExaConstit gets the permutation from MFEM's own maps: the boundary `ParSubMesh` maps
+each surface node to its parent velocity DOF, and MFEM numbers the LOR vertices like the
+order-$p$ nodes, so no coordinates are matched. The constraint's columns are the
+parent's global velocity true DOFs from the start, so there is no separate projector at
+run time and no projection of $\mathrm{diag}(K)$; the Schur diagonal (§13.3) is a
+product of $C_e$ with $1/\mathrm{diag}(K_e)$. Owners of shared surface nodes are the
+same in the submesh and the parent space, so no exchange is needed for the non-mortar
+block. At run time the constraint matrix–vector product is structurally identical to
+the $p=1$ case — there is no separate higher-order code path inside the solver. The
+*theory* is just (9.1) plus the observation that a permutation, like the constraint
+matrix itself, is configuration-blind.
 
 ## §9.6 The tetrahedral p=2 target
 
@@ -2017,34 +2024,30 @@ capture the bending modes of slip-dominated grain deformation that linear tets r
 poorly. A `tri-3` boundary face refines into 4 sub-triangles whose 6 vertices are
 exactly the `tri-6` Lagrange nodes; the coincidence (9.1) holds exactly for
 straight-sided tets, and placing the mid-edge nodes at the geometric edge midpoints
-matches the LOR sub-triangle vertices to machine precision for flat faces. Everything
-downstream — the wirebasket decomposition (§10), the component-restriction filter
-(§12), the residual scaling (§14.5), the Newton family, and the Hill–Mandel diagnostic
-(§15) — runs unchanged on the LOR submesh. Two hard limits at $p\ge2$ are worth
-recording: the so-called B-bar volumetric stabilization (an element-volume-average
-device for near-incompressibility) does not generalize to the refined higher-order
-setting and is rejected at build time; and partial assembly may be unavailable for some
-integrators at higher order, so element assembly or full assembly is the recommended
-mode. Hexahedral $p=2$ (with `quad-9` faces refining into 4 `quad-4` sub-quads) is
-architecturally identical and is deferred only by prioritization, not by any obstacle.
+matches the LOR sub-triangle vertices to machine precision for flat faces. The
+wirebasket decomposition (§10), the component filter (§12) and the Newton solvers run
+unchanged on the refined boundary; the multipliers are those of §9.7. B-bar (an
+element-volume-average device for near-incompressibility) works at $p=2$ with periodic
+BCs (the average deformation gradient written by ExaConstit is weighted by the current
+volume, so with B-bar at $p=2$ it differs from $\bar F$ by the covariance of $F$ with
+$\det F$, a few $10^{-6}$ in the regression decks; the reference-volume average matches
+$\bar F$ to round-off). Hexahedral $p=2$ (`quad-9` faces refined into 4 `quad-4`
+sub-quads) works the same way and is tested.
 
-> **Sources.** The low-order-refinement coincidence property: Pazner & Kolev (2021).
+> **Sources.** Low-order-refined discretizations and HO–LOR transfer: Pazner (2020);
+> Kolev & Pazner (2022).
 > The LLNL/MFEM precedent for projecting high-order fields onto a low-order-refined
 > contact mesh: Chin (2023). The p/1 inf-sup instability: Brivadis, Buffa, Wohlmuth &
 > Wunderlich (2015). Barbosa–Hughes stabilization for mortar elasticity: Gustafsson,
 > Råback & Videman (2022); Acharya & Patel (2019). IGA/spline duals for context:
 > Wunderlich et al. (2019).
 
-## §9.7 PROPOSAL (phase 8, pending user review): multipliers biorthogonal to the order-$p$ traces
+## §9.7 Multipliers biorthogonal to the order-$p$ traces
 
-> **Status: proposal.** This section is a proposed correction written during phase 8
-> of the implementation; it has not yet been reviewed, and §9.1, §9.2, §9.3, §9.6 and §10
-> are left as they were until it is. The code implements it (the "order-$p$ dual" below). It
-> corrects one claim of those sections: that LOR makes the higher-order constraint
-> *exact*. Where it changes them: §9.3's remedy R1 and the last sentence of §10.3 (the
-> crosspoint modification now acts per order-$p$ element, below), and §9.6's statement that
-> B-bar is rejected at $p\ge2$ at build time (no such refusal exists; B-bar runs with the
-> periodic BCs at $p=2$).
+ExaConstit implements this construction (the "order-$p$ dual") for $p\ge2$. The open
+items are listed where they arise: the box-edge rows stay LOR-linear, the convergence
+rates at $p=2$ are not measured, there is no inf-sup proof, and the invertibility of $X$
+on general quadrilaterals is measured, not proved.
 
 **Why: where a uniform traction goes.** Under a uniform pressure the consistent nodal
 loads of a 6-node triangle are **zero at the three corners and a third of the force at
@@ -2054,7 +2057,7 @@ built from the LOR shapes alone (§9.2) distribute the same force like four 3-no
 triangles: $1/12$ at the corners and $1/4$ at the mid-sides. On matching faces both
 sides of the constraint make the same mistake and it cancels; on non-matching faces the
 two sides disagree on where a uniform traction goes, and even a homogeneous RVE gets a
-spurious fluctuation (phase 8: $\|u-u_{\text{lin}}\|_\infty=4.6\times10^{-4}$ on a
+spurious fluctuation (measured: $\|u-u_{\text{lin}}\|_\infty=4.6\times10^{-4}$ on a
 perturbed $4^3$ hex mesh at $p=2$, growing under refinement). In the notation of §9.2:
 the coincidence (9.1) makes the *nodal values* of the order-$p$ trace and of its LOR
 interpolant identical, but not the *functions*, so a constraint built from the LOR
@@ -2153,8 +2156,7 @@ aborts on a singular $X$.
 
 **Crosspoint modification (§10) with $U$, per order-$p$ element.** The modification of
 §10 now acts on each order-$p$ parent as a whole, with the edges of its refined elements
-as the neighbour graph (not on each refined linear element separately, as §9.3's R1 and
-§10.3 describe). A dropped node $b\in U$ hands $\psi_b$ to the kept $U$-nodes that share
+as the neighbour graph (not on each refined linear element separately). A dropped node $b\in U$ hands $\psi_b$ to the kept $U$-nodes that share
 a refined-element edge with it (else to all kept $U$-nodes of $E$), with equal weights
 summing to 1; a dropped node $b\notin U$ ($c_b=0$) is removed without handing anything
 on. This keeps (9.7c) over the kept nodes and biorthogonality among them: for kept
@@ -2193,7 +2195,7 @@ be measured (open item). Related literature: dual multipliers for quadratic elem
 basis transformation (Popp, Wohlmuth, Gee & Wall 2012) and the a priori framework for
 quadratic elements (Wohlmuth, Popp, Gee & Wall 2012). The construction (9.7a)–(9.7b),
 LOR-space multipliers made biorthogonal to the order-$p$ shapes without a full partition
-of unity, was not found in the sources checked for this proposal (their full texts were
+of unity, was not found in the sources checked for this section (their full texts were
 not available; only their bibliographic records and abstracts were).
 
 ---
@@ -2294,9 +2296,10 @@ constant reproduction are preserved (so the patch test is unaffected) and
 biorthogonality is relaxed only on the modified boundary-adjacent elements — a
 controlled, local, quasi-dual relaxation. At higher order the redistribution must use
 the barycentric $P_{p-1}$-reproducing weights described in §8.5 rather than the naive
-constant; but under the LOR route (§9) these modifications are applied on the *refined
-linear* submesh, so the linear-case modifications above are exactly the ones used, even
-when the underlying volume field is $p=2$.
+constant. Under ExaConstit's LOR route the modification acts on each order-$p$ parent
+as a whole, with the refined-element edges as the neighbour graph: a dropped unity node
+hands its $\psi$ to its kept unity neighbours, and a dropped non-unity node is removed
+(§9.7, "Crosspoint modification (§10) with $U$").
 
 ## §10.4 The nullspace of C, and what the corner pinning must remove
 
@@ -2333,13 +2336,14 @@ returns to.
 # §11. Matching and non-matching faces
 
 The mortar method exists for non-matching meshes (§1.2), but ExaConstit supports both
-matching ("conforming") and non-matching ("non-conforming") periodic face pairs, with
-the matching case serving as a fast path and a correctness baseline.
+matching ("conforming") and non-matching ("non-conforming") periodic face pairs. It
+integrates both the same way (the clipping of §11.2); the matching case is a property
+the general assembly reproduces and a correctness baseline, not a separate path.
 
 ## §11.1 The conforming case and the orientation involution
 
 When the opposite faces match node-for-node, the constraint reduces to the
-signed-identity node coupling of §6.5 — a fast path. But even here one geometric
+signed-identity node coupling of §6.5. But even here one geometric
 subtlety must be handled correctly: **opposite-normal periodic faces never have the
 identity node ordering.** Finite-element face elements are conventionally ordered
 counter-clockwise as seen from *outside* the volume. For the $+x$ and $-x$ faces of a
@@ -2365,10 +2369,12 @@ permutation is non-identity. This bug is invisible on the very coarsest mesh —
 every face element is corner-tagged and its modified dual is the constant $M\equiv1$
 (§10.2), which makes the row insensitive to how the mortar shape values are permuted
 among themselves — and only appears on finer meshes where edge-tagged elements carry
-non-constant modified duals. The diagnostic signature it leaves (a constraint-row
-sum that is off by a characteristic factor at corner-adjacent rows) is documented in
-the lessons document; the theory point here is simply that the orientation permutation
-is applied to the *point map*, never twice, and never to the shape values.
+non-constant modified duals; its signature is a constraint-row sum that is off by a
+characteristic factor at corner-adjacent rows. The theory point is simply that the
+orientation permutation is applied to the *point map*, never twice, and never to the
+shape values. ExaConstit never forms an orientation permutation at all: it maps each
+quadrature point through the inverse of the mortar element's plane map (§6.4), which
+gives each mortar shape value at the right physical point by construction.
 
 ## §11.2 The non-conforming case: clipping and the domain split
 
@@ -2378,16 +2384,17 @@ boundaries that, on a non-matching mesh, fall in the interior of a nonmortar ele
 are integrated exactly. The robust construction is:
 
 1. **Broad phase.** For each nonmortar face element, find the candidate mortar elements
-   whose projection overlaps it, using a bounding-volume hierarchy on the 2D-projected
-   faces (a spatial acceleration structure, so the search is not all-pairs).
+   whose projection overlaps it. ExaConstit uses a rendezvous on a uniform grid of tiles
+   per face pair: each pair of overlapping bounding boxes is tested by exactly one tile,
+   so the search is not all-pairs, and no tree is built.
 2. **Clip.** Clip the nonmortar element against each candidate mortar element to find
    their polygonal overlap, using a convex polygon-clipping algorithm (Sutherland &
-   Hodgman 1974, or a library equivalent).
+   Hodgman 1974); ExaConstit uses Axom's `primal::clip` of the two convex polygons.
 3. **Triangulate and integrate.** Fan-triangulate each clipped overlap polygon and
    place a quadrature rule on each sub-triangle. Evaluate the mortar shape at the
-   sub-triangle quadrature points mapped into the mortar reference frame (via a
-   closed-form affine inverse map for axis-aligned faces), and the nonmortar shape and
-   dual at the points mapped into the nonmortar frame.
+   sub-triangle quadrature points mapped into the mortar reference frame (through the
+   inverse of the mortar element's plane map), and the nonmortar shape and dual at the
+   points mapped into the nonmortar frame.
 
 The structural invariant from §6.4 — the **$D$-versus-$A^m$ domain split** — is now
 load-bearing. $D$ is accumulated over each *full* nonmortar element, because the
@@ -2401,10 +2408,11 @@ afterthought.
 
 The integrand's polynomial degree on a sub-triangle is re-counted from the parent
 element type: a `quad-4` bilinear-times-bilinear product is degree 4 in the
-sub-triangle's barycentric coordinates, requiring a 6-point triangle rule
-(Dunavant 1985); a `tri-3` linear-times-linear product is degree 2, where the 3-point
-rule suffices. Under-integrating here silently degrades the constraint, so the degree
-count is part of the specification.
+sub-triangle's barycentric coordinates; a `tri-3` linear-times-linear product is degree
+2. Under-integrating here silently degrades the constraint, so the degree count is part
+of the specification. ExaConstit uses MFEM's triangle rules of degree
+$\max(8,\,2p+4)$ on each overlap triangle and rules of degree $\max(6,\,2p+2)$ on the
+whole non-mortar element for $D$, which cover these degrees with margin.
 
 Correctness on a non-matching mesh is checked by two *reference-free* properties of the
 resulting discrete mortar projection $P_{\text{proj}}=D^{-1}A^m$ (the operator that
@@ -2414,20 +2422,16 @@ $P_{\text{proj}}\mathbf 1=\mathbf 1$ (equivalently the row-sum identity $A^m\mat
 sub-region), and **linear reproduction**, $P_{\text{proj}}$ reproduces any in-plane
 linear field exactly (which fails if any inverse map or sub-triangle Jacobian is
 wrong). These two checks need no reference solution and localize most clipping bugs.
-The clipped assembler is additionally validated against the conforming assembler:
-forcing a matching mesh through the clipped path must reproduce the conforming
-assembler's $(D,A^m)$ to floating-point rounding — the central correctness gate.
+On matching meshes the clipped assembly must also reproduce the signed-identity
+structure of §6.5: ExaConstit's tests check that periodic fields satisfy $Cu=0$ there.
 
 ## §11.3 Higher order together with non-conforming
 
 The higher-order non-conforming case is the composition of §9 (LOR) and §11.2
-(clipping): both are present at once, and the architecture supports the composition
-without modification, because the clipped assembler consumes the same per-pair block
-data regardless of whether those blocks came from the conforming or the clipped path,
-and the LOR machinery operates on the refined linear submesh — which is exactly where
-the clipping lives. So "higher-order on a non-matching grain-resolved mesh," the
-realistic production case, is handled by the two mechanisms acting in series, with no
-third special path.
+(clipping): both are present at once. There is one path: the order-$p$ dual (§9.7) is
+integrated on the clipped LOR overlaps. So "higher-order on a non-matching
+grain-resolved mesh," the realistic production case, is handled by the two mechanisms
+acting in series, with no special path.
 
 > **Sources.** Convex polygon clipping for the overlap integration: Sutherland & Hodgman
 > (1974). Segment/segment mortar integration and its accuracy requirements: Puso (2004);
@@ -2472,6 +2476,12 @@ constraint row for spatial component $c$ is emitted only if component $c$ is act
 given constraint row survives if and only if it passes *both* filters — its geometric
 pair is active and its spatial component is active.
 
+With a code per face pair, the rule is applied per component: the edge group parallel
+to axis $a$ ties component $c$ if and only if both face pairs perpendicular to $a$ tie
+$c$. Where an edge group does not tie $c$, the face rows tie the face perimeter in $c$
+themselves (the perimeter nodes keep their face multipliers); nothing is left
+unconstrained.
+
 The active set is specified per face-attribute group with a packed component code, the
 same codes ExaConstit uses for every essential boundary condition (`essential_comps`,
 decoded by `BCData::GetComponents`): 0=none, 1=X, 2=Y, 3=Z, 4=XY, 5=YZ, 6=XZ, 7=XYZ,
@@ -2485,8 +2495,10 @@ default exactly, so existing fully-periodic inputs need no changes.
 Under a reduced specification the corner pinning must change. An *anchor* corner (the
 one at the minimum coordinate in every axis) is pinned in all three components
 unconditionally, which removes rigid-body translation regardless of which pairs are
-active. The remaining corners are pinned only in active components and only if they are
-incident to an active face. This is enough to remove translation in every case. Rotation is a different matter.
+active. The remaining corners are pinned in every component that some face pair ties
+(each corner touches one face of every pair, so no further condition is needed). A value
+an ordinary velocity BC (`velocity_bcs`) sets on a corner takes precedence over the pin.
+This is enough to remove translation in every case. Rotation is a different matter.
 The rigid rotation about axis $a$ moves only the two other velocity components $b$ and $c$.
 A component that is active on any face pair is pinned at every corner, which already blocks
 every rotation that moves it. So a rotation about $a$ survives only when **neither $b$ nor $c$
@@ -2504,16 +2516,14 @@ run time.
 
 ## §12.4 Operational note on mid-run changes
 
-Changing the active specification mid-run rebuilds the *filtered* constraint operator —
-which means re-walking the cached per-element blocks under the new filter (no
-re-integration, no new MPI communication), refreshing the saddle-system dimensions,
-recomputing the corner essential TDOFs, and re-emitting the per-row right-hand-side
-factors. The filter changes only *which* rows are emitted; the underlying reference
-integrals (configuration-blind, §3.3) are untouched. The cross-rank exchange topology
-is left at its full-periodicity extent, so a reduced filter merely over-imports some
-off-rank values that the filtered kernel then ignores — correct (no data is missing)
-and a bounded, modest waste. The full orchestration is an implementation concern and is
-covered in the implementation document.
+Changing the active specification mid-run re-assembles $C$ from the element integrals
+kept since setup (no new search, no re-integration), recomputes the corner pins and the
+three vectors $G_k=CX_k$ of the right-hand side, keeps the multipliers of the rows that
+remain, and starts the step with the warm start of §13.4. The filter changes only
+*which* rows are emitted; the underlying reference integrals (configuration-blind,
+§3.3) are untouched. hypre builds the communication of the new $C$ from its nonzeros,
+so a reduced specification also communicates less. The same path handles a change of
+the ordinary velocity BCs on the non-periodic faces.
 
 > **Sources.** This component-restriction capability is an ExaConstit design feature
 > driven by the homogenization protocols above; the underlying mortar and corner-pinning
@@ -2549,17 +2559,18 @@ reflects that the periodicity constraint carries no compliance term of its own (
 pure kinematic tie; a stabilized contact formulation would instead place a small
 negative-definite block there). The unknowns are the Newton increments $\delta v$ in
 the velocity and $\delta\lambda$ in the multiplier. The right-hand side is built from
-the two residuals: the **equilibrium residual** $r_K=Kv-b-C^T\lambda$ (the
-out-of-balance force, including the constraint reaction $-C^T\lambda$) and the
+the two residuals: the **equilibrium residual** $r_K=F_{\text{int}}(v)+C_e^T\lambda$
+(the out-of-balance force, including the constraint reaction $C_e^T\lambda$; at
+equilibrium $F_{\text{int}}=-C_e^T\lambda$) and the
 **constraint residual** $r_\lambda=Cv-g$ (the amount by which periodicity is currently
 violated).
 
 Two practical points about convergence testing. First, the Newton convergence test
 must use the **combined** residual $\sqrt{\lVert r_K\rVert^2+\lVert r_\lambda\rVert^2}$
 — testing $\lVert r_K\rVert$ alone would let Newton declare convergence with the
-constraint still violated. Second, $r_K$ *must* include the $+C^T\lambda$ reaction
+constraint still violated. Second, $r_K$ *must* include the $+C_e^T\lambda$ reaction
 term: at equilibrium the internal force is balanced by the constraint reaction,
-$F_{\text{int}}=-C^T\lambda$, not by zero, so a residual that omits $C^T\lambda$ would
+$F_{\text{int}}=-C_e^T\lambda$, not by zero, so a residual that omits $C^T\lambda$ would
 never drop to zero and Newton would stagnate at the problem's natural force scale.
 
 ## §13.2 Indefiniteness and the choice of Krylov method
@@ -2573,8 +2584,8 @@ an indefinite system. The admissible Krylov methods (Benzi, Golub & Liesen 2005)
 - **MINRES** (minimal residual) — the method of choice for a *symmetric* indefinite
   system. It uses a short three-term Lanczos recurrence, so it needs only a fixed,
   small number of stored vectors regardless of iteration count, and its residual norm
-  decreases monotonically. This is the default when $K$ is symmetric (associated flow,
-  symmetric elastic tangent).
+  decreases monotonically. It is the natural choice when $K$ is symmetric (associated
+  flow, symmetric elastic tangent).
 - **GMRES** (generalized minimal residual) — required when $K$ is *non-symmetric*,
   which is the production-relevant case: a non-associated crystal-plastic flow rule
   produces a non-symmetric consistent tangent, and so do anisotropic or
@@ -2587,12 +2598,18 @@ an indefinite system. The admissible Krylov methods (Benzi, Golub & Liesen 2005)
 The symmetry of $K$ is therefore not incidental information — it determines the
 admissible solver. This matters acutely for the augmented system of §14: a
 non-symmetric $K$ makes the augmented operator $K_\gamma$ non-symmetric, which
-*mandates* GMRES; using MINRES or CG there would fail. A correct implementation
-validates the solver/operator pairing and refuses a symmetric solver on a
-non-symmetric operator. Finally, the inner Krylov solve is run in non-iterative mode
+*mandates* GMRES; using MINRES or CG there would fail. With the saddle-point
+formulation ExaConstit accepts MINRES, GMRES and BiCGSTAB (the user's choice) and
+refuses only CG. It does not validate the pairing further: it does not detect a
+non-symmetric tangent, and it does not refuse MINRES with a preconditioner that is not
+symmetric positive definite (AMGF). Choosing MINRES with a non-symmetric tangent or with
+AMGF is the user's responsibility; material models that are non-symmetric in theory are
+often symmetric in practice, so the choice is left open, but no validation backs it.
+The default formulation is not the saddle-point one but the condensation of §14.7, which
+gives a symmetric positive definite system for a symmetric $K$ and admits CG. Finally, the inner Krylov solve is run in non-iterative mode
 (zero initial guess for the *increment* $\delta v,\delta\lambda$), which is correct
 because the increment bears no relation to the previous Newton iterate's increment; the
-between-step warm-start (§13.3) operates at the field level, a different thing.
+between-step warm-start (§13.4) operates at the field level, a different thing.
 
 ## §13.3 The block preconditioner and the Schur complement
 
@@ -2625,6 +2642,13 @@ elastic rigid-body modes (the reason is §14.4). The operator $K$ is consumed on
 through its apply and diagonal interfaces, never necessarily assembled into a global
 sparse matrix — which is what preserves the GPU-resident assembly paths — and the
 constraint operator is matrix-free in the same sense.
+
+ExaConstit uses the block-diagonal form for MINRES and a block upper-triangular form for
+GMRES (§14.2). $\hat S$ is computed as one product of the entrywise square of $C_e$ with
+$1/\mathrm{diag}(K_e)$. With full assembly the velocity block is preconditioned through
+the assembled augmented matrix $K_\gamma$ (§14.2); with EA / PA $K$ is used only through
+its action and diagonal (or node blocks). In both cases the velocity-block
+preconditioner is wrapped in the rigid-mode correction of §14.8.
 
 ## §13.4 Between-step warm-starting, derived
 
@@ -2693,7 +2717,7 @@ typically converging in 2–3 iterations instead of 5–10 from a cold start. Su
 all of this is a reference-frame discipline: any post-processing or visualization that
 warps the mesh nodes must restore the reference configuration afterward, or the affine
 field $u_{\text{lin}}=(\bar F-I)X$ gets re-applied to already-displaced coordinates and
-grows spuriously step over step — a documented trap covered in the lessons document.
+grows spuriously step over step.
 
 > **Sources.** Saddle-point structure, indefiniteness, and Krylov choice: Benzi, Golub
 > & Liesen (2005); the constraint-preconditioning literature, e.g. Keller, Gould &
@@ -2713,7 +2737,10 @@ equilibrium residual $\lVert r_K\rVert$ can exceed the constraint residual $\lVe
 r_\lambda\rVert$ by one to six orders of magnitude). Two related techniques address
 this — the augmented-Lagrangian reformulation, which repairs the Schur block, and
 AMG-with-filtering, which repairs the stiffness block near the constraint boundary.
-Together they are the performance target; §13 is the robust baseline they build on.
+ExaConstit's default is the condensation of §14.7, which removes the multipliers from
+the linear solve and works with every Krylov solver and preconditioner; the augmented
+Lagrangian and AMGF (§14.1–14.3) are available on the saddle-point formulation and were
+slower in the measurements.
 
 ## §14.1 The Powell–Hestenes augmented Lagrangian, derived
 
@@ -2784,11 +2811,51 @@ $$
 computed once per step ($\alpha=1$ a reasonable default), where $\operatorname{tr}$
 denotes the matrix trace and the ratio balances the average diagonal scale of the
 stiffness against that of the constraint springs. Because $K_\gamma$ is non-symmetric
-whenever $K$ is (non-associated flow), the augmented system is solved with GMRES — the
-pairing the solver validation of §13.2 enforces. For a single linearized Newton step
+whenever $K$ is (non-associated flow), the augmented system is solved with GMRES (the
+user's choice; see §13.2). For a single linearized Newton step
 the inner solve returns the exact $(\delta v,\delta\lambda)$ with no outer
 Powell–Hestenes multiplier iteration; that outer iteration is needed only if the inner
 solve is deliberately under-resolved.
+
+### In practice: what ExaConstit implements
+
+In practice ExaConstit uses the augmentation only inside the preconditioner. The system
+solved is the unaugmented (13.1); for GMRES the augmentation enters through the
+equivalence $TJ=\begin{bmatrix}K_\gamma&C_e^T\\C_e&0\end{bmatrix}$ with
+$T=\begin{bmatrix}I&\gamma C_e^T\hat S^{-1}\\0&I\end{bmatrix}$, which holds because the
+$C_e$ rows are satisfied exactly, so both systems have the same solution.
+
+The augmentation is weighted:
+$$
+K_\gamma=K_e+\gamma\,C_e^T\hat S^{-1}C_e,\qquad
+\hat S=\mathrm{diag}\big(C_e\,\mathrm{diag}(K_e)^{-1}C_e^T\big).
+$$
+The weight gives the added term the local scale of $K$, so $\gamma$ is dimensionless and
+independent of the length unit, the stiffness and the element size (graded meshes). The
+trace-ratio formula above is not used. The default is $\gamma=3$ (the
+`periodic_augmentation` option, $\ge0$), chosen from the preconditioner study shown in
+the two figures below.
+
+With this weighting the identity (14.2) reads $S_\gamma^{-1}=S_0^{-1}+\gamma\hat S^{-1}$
+(Sherman–Morrison, $S_0=C_eK_e^{-1}C_e^T$), and the applied multiplier blocks are
+$\gamma\hat S^{-1}$ for MINRES (block diagonal; Golub, Greif & Varah 2005) and
+$-(1+\gamma)\hat S^{-1}$ for GMRES (block upper-triangular; Benzi & Olshanskii 2006),
+not $\gamma I$. The augmentation needs an assembled $K$ (full assembly); with element or
+partial assembly $\gamma=0$.
+
+![Total Krylov iterations against the augmentation γ, single crystal on a 4³ mesh](periodic_bcs_figures/prec_gamma_moderate.png)
+
+The first figure plots the total Krylov iterations of a 10-step single-crystal run on a
+$4^3$ mesh against $\gamma$ for the AMG, ILU, L1GS, Chebyshev and Jacobi preconditioners,
+with GMRES (left) and MINRES (right); with GMRES, AMG, L1GS and Chebyshev reach their
+fewest iterations at $\gamma=3$, and ILU keeps improving with larger $\gamma$.
+
+![Total Krylov iterations against the augmentation γ, 1000-grain RVE on a 10³ mesh](periodic_bcs_figures/prec_gamma_grains1000.png)
+
+The second figure is the same study on a 1000-grain RVE ($10^3$ hexahedra, 5 steps),
+where grey rings mark runs in which some linear solves hit the iteration cap or Newton
+failed; with GMRES, AMG and L1GS are fastest at $\gamma=3$, ILU converges reliably only
+at $\gamma=1$, and Chebyshev and Jacobi stall at every $\gamma$.
 
 ## §14.3 AMG with filtering on the stiffness block
 
@@ -2812,8 +2879,11 @@ boundary-adjacent modes no longer pollute the bound. The direct solve on the sma
 subspace uses a sparse direct solver; the chosen backend is the native parallel direct
 solver wrapping SuperLU_DIST. (MUMPS is rejected for lack of GPU support; STRUMPACK is
 the documented backup.) The subspace factorization is computed once per Newton iteration
-(the matrix changes with the tangent) and reused across that iteration's Krylov iterations;
-its column ordering is kept while the sparsity pattern does not change. Without ParMETIS,
+(the matrix changes with the tangent) and reused across that iteration's Krylov iterations.
+Its column ordering (minimum degree on $A^TA+A$) is computed at the first factorization of
+each time step and kept for the rest of the step while the pattern does not change, so that
+a step's factors depend only on that step's matrices and a restarted run continues
+bitwise. Without ParMETIS,
 SuperLU_DIST gathers the subspace pattern on every rank to order it, which makes the direct
 solve the part that scales worst (phase 6 measurements).
 
@@ -2825,6 +2895,8 @@ simultaneously repairs the stiffness-block conditioning (AMGF), the Schur-block
 conditioning (the $\gamma I$ identity of (14.2)), and the residual imbalance (§14.5),
 with a goal of tens of Krylov iterations per Newton step rather than the
 thousands-to-tens-of-thousands the baseline can require on hard heterogeneous problems.
+In the measurements Path D was slower and larger than the default Path E (§14.7) at
+every size, so it is available but not recommended.
 
 ## §14.4 Why the AMG configuration omits the rigid-body modes
 
@@ -2844,9 +2916,14 @@ informs AMG of the three-component system structure (so it coarsens node-wise), 
 conservative strength-of-connection threshold, and combines an $\ell_1$-symmetric
 Gauss–Seidel smoother with a Schwarz smoother on the finest levels — a combination that
 converges across the whole plastic deformation history. AMGF *wraps* this configuration
-unchanged; it does not modify the bulk-AMG tuning. (ExaConstit currently uses only the
-first of these, MFEM's systems options with the velocity's component map; the smoother
-choices are the prototype's and are not set by either AMG path.)
+unchanged; it does not modify the bulk-AMG tuning. (ExaConstit uses MFEM's systems
+options with the velocity's component map, and for periodic RVEs a leaner hierarchy,
+`SystemsBoomerAMG::SetPeriodicCoarsening()`: strength threshold 0.25 and, with hypre on
+the CPU, aggressive coarsening on the finest level with at most three interpolation
+entries per row; with hypre on a GPU only the threshold. The smoothers are MFEM's
+defaults. Instead of AMG's rigid-body-mode option, the rigid body modes enter through
+the coarse correction of §14.8, rebuilt from the current tangent at every Newton
+iteration.)
 
 ## §14.5 The residual-imbalance problem and block scaling
 
@@ -2860,16 +2937,16 @@ convergence test on $\sqrt{\lVert r_K\rVert^2+\lVert r_\lambda\rVert^2}$ is ther
 dominated by $r_K$ and over-solves the multiplier block, wasting iterations; in the
 opposite regime (multiplier block the bottleneck) the joint norm can be deceptively
 small while $\lambda$ is poorly converged. The augmented Lagrangian addresses the
-*conditioning* side of this; the implementation additionally carries an optional
-per-step **block-diagonal residual scaling** $D_{\text{sc}}=\mathrm{diag}(d_uI,D_\lambda)$
-that rebalances the two blocks to unit magnitude at the start of each step. It is
-applied as a symmetric conjugation, $\tilde A=D_{\text{sc}}^{-1}AD_{\text{sc}}^{-1}$,
+*conditioning* side of this. A per-step **block-diagonal residual scaling**
+$D_{\text{sc}}=\mathrm{diag}(d_uI,D_\lambda)$ would rebalance the two blocks to unit
+magnitude at the start of each step. It would be applied as a symmetric conjugation, $\tilde A=D_{\text{sc}}^{-1}AD_{\text{sc}}^{-1}$,
 $\tilde r=D_{\text{sc}}^{-1}r$, with the recovered increment $\Delta x=D_{\text{sc}}\Delta\tilde
-x$; this preserves the symmetry of $A$, is held constant through a step (changing it
-mid-Newton would make successive scaled residuals incomparable and break the
-line-search/trust-region logic), and is bit-for-bit inert when disabled. The detailed
-mechanics — the per-sub-block partition, the unit-balance selection with floor/cap
-guards, and the operator/solver/preconditioner wrappers — are an implementation concern.
+x$; this preserves the symmetry of $A$, and it must be held constant through a step
+(changing it mid-Newton would make successive scaled residuals incomparable and break
+the line-search/trust-region logic). ExaConstit does not implement it: the default
+condensed formulation (§14.7) has no multiplier block in its linear solve, and the
+trust-region solver runs on the condensed force residual (§14.9). Newton's convergence
+test uses the combined norm (§13.1).
 
 ## §14.6 Alternatives in the literature, for future consideration
 
@@ -3017,8 +3094,8 @@ $d=(d_v,d_\lambda)$ and $r=(r_v,r_\lambda)$. Then:
 
 Steps 2 and 4 together are the whole equilibrium block, because $[\,Z\;\;E_{\mathcal N}\,]$ spans the
 velocity space. The step is therefore the *exact* solution of (13.1) up to the Krylov
-tolerance, and the Newton iteration, the warm start (13.2c), the multiplier carry-over and
-the stress recovery from $\lambda$ are unchanged. One difference is useful: the constraint
+tolerance, and the Newton iteration, the warm start (13.2c) and the multiplier carry-over
+are unchanged. One difference is useful: the constraint
 row $C_ed_v=r_\lambda$ holds to round-off whatever the Krylov tolerance, because the Krylov
 solver only chooses $w$.
 
@@ -3032,9 +3109,11 @@ $E_{\mathcal N}(C_{\mathcal N}^{-1}y)$.
 - *Full assembly:* $Z^TK_eZ$ is one hypre RAP product per Newton iteration, with $Z$ built
   only for it. Every preconditioner (AMG with the systems options, ILU, L1GS, Chebyshev,
   Jacobi) applies to it; there is no multiplier block, augmentation or AMGF. The RAP adds
-  fill only where a mortar node meets the neighbours of its non-mortar images, on the box surface,
-  but the condensed matrix exists next to $K_e$, which the mechanics operator keeps: this
-  is the memory the full-assembly path adds.
+  fill only where a mortar node meets the neighbours of its non-mortar images, on the box surface.
+  With full assembly the mechanics operator does not assemble $K$ (deferred assembly): the
+  RAP product is formed from the element matrices, and the condensed matrix takes the place
+  of $K$. The periodic run's peak memory was 1–10 % below that of the same run without
+  periodic BCs in the scaling study.
 
 **Preconditioning without a matrix (EA / PA).** The Jacobi preconditioner uses
 $$
@@ -3117,10 +3196,11 @@ preconditioner, but no longer exact on $\operatorname{span}T$.
 **Cost at scale.** The two reductions come on top of the two or three of CG per iteration, and
 the $2k+1$ stored velocity-sized vectors sit on every rank, also on ranks without periodic
 boundary (about $13\times 8$ bytes per velocity DOF, about 1% of an EA run's memory). These are
-the recorded exceptions to the rules of §7 of the implementation plan. For a linear $B$ (Jacobi,
-a fixed AMG cycle) an algebraically identical form with one fused reduction exists, at the price
-of $k$ more stored vectors and $k$ more applications of $B$ per operator; it is kept for the
-scaling study.
+the recorded exceptions to ExaConstit's memory and communication rules for periodic code
+(`developers_guide.md`, Periodic Boundary Conditions). For a linear $B$ (Jacobi, a fixed AMG
+cycle) an algebraically identical form with one fused reduction exists, at the price of $k$
+more stored vectors and $k$ more applications of $B$ per operator (the one-reduction form is
+being implemented).
 
 **Saddle-point formulation.** The velocity-block preconditioner of §14.2 is wrapped the same way,
 with $A = K_\gamma$ and the modes on all non-essential velocity DOFs. Translations satisfy the
@@ -3426,12 +3506,17 @@ face has a center element touching no box edge, so its dual is the unmodified,
 non-constant `quad-4` dual). On that mesh, the double-permute scatters the
 center-element shape contributions into the wrong mortar columns, the constraint
 row-sums deviate from the constant-reproduction identity $A^m\mathbf1=D\mathbf1$
-(§11.2), and $\eta_F$ jumps to an order-one value. The lesson, recorded for the lessons
-document: **validate on at least a $3\times3\times3$ mesh**, never on $2^3$ alone, and
+(§11.2), and $\eta_F$ jumps to an order-one value. The lesson: **validate on at least a
+$3\times3\times3$ mesh**, never on $2^3$ alone, and
 make the constant- and linear-reproduction checks of §11.2 part of the standard gate —
 they catch the double-permute at $3^3$ precisely because they probe the non-constant
 rows that $2^3$ does not contain. A single-element or $2^3$ "it runs and the answer
 looks affine" check is necessary but badly insufficient.
+
+ExaConstit's assembly applies no orientation permutation (§11.1), so this particular bug
+cannot occur there; the lesson — test on at least $3^3$ and with the reproduction
+checks — stands, and the unit tests use $3^3$ to $8^3$ meshes. No regression test
+reproduces the $2^3$ simple-shear example itself.
 
 ---
 
@@ -3447,11 +3532,12 @@ displacement-primal mortar machinery transfer verbatim onto velocity TDOFs with 
 the right-hand side changing; higher order is reached by low-order refinement rather
 than per-element dual constructions (§8–§9); the box boundary is organized by a
 wirebasket hierarchy with crosspoint modifications that keep the system non-singular
-(§10); matching and non-matching faces are handled by a conforming fast path and a
-clipping assembler sharing one domain-split invariant (§11); the constraint can be
-filtered per pair and per component (§12); and the saddle-point system is solved by an
-indefinite Krylov method with a block preconditioner (§13), accelerated by an
-augmented-Lagrangian reformulation with AMG-with-filtering (§14), all guarded by
+(§10); matching and non-matching faces are handled by one clipping assembler with a
+domain-split invariant (§11); the constraint can be filtered per pair and per component
+(§12); and each Newton step is solved by condensing the non-mortar velocities (§14.7),
+with a rigid-mode coarse correction (§14.8); the saddle-point system with a block
+preconditioner (§13), the augmented Lagrangian and AMGF (§14) remain available. All of
+it is guarded by
 physical consistency diagnostics derived from the average theorem and the Hill–Mandel
 power balance (§15).
 
@@ -3465,19 +3551,12 @@ operators distinct, because the free–corner coupling block $K_{uc}$ is exactly
 that must (§5.3) or must not (the eliminated block in §13) be present — the same
 distinction in two places.
 
-This is the first of three documents. The **implementation document** specifies the
-algorithms and parallel data structures the theory here implies: the boundary classifier
-and its reference-cache; the matrix-free element-assembly constraint operator and its
-GPU kernels; the non-conforming clipping pipeline (broad-phase BVH, polygon clipping,
-sub-triangle quadrature) and the cross-rank `Alltoallv` it needs; the surface projector
-and its construction-time permutation build; the saddle-point solver wiring, the
-augmented-Lagrangian and AMGF setup, and the residual-scaling wrappers; and the build
-system. The **lessons document** collects the traps in one place: the byNODES/byVDIM
-ordering trap (§2.5), the un-eliminated-$K$ right-hand-side error (§5.3, §13.4), the
-orientation double-permute bug and its $Cv/g\approx1.5$ signature (§11.1, §16.3), the
-reference-frame restoration discipline (§13.4), the off-equilibrium right-hand-side
-subtlety (§3.2, §3.4), and the stale-size-cache and constructor-ordering traps — each as
-a symptom/cause/fix entry keyed back to the theory section it follows from.
+How to use the periodic boundary conditions is in `doc/periodic_bcs.md`. The code map
+and the rules for changing the code are in `developers_guide.md` (Periodic Boundary
+Conditions) and in the doxygen of `src/periodic_bcs/`; the traps the theory points out
+(the byNODES/byVDIM ordering, §2.5; the un-eliminated-$K$ right-hand side, §5.3 and
+§13.4; the orientation double-permute, §11.1 and §16.3; the reference-frame restoration,
+§13.4) are recorded in the source comments where the code guards against them.
 
 
 ---
@@ -3542,10 +3621,14 @@ surveyed in §14.6 (those entries are included even though they are not used inl
 - Gustafsson, T., Råback, P. & Videman, J. (2022). Stabilized mortar methods for
   elasticity. *Computer Methods in Applied Mechanics and Engineering* 404, 115795.
   arXiv:2209.02418. — Barbosa–Hughes-type stabilization (remedy R3 of §9.3).
-- Pazner, W. & Kolev, T. (2021). Uniform subspace correction preconditioners for
-  discontinuous Galerkin methods / low-order-refined discretizations. *SIAM Journal on
-  Scientific Computing* 43(6), A4032–A4055. DOI 10.1137/20M1364643. — The LOR
-  coincidence property (9.1).
+- Pazner, W. (2020). Efficient low-order refined preconditioners for high-order
+  matrix-free continuous and discontinuous Galerkin methods. *SIAM Journal on Scientific
+  Computing* 42(5), A3055–A3083. DOI 10.1137/19M1282052. — Low-order-refined
+  discretizations as preconditioners (§9.1).
+- Kolev, T. & Pazner, W. (2022). Conservative and accurate solution transfer between
+  high-order and low-order refined finite element spaces. *SIAM Journal on Scientific
+  Computing* 44(1), A1–A27. DOI 10.1137/21M1403916. — Conservative, constant-preserving,
+  high-order-accurate HO–LOR transfer (§9.1).
 - Chin, K. (2023). Tribol: mortar contact in MFEM via low-order-refined surfaces. MFEM
   Community Workshop. — The LLNL/MFEM precedent for the LOR surface-projection approach
   (§9).
@@ -3553,8 +3636,8 @@ surveyed in §14.6 (those entries are included even though they are not used inl
 ## §18.2 Computational homogenization and periodic boundary conditions
 
 - Hill, R. (1963). Elastic properties of reinforced solids: some theoretical principles.
-  *Journal of the Mechanics and Physics of Solids* 11(5), 357–372. — Average theorem;
-  bounds.
+  *Journal of the Mechanics and Physics of Solids* 11(5), 357–372.
+  DOI 10.1016/0022-5096(63)90036-X. — Average theorem; bounds.
 - Hill, R. (1972). On constitutive macro-variables for heterogeneous solids at finite
   strain. *Proceedings of the Royal Society of London A* 326(1565), 131–147.
   DOI 10.1098/rspa.1972.0001. — The finite-strain macrohomogeneity (Hill–Mandel)
@@ -3562,8 +3645,9 @@ surveyed in §14.6 (those entries are included even though they are not used inl
 - Mandel, J. (1972). *Plasticité Classique et Viscoplasticité*. CISM Courses and
   Lectures No. 97. Springer. — The Mandel side of the macrohomogeneity condition.
 - Miehe, C. (2003). Computational micro-to-macro transitions for discretized
-  micro-structures of heterogeneous materials at finite strains. *Computer Methods in
-  Applied Mechanics and Engineering* 192(5–6), 559–591. — Fluctuation/affine split;
+  micro-structures of heterogeneous materials at finite strains based on the
+  minimization of averaged incremental energy. *Computer Methods in Applied Mechanics and
+  Engineering* 192(5–6), 559–591. DOI 10.1016/S0045-7825(02)00564-9. — Fluctuation/affine split;
   BC families; computational homogenization framework.
 - Geers, M. G. D., Kouznetsova, V. G. & Brekelmans, W. A. M. (2010). Multi-scale
   computational homogenization: trends and challenges. *Journal of Computational and
@@ -3573,8 +3657,9 @@ surveyed in §14.6 (those entries are included even though they are not used inl
   for the solution of homogenization-based multi-scale problems. *Computer Methods in
   Applied Mechanics and Engineering* 274, 168–191. — Reference-integrated mortar PBC for
   homogenization, displacement-primal.
-- Lopes, I. A. R., Ferreira, B. P. & Andrade Pires, F. M. (2021). On the efficient
-  enforcement of periodic boundary conditions in computational homogenization.
+- Rodrigues Lopes, I. A., Ferreira, B. P. & Andrade Pires, F. M. (2021). On the efficient
+  enforcement of uniform traction and mortar periodic boundary conditions in
+  computational homogenisation.
   *Computer Methods in Applied Mechanics and Engineering* 384, 113930.
   DOI 10.1016/j.cma.2021.113930. — The four enforcement variants (A–D); the total-primal
   (Method D) choice; Remark 1; explicit dual forms (Appendix C); multiplier-based stress
@@ -3610,8 +3695,8 @@ surveyed in §14.6 (those entries are included even though they are not used inl
   assembler (§11.2).
 - Popp, A., Gee, M. W. & Wall, W. A. (2009). A finite deformation mortar contact
   formulation using a primal–dual active set strategy. *International Journal for
-  Numerical Methods in Engineering* 79(11), 1354–1391. — Dual mortar in finite-deformation
-  contact.
+  Numerical Methods in Engineering* 79(11), 1354–1391. DOI 10.1002/nme.2614. — Dual mortar
+  in finite-deformation contact.
 - Farah, P., Popp, A. & Wall, W. A. (2015). Segment-based vs. element-based integration
   for mortar methods in computational contact mechanics. *Computational Mechanics* 55,
   209–228. — The element-vs-segment integration trade-off referenced in §11.2.
@@ -3674,9 +3759,21 @@ surveyed in §14.6 (those entries are included even though they are not used inl
   interpolation operators for linear elasticity problems. *Numerical Linear Algebra with
   Applications* 17(2–3), 495–517. DOI 10.1002/nla.688. — The rigid-body-mode result
   ($\rho\approx0.07$ vs $0.31$) discussed and declined in §14.4.
-- Petrides, S., et al. (2025). Algebraic multigrid with filtering for saddle-point and
-  constrained systems. arXiv:2505.18576 (v2). — AMGF and the $2(\beta+3)$ condition-number
-  bound (§14.3).
+- Petrides, S., Hartland, T., Kolev, T., Lee, C. S., Puso, M., Solberg, J., Chin, E. B.,
+  Wang, J. & Petra, C. (2025). Algebraic Multigrid with Filtering: An Efficient
+  Preconditioner for Interior Point Methods in Large-Scale Contact Mechanics Optimization.
+  arXiv:2505.18576 (v2, 2026). — AMGF and the $2(\beta+3)$ condition-number bound (§14.3).
+- Golub, G. H., Greif, C. & Varah, J. M. (2005). An algebraic analysis of a block diagonal
+  preconditioner for saddle point systems. *SIAM Journal on Matrix Analysis and
+  Applications* 27(3), 779–792. DOI 10.1137/04060679X. — The block-diagonal multiplier
+  block $\gamma\hat S^{-1}$ for MINRES (§14.2).
+- Benzi, M. & Olshanskii, M. A. (2006). An augmented Lagrangian-based approach to the Oseen
+  problem. *SIAM Journal on Scientific Computing* 28(6), 2095–2113. DOI 10.1137/050646421. —
+  The augmented block-triangular preconditioner for GMRES (§14.2).
+- Hoefler, T., Siebert, C. & Lumsdaine, A. (2010). Scalable communication protocols for
+  dynamic sparse data exchange. *Proceedings of the 15th ACM SIGPLAN Symposium on
+  Principles and Practice of Parallel Programming (PPoPP '10)*, 159–168. DOI
+  10.1145/1693453.1693476. — The sparse data exchange used at setup.
 - Wiesner, T. A., Popp, A., Gee, M. W. & Wall, W. A. (2021). Algebraic multigrid methods
   for saddle point systems arising from mortar contact formulations. *International
   Journal for Numerical Methods in Engineering* 122(15), 3749–3779. arXiv:1912.09056. —
@@ -3711,8 +3808,7 @@ surveyed in §14.6 (those entries are included even though they are not used inl
 - Hypre / BoomerAMG — parallel algebraic multigrid (Henson & Yang 2002); the stiffness-
   block preconditioner.
 - Axom — LLNL core infrastructure library; `primal` (computational geometry, polygon
-  clipping) and `spin` (spatial acceleration / BVH) support the non-conforming clipping
-  pipeline (§11.2).
+  clipping) supports the non-conforming clipping pipeline (§11.2).
 - SuperLU_DIST — distributed sparse direct solver; the AMGF subspace direct solve
   (§14.3). STRUMPACK — documented backup direct solver. MUMPS — considered and rejected
   (no GPU support).
