@@ -480,8 +480,8 @@ prints the memory report once, after the first converged step.
   solver applies it to the assembled condensed matrix (FULL), the saddle-point preconditioner to
   K_gamma. EA / PA get their Jacobi or block Jacobi from the condensation itself
   (`CondensedSaddlePointSolver::CondensedDiagonal()`). Add any refusal to
-  `ExaOptions::validate_periodic_bcs()`, with a `periodic_refuse_*` test in
-  `test/periodic_bcs/CMakeLists.txt`.
+  `ExaOptions::validate_periodic_bcs()`, with a `test_periodic_refuses_<case>` test (the
+  `_refuse_cases` list in `test/periodic_bcs/CMakeLists.txt`).
 - *A new face geometry* needs its linear element in `LinearFaceElement()`
   (`plane_element_map.hpp`), its edges in `LinearElementEdges()` and the surface code's element
   lists; *a new order* only needs order-p shape functions with non-negative integrals (checked at
@@ -491,8 +491,9 @@ prints the memory report once, after the first converged step.
 - Keep the theory manual's section numbers in comments current, and derive any new numerics in
   the comments, with the theory's symbols.
 
-**Rules every periodic change follows** (they are what keeps the code scaling to thousands of
-ranks; the `PeriodicScaling.*` tests check them at test size):
+**Rules every periodic change follows** (they are meant to keep the code scaling to thousands
+of ranks; scaling has been measured up to 128 oversubscribed ranks on one workstation so far,
+and the `PeriodicScaling.*` tests check the rules at test size):
 - **No global-sized containers.** Nothing on a rank is sized by the global boundary, the global
   mesh or the number of ranks. Containers are sized by the rank's boundary entities, its velocity
   DOFs or its neighbour count, and each member's doxygen says which.
@@ -521,7 +522,8 @@ ranks; the `PeriodicScaling.*` tests check them at test size):
   multipliers) and is listed in the doxygen of `SystemDriver::RestoreSolverState()`; see
   [Keeping New State Restartable](#keeping-new-state-restartable). A checkpoint's periodic state
   must be rejected on every rank when it does not match the rebuilt constraint rows.
-- Caliper regions of periodic code are named `periodic_*`.
+- Caliper regions in `src/periodic_bcs/` are named `periodic_*`; the driver's are
+  `system_driver_periodic_setup` and `system_driver_periodic_restore`.
 
 **Tests** (`test/periodic_bcs/`, all in the default suite; `ctest -R periodic`): gtest suites
 per class (box, dual basis, plane map, pairing, assembly, constraints, rigid-mode correction,

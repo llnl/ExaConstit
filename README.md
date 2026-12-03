@@ -447,7 +447,7 @@ git checkout -b feature/amazing-new-capability
 
 ### **Contribution Areas**
 - **Material Models** - New constitutive relationships
-- **Boundary Conditions** - Extended loading capabilities such as Neumann BCs or periodic BCs 
+- **Boundary Conditions** - Extended loading capabilities such as Neumann BCs 
 - **Post-Processing** - Analysis and visualization tools
 - **Performance** - GPU optimization and scalability
 - **Documentation** - Tutorials and examples
