@@ -523,14 +523,12 @@ direct-solver subspace of §14, but the formulation never *requires* it.
 
 ## §2.5 Node ordering: byNODES vs byVDIM
 
-The FE space uses node-major ("byNODES") ordering: all $x$-components of all nodes,
-then all $y$-components, then all $z$. The constraint operator's column-stride logic —
-mapping a node and a spatial component to a TDOF index — depends on this layout. A
-vector FE space built with component-major ("byVDIM") ordering silently produces a
-wrong constraint matrix (the strides interleave components, so a constraint intended
-for the $x$-component lands partly on $y$). This produces no error message — assembly
-succeeds and the solve runs — so it is a setup invariant that must be checked, not
-trusted.
+ExaConstit's velocity space uses node-major ("byNODES") ordering: all $x$-components,
+then all $y$, then all $z$. The constraint code supports both orderings: it maps a node
+and a component to a true DOF through MFEM's `DofToVDof` and the space's ordering, never
+through a hard-coded stride. (A hand-written stride is the classic trap: with the wrong
+ordering it puts an $x$-constraint partly on $y$, and nothing fails.) The pairing and
+assembly tests run both DOF orderings.
 
 ## §2.6 Steps versus iterations
 
