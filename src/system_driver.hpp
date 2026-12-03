@@ -426,7 +426,9 @@ public:
      *
      * **Periodic BCs:** the warm start of theory manual §13.4 (SolvePeriodicWarmStart()), only
      * with [Solvers.NR] periodic_warm_start = true; otherwise this function returns at once and
-     * the step starts cold.
+     * the step starts cold. A warm start that fails on any rank (a material model that throws,
+     * or a tangent that is not positive definite on the rigid body modes) leaves the cold start
+     * on every rank, with a warning, and the step is then solved as a cold one (collective).
      *
      * **Usage Context:**
      * Called automatically when BCManager detects boundary condition changes

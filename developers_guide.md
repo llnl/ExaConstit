@@ -504,7 +504,8 @@ and one multiplier per constraint row.
 **Per step**: `Solve()` sets g = C (Lbar F_bar X) from the exact F_bar of the corners
 (`PeriodicRightHandSide()`), then runs Newton on [v; lambda]. A step that changes the BCs
 starts cold by default (`SolveInit()` returns at once). With `[Solvers.NR] periodic_warm_start =
-true` it starts with `SolveInit()`, which calls `SolvePeriodicWarmStart()`; if that attempt fails,
+true` it starts with `SolveInit()`, which calls `SolvePeriodicWarmStart()` (if that solve
+throws on any rank, every rank keeps the cold start); if the warm-started attempt fails,
 `Solve()` retries the step once at the same dt with a cold start (`RestartCycle()`, the step's
 boundary values, `m_lambda_before_corrector`) before the dt-cut retries, and prints which start
 converged. A new `[[BCs.periodic_bcs]]`

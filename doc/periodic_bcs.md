@@ -418,8 +418,11 @@ by `JACOBI` with a warning):
   it. If a warm-started step fails, it is retried once at the same dt with a cold start before
   any dt cut. The log then shows `Periodic warm start: the step did not converge; retrying it at
   the same dt with a cold start`, and every warm-started step that converges prints `Periodic
-  warm start step converged:` followed by `warm start`, `cold-start retry at the same dt` or
-  `warm start at a smaller dt`.
+  warm start step converged:` followed by `warm start`, `cold-start retry at the same dt`,
+  `warm start at a smaller dt` or `cold start at a smaller dt (the warm start failed)`. If the
+  warm start itself fails (a material model that throws, or a linear solve that fails as
+  described under failed steps below), the step starts cold, with the warning `Periodic warm
+  start failed: the step starts cold`.
 - **Failed steps** are retried with a smaller dt exactly as without periodic BCs (see `[Time]`
   in `src/options.toml`): `[Time.Auto]` continues from the smaller dt, fixed and custom steps
   finish the step in sub-steps. Every attempt starts from the last converged velocities and the

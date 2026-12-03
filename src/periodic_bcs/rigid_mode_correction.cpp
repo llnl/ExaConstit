@@ -173,8 +173,8 @@ void RigidModeCorrection::SetOperator(const mfem::Operator& A) {
     E.Symmetrize();
     // A diagonal entry <= 0 (or NaN): A is not positive definite on the modes, e.g. the tangent
     // of a diverging Newton iterate. The same on every rank (E is reduced), so every rank throws,
-    // and SystemDriver::Solve() counts the attempt as failed and retries the step with a smaller
-    // dt, as for a failed material update.
+    // and SystemDriver::Solve() counts the attempt as failed and retries the step, as for a failed
+    // material update (in the warm start, SystemDriver::SolveInit() starts the step cold).
     for (int i = 0; i < k; i++) {
         if (!(E(i, i) > 0.0)) {
             std::ostringstream msg;

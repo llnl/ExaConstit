@@ -1025,6 +1025,9 @@ void SystemDriver::Solve() {
         converged = attempt();
     }
     const bool converged_before_dt_cut = converged;
+    // The start of the last attempt in the dt-cut loop below: the warm start, repeated at the
+    // smaller dt, unless it failed there (SolveInit())
+    bool last_start_warm = true;
     TimeStep state = m_sim_state->UpdateDeltaTime(newton_solver->GetNumIterations(), converged);
     const bool retried = !converged;
     while (!converged && state == TimeStep::RETRIAL) {
@@ -1041,6 +1044,8 @@ void SystemDriver::Solve() {
                 m_lambda = m_lambda_before_corrector;
             }
             SolveInit();
+            // false if the warm start failed and the attempt starts cold
+            last_start_warm = m_corrector_step;
             m_corrector_step = false;
             // as UpdateVelocity() after the corrector in the driver loop
             x->SetSubVector(ess_tdofs, ess_values);
@@ -1055,7 +1060,9 @@ void SystemDriver::Solve() {
         std::cout << "Periodic warm start step converged: "
                   << (!cold_retry               ? "warm start"
                       : converged_before_dt_cut ? "cold-start retry at the same dt"
-                                                : "warm start at a smaller dt")
+                      : last_start_warm         ? "warm start at a smaller dt"
+                                                : "cold start at a smaller dt (the warm start "
+                                                  "failed)")
                   << std::endl;
     }
     // A retry of a fixed / custom step that converged starts its sub-steps
@@ -1188,28 +1195,56 @@ void SystemDriver::SolveInit() const {
             Y[I[i]] = X[I[i]] - XPREV[I[i]];
         });
     }
-    mfem::Operator& oper = mech_operator->GetUpdateBCsAction(*x_prev, deltaF, b);
     if (m_periodic) {
         // Warm start with the periodic constraint (theory manual (13.2c),
         // periodic_bcs/periodic_warm_start.hpp); b holds R + K_full deltaF with the essential rows
-        // zeroed. Gives dv (the new velocity is x_prev - dv, below) and updates lambda.
-        mfem::Vector v_target(*x_prev);
-        v_target.UseDevice(true);
-        v_target += deltaF;
-        mfem::Vector g;
-        PeriodicRightHandSide(g);
-        exaconstit::periodic::SolvePeriodicWarmStart(
-            *m_periodic,
-            oper,
-            b,
-            v_target,
-            g,
-            m_lambda,
-            *x,
-            [this](mfem::Operator& A, const mfem::Vector& rhs, mfem::Vector& sol) {
-                newton_solver->CGSolver(A, rhs, sol);
-            });
+        // zeroed. Gives dv (the new velocity is x_prev - dv, below) and updates lambda. A warm
+        // start that fails (a material model that throws, or a tangent that is not positive
+        // definite on the rigid body modes, RigidModeCorrection::SetOperator()) leaves the cold
+        // start: the last converged velocity with this step's boundary values (UpdateVelocity())
+        // and the last multipliers. Decided on every rank, as a Newton attempt in Solve(); the
+        // solve writes copies, taken over only when it succeeded on every rank.
+        mfem::Vector dv(x->Size()), lambda(m_lambda);
+        dv.UseDevice(true);
+        lambda.UseDevice(true);
+        bool succeed_t = true;
+        try {
+            mfem::Operator& oper = mech_operator->GetUpdateBCsAction(*x_prev, deltaF, b);
+            mfem::Vector v_target(*x_prev);
+            v_target.UseDevice(true);
+            v_target += deltaF;
+            mfem::Vector g;
+            PeriodicRightHandSide(g);
+            exaconstit::periodic::SolvePeriodicWarmStart(
+                *m_periodic,
+                oper,
+                b,
+                v_target,
+                g,
+                lambda,
+                dv,
+                [this](mfem::Operator& A, const mfem::Vector& rhs, mfem::Vector& sol) {
+                    newton_solver->CGSolver(A, rhs, sol);
+                });
+        } catch (const std::exception& exc) {
+            MFEM_WARNING_0(exc.what());
+            succeed_t = false;
+        } catch (...) {
+            MFEM_WARNING_0("An unknown exception was thrown in the periodic warm start");
+            succeed_t = false;
+        }
+        bool succeed = false;
+        MPI_Allreduce(&succeed_t, &succeed, 1, MPI_C_BOOL, MPI_LAND, MPI_COMM_WORLD);
+        if (!succeed) {
+            MFEM_WARNING_0("Periodic warm start failed: the step starts cold");
+            m_lambda = m_lambda_before_corrector;
+            m_corrector_step = false;
+            return;
+        }
+        *x = dv;
+        m_lambda = lambda;
     } else {
+        mfem::Operator& oper = mech_operator->GetUpdateBCsAction(*x_prev, deltaF, b);
         x->operator=(0.0);
         // This will give us our -change in velocity
         // So, we want to add the previous velocity terms to it

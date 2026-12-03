@@ -2872,7 +2872,8 @@ multipliers, and `SystemDriver::SolveInit` does nothing for a periodic run. With
 rigid-mode check of §14.8), it is first retried once at the same $\Delta t$ with a cold start
 (the multipliers from before the warm start); if that fails too, it is retried at a smaller
 $\Delta t$ as any failed step, with the warm start repeated at the retry's $\Delta t$ (it
-depends on $\Delta t$). The log says which start converged (`Periodic warm start step
+depends on $\Delta t$). If the warm-start solve itself fails (the same causes), the step starts
+cold at once, with a warning. The log says which start converged (`Periodic warm start step
 converged: ...`).
 
 **Measured effect.** Five decks with the same three-change load path (changes at steps 1, 4

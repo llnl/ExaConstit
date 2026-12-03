@@ -92,7 +92,9 @@ public:
      *
      * @throws std::runtime_error if T^T A T has a diagonal entry that is not positive (A is not
      *         positive definite on the modes, e.g. the tangent of a diverging Newton iterate; the
-     *         same on every rank). SystemDriver::Solve() then retries the step with a smaller dt.
+     *         same on every rank). SystemDriver::Solve() then counts the Newton attempt as failed
+     *         and retries the step; in the warm start (SystemDriver::SolveInit()) the step starts
+     *         cold instead.
      */
     void SetOperator(const mfem::Operator& A) override;
 
