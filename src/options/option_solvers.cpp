@@ -5,6 +5,11 @@
 
 #include "HYPRE_config.h"
 
+#if defined(MFEM_USE_SUPERLU)
+// HAVE_CUDA / HAVE_HIP: SuperLU_DIST was built to factor on the GPU (AMGF with the GPU rtmodel)
+#include "superlu_dist_config.h"
+#endif
+
 namespace {
 /**
  * @brief Whether a preconditioner can be used with an assembly type and runtime model
@@ -20,7 +25,8 @@ namespace {
  *   of the tangent stiffness.
  * - FULL with CPU or OPENMP: JACOBI, AMG, ILU, L1GS and CHEBYSHEV, all from hypre.
  * - FULL with GPU: JACOBI, AMG and CHEBYSHEV, the hypre preconditioners used here that run on
- *   GPUs (hypre's ILU and L1GS smoothers run on the CPU only).
+ *   GPUs (hypre's ILU and L1GS smoothers run on the CPU only), and AMGF (periodic BCs), which
+ *   SolverOptions::validate() allows only with a GPU build of SuperLU_DIST.
  */
 bool preconditioner_allowed(AssemblyType assembly,
                             RTModel rtmodel,
@@ -32,7 +38,8 @@ bool preconditioner_allowed(AssemblyType assembly,
     if (rtmodel == RTModel::GPU) {
         return preconditioner == PreconditionerType::JACOBI ||
                preconditioner == PreconditionerType::AMG ||
-               preconditioner == PreconditionerType::CHEBYSHEV;
+               preconditioner == PreconditionerType::CHEBYSHEV ||
+               preconditioner == PreconditionerType::AMGF;
     }
     return preconditioner != PreconditionerType::BLOCK_JACOBI;
 }
@@ -405,11 +412,23 @@ bool SolverOptions::validate() {
     }
 
     // AMGF is never downgraded silently: a periodic run asked for it on purpose
-    if (linear_solver.preconditioner == PreconditionerType::AMGF &&
-        (assembly != AssemblyType::FULL || rtmodel == RTModel::GPU)) {
-        WARNING_0_OPT("Error: the AMGF preconditioner needs `FULL` assembly and a CPU rtmodel "
-                      "(its subspace solve, SuperLU_DIST, runs on the host)");
-        return false;
+    if (linear_solver.preconditioner == PreconditionerType::AMGF) {
+        if (assembly != AssemblyType::FULL) {
+            WARNING_0_OPT("Error: the AMGF preconditioner needs `FULL` assembly (it works on "
+                          "the assembled velocity block)");
+            return false;
+        }
+#if !defined(HAVE_CUDA) && !defined(HAVE_HIP)
+        // A host-only SuperLU_DIST would factor and solve the subspace of a GPU run on the CPU:
+        // refused, so that AMGF with the GPU rtmodel always means the GPU build of SuperLU_DIST
+        if (rtmodel == RTModel::GPU) {
+            WARNING_0_OPT("Error: the AMGF preconditioner with the `GPU` rtmodel needs "
+                          "SuperLU_DIST built with GPU support (TPL_ENABLE_CUDALIB or "
+                          "TPL_ENABLE_HIPLIB), since its subspace solve factors with "
+                          "SuperLU_DIST: use the `AMG` preconditioner or the `CPU` rtmodel");
+            return false;
+        }
+#endif
     }
 
     if (!preconditioner_allowed(assembly, rtmodel, linear_solver.preconditioner)) {
