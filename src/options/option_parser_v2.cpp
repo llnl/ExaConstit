@@ -838,7 +838,8 @@ bool ExaOptions::validate_periodic_bcs() const {
     }
     if (bcs.periodic_bcs.size() > 1 && bcs.periodic_bcs.size() != bcs.update_steps.size()) {
         WARNING_0_OPT("Error: give one `BCs.periodic_bcs` entry for all steps, or one per "
-                      "`BCs.update_steps` entry (entry k is active from update_steps[k] on)");
+                      "update step (`[BCs.time_info] cycles`, or `BCs.update_steps` in the legacy "
+                      "format; entry k is active from the k-th update step on)");
         return false;
     }
     if (!(mesh.periodic_tolerance > 0.0 && mesh.periodic_tolerance < 1.0e-3)) {

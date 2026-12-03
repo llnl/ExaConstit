@@ -637,17 +637,6 @@ private:
                                const bool average);
 
     /**
-     * @brief Gather every region's result on rank 0
-     *
-     * @param region_result Gives the result of one region (collective on that region's
-     *                      communicator; ranks without the region return invalid data)
-     * @param data_size Number of values per result
-     * @return One result per region, complete on rank 0 (a region without volume is invalid)
-     *
-     * Every region's I/O root sends its result to rank 0. Used by CombineRegionVolumeResults()
-     * and by the volume statistics, which combine the region results differently.
-     */
-    /**
      * @brief Periodic diagnostics of this step (no-op unless SetPeriodicDiagnosticsSource() ran)
      *
      * @param step Current time step
@@ -679,6 +668,17 @@ public:
     double ReferenceVolumeAverageDefGrad(double F_avg[9]);
 
 private:
+    /**
+     * @brief Gather every region's result on rank 0
+     *
+     * @param region_result Gives the result of one region (collective on that region's
+     *                      communicator; ranks without the region return invalid data)
+     * @param data_size Number of values per result
+     * @return One result per region, complete on rank 0 (a region without volume is invalid)
+     *
+     * Every region's I/O root sends its result to rank 0. Used by CombineRegionVolumeResults()
+     * and by the volume statistics, which combine the region results differently.
+     */
     std::vector<VolumeAverageData>
     GatherRegionVolumeResults(const std::function<VolumeAverageData(int)>& region_result,
                               const int data_size);

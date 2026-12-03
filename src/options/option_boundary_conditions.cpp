@@ -151,8 +151,9 @@ bool BoundaryOptions::validate() {
             std::ostringstream err;
             err << "Error: `BCs." << name << "` has " << num_tables << " table(s) but there are "
                 << num_steps
-                << " update step(s) (`[BCs.time_info] cycles`, or step 1 alone without it): "
-                   "give one table per update step (table k is active from cycles[k] on)";
+                << " update step(s) (`[BCs.time_info] cycles` with `cycle_dependent = true`, or "
+                   "step 1 alone without them): give one table per update step (table k is "
+                   "active from cycles[k] on)";
             WARNING_0_OPT(err.str());
             return false;
         };

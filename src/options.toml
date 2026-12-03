@@ -545,9 +545,10 @@ grain_file = "grains.txt"
     # the box edges and corners are tied as well (partial periodicity ties the
     # face perimeters, as in the theory manual §10).
     # essential_comps may also be a single code for all listed faces.
-    # Give one table for the whole run, or one table per entry of
-    # BCs.update_steps: table k is active from update_steps[k] on (the
-    # constraint is rebuilt then; the face pairing is reused).
+    # Give one table for the whole run, or one table per update step
+    # ([BCs.time_info] cycles; BCs.update_steps in the legacy format): table k
+    # is active from the k-th update step on (the constraint is rebuilt then;
+    # the face pairing is reused).
     # [[BCs.velocity_bcs]] may fix the velocity components that are NOT periodic
     # on a face (e.g. v_z on the z faces of an x-y periodic box); fixing a
     # periodic component of a periodic face is an error.

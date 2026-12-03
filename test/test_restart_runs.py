@@ -237,7 +237,8 @@ def write_toml(path: Path, basename: str, mesh: MeshSpec, num_grains: int, bcs: 
                assembly: str = "FULL", visualize: bool = False, conduit: bool = False,
                krylov_solver: str = "CG", preconditioner: Optional[str] = None,
                periodic_formulation: Optional[str] = None, nl_solver: Optional[str] = None,
-               periodic_warm_start: bool = False, newton_iter: int = 25, custom_dt_file: Optional[str] = None,
+               periodic_warm_start: bool = False, newton_iter: int = 25,
+               custom_dt_file: Optional[str] = None,
                custom_nsteps: int = 0) -> None:
     """
     Write the options file for one run
